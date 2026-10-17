@@ -23,6 +23,8 @@ prefs = [
   "security.remote_settings.crlite_filters.enabled=false",
 ]
 support-files = [
+  "file_tab_isolation.html",
+  "file_tab_isolation_worker.js",
   "head.js",
   "head-sidebar.js",
 ]
@@ -59,6 +61,12 @@ tags = "vertical-tabs"
 
 ["browser_tree_tabs_drag_placement.js"]
 
+["browser_tree_tabs_group_lifecycle.js"]
+
+["browser_tree_tabs_group_placement_regressions.js"]
+
+["browser_tree_tabs_group_undo_cleanup.js"]
+
 ["browser_tree_tabs_groups.js"]
 
 ["browser_tree_tabs_hidden.js"]
@@ -82,3 +90,4 @@ tags = "vertical-tabs"
 ["browser_tree_tabs_restore_work.js"]
 
 ["browser_tree_tabs_split_view.js"]
+

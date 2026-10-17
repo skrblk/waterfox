@@ -187,7 +187,24 @@ export const TreeTabsGroups = {
       options.parent !== undefined
         ? options.parent
         : service.getParent(rootTabs[0]);
-    const rootIndex = service.getRootTabs(window).indexOf(rootTabs[0]);
+    const roots = service.getRootTabs(window);
+    let rootIndex = roots.indexOf(options.insertBefore);
+    if (rootIndex < 0 && roots.includes(options.insertAfter)) {
+      rootIndex = roots.indexOf(options.insertAfter) + 1;
+    }
+    if (rootIndex < 0 && Number.isFinite(options.siblingIndex)) {
+      rootIndex = options.siblingIndex;
+    }
+    if (rootIndex < 0) {
+      rootIndex = roots.indexOf(rootTabs[0]);
+    }
+    if (rootIndex < 0) {
+      rootIndex = roots.findIndex(tab => tab._tPos > rootTabs[0]._tPos);
+    }
+    if (rootIndex < 0) {
+      rootIndex = roots.length;
+    }
+    rootIndex = Math.max(rootIndex, roots.filter(tab => tab.pinned).length);
 
     const nativeGroup = rootTabs.every(tab => tab.group == rootTabs[0].group)
       ? rootTabs[0].group
@@ -203,16 +220,18 @@ export const TreeTabsGroups = {
 
     if (parent && !parent.closing) {
       service.attachTab(groupTab, parent, {
-        insertBefore: options.insertBefore,
+        insertBefore:
+          options.insertBefore ||
+          (!options.insertAfter && !Number.isFinite(options.siblingIndex)
+            ? rootTabs[0]
+            : null),
         insertAfter: options.insertAfter,
         index: options.siblingIndex,
         suppressAutoExpand: true,
       });
     } else {
       service.detachTab(groupTab);
-      if (rootIndex >= 0) {
-        service.moveTabSubtree(groupTab, rootIndex);
-      }
+      service.moveTabSubtree(groupTab, rootIndex);
     }
 
     let previousRoot = null;
@@ -272,8 +291,26 @@ export const TreeTabsGroups = {
     ) {
       return;
     }
-    const toRemove = [];
-    for (const tab of tabs.toSorted(
+    const candidates = new Set();
+    const pending = [...tabs];
+    while (pending.length) {
+      const tab = pending.pop();
+      if (
+        !tab ||
+        tab.closing ||
+        tab.documentGlobal != window ||
+        candidates.has(tab)
+      ) {
+        continue;
+      }
+      candidates.add(tab);
+      for (const child of service.getChildren(tab)) {
+        if (this.getTemporaryState(child)) {
+          pending.push(child);
+        }
+      }
+    }
+    for (const tab of Array.from(candidates).toSorted(
       (a, b) => service.getLevel(b) - service.getLevel(a)
     )) {
       if (!tab || tab.closing || tab.documentGlobal != window) {
@@ -283,9 +320,7 @@ export const TreeTabsGroups = {
       if (!temporaryState) {
         continue;
       }
-      const children = service
-        .getChildren(tab)
-        .filter(child => !toRemove.includes(child));
+      const children = service.getChildren(tab).filter(child => !child.closing);
       if (children.length > 1) {
         continue;
       }
@@ -298,12 +333,7 @@ export const TreeTabsGroups = {
           continue;
         }
       }
-      toRemove.push(tab);
-    }
-    for (const tab of toRemove) {
-      if (!tab.closing) {
-        service.removeGroupTab(tab);
-      }
+      service.removeGroupTab(tab, { skipSessionStore: true });
     }
   },
 
