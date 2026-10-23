@@ -11,6 +11,7 @@
 #include "mozilla/CycleCollectedUniquePtr.h"
 #include "mozilla/HoldDropJSObjects.h"
 #include "mozilla/Logging.h"
+#include "mozilla/StaticPrefs_browser.h"
 #include "mozilla/StaticPrefs_dom.h"
 #include "mozilla/UseCounter.h"
 #include "mozilla/dom/DOMException.h"
@@ -44,6 +45,7 @@
 #include "nsIXULRuntime.h"
 #include "nsNetUtil.h"
 #include "nsPIDOMWindowInlines.h"
+#include "nsTHashSet.h"
 #include "nsTHashtable.h"
 
 mozilla::LazyLogModule gNavigationAPILog("NavigationAPI");
@@ -285,6 +287,22 @@ void Navigation::UpdateCurrentEntry(
     return;
   }
 
+  if (StaticPrefs::browser_sessionhistory_preserve_entries()) {
+    RefPtr<Document> document = GetAssociatedDocument();
+    RefPtr<nsDocShell> docShell =
+        document ? nsDocShell::Cast(document->GetDocShell()) : nullptr;
+    if (docShell && docShell->GetBrowsingContext()->IsContent()) {
+      if (auto* entry = docShell->GetActiveSessionHistoryInfo()) {
+        nsCOMPtr<nsIURI> uri = document->GetDocumentURI();
+        nsCOMPtr<nsIStructuredCloneContainer> state = entry->GetStateData();
+        aRv = docShell->UpdateURLAndHistory(document, uri, state,
+                                            NavigationHistoryBehavior::Push,
+                                            uri, true, false, serializedState);
+        return;
+      }
+    }
+  }
+
   currentEntry->SetNavigationAPIState(serializedState);
 
   ToMaybeRef(GetOwnerWindow())
@@ -379,10 +397,72 @@ void Navigation::InitializeHistoryEntries(
       ("aInitialSHInfo: %s %s\n", key.ToString().get(), id.ToString().get()));
 }
 
+void Navigation::ReconcileHistoryEntries(
+    mozilla::Span<const SessionHistoryInfo> aNewSHInfos,
+    const SessionHistoryInfo* aCurrentSHInfo,
+    const Maybe<nsID>& aPreviousNavigationId) {
+  if (HasEntriesAndEventsDisabled() || !aCurrentSHInfo) {
+    return;
+  }
+  RefPtr current(GetCurrentEntry());
+  if (!current || (!current->IsSameEntry(aCurrentSHInfo) &&
+                   (!aPreviousNavigationId ||
+                    current->SessionHistoryInfo()->NavigationId() !=
+                        *aPreviousNavigationId))) {
+    return;
+  }
+  nsTArray<RefPtr<NavigationHistoryEntry>> entries;
+  nsTArray<RefPtr<NavigationHistoryEntry>> disposedEntries;
+  nsTHashMap<nsIDHashKey, RefPtr<NavigationHistoryEntry>> existingById;
+  nsTHashSet<nsPtrHashKey<NavigationHistoryEntry>> retained;
+  for (const auto& existing : mEntries) {
+    const nsID& id = existing->SessionHistoryInfo()->NavigationId();
+    if (!existingById.Contains(id)) {
+      existingById.InsertOrUpdate(id, existing);
+    }
+  }
+  for (size_t index = 0; index < aNewSHInfos.Length(); ++index) {
+    RefPtr<NavigationHistoryEntry> entry =
+        existingById.Get(aNewSHInfos[index].NavigationId());
+    if (!entry) {
+      entry = MakeRefPtr<NavigationHistoryEntry>(GetRelevantGlobal(),
+                                                 &aNewSHInfos[index], index);
+    }
+    entry->SetIndex(index);
+    retained.Insert(entry.get());
+    entries.AppendElement(entry);
+  }
+  for (const auto& existing : mEntries) {
+    if (!retained.Contains(existing.get())) {
+      existing->ResetIndexForDisposal();
+      disposedEntries.AppendElement(existing);
+    }
+  }
+  mEntries = std::move(entries);
+  SetCurrentEntryIndex(aCurrentSHInfo);
+  if (!disposedEntries.IsEmpty()) {
+    NS_DispatchToMainThread(
+        NS_NewRunnableFunction("Navigation::ReconcileHistoryEntries",
+                               [oldEntries = std::move(disposedEntries)]()
+                                   MOZ_CAN_RUN_SCRIPT_BOUNDARY_LAMBDA {
+                                     for (const auto& entry : oldEntries) {
+                                       MOZ_KnownLive(entry)->FireDisposeEvent();
+                                     }
+                                   }));
+  }
+}
+
 // https://html.spec.whatwg.org/#update-the-navigation-api-entries-for-a-same-document-navigation
 void Navigation::UpdateEntriesForSameDocumentNavigation(
     SessionHistoryInfo* aDestinationSHE, NavigationType aNavigationType,
     bool aFiredNavigateEvent) {
+  UpdateEntriesForSameDocumentNavigation(aDestinationSHE, aNavigationType,
+                                         aFiredNavigateEvent, {});
+}
+
+void Navigation::UpdateEntriesForSameDocumentNavigation(
+    SessionHistoryInfo* aDestinationSHE, NavigationType aNavigationType,
+    bool aFiredNavigateEvent, Span<const SessionHistoryInfo> aTreeEntries) {
   // Step 1.
   if (HasEntriesAndEventsDisabled()) {
     return;
@@ -397,6 +477,11 @@ void Navigation::UpdateEntriesForSameDocumentNavigation(
   switch (aNavigationType) {
     case NavigationType::Traverse:
       MOZ_LOG(gNavigationAPILog, LogLevel::Debug, ("Traverse navigation"));
+      if (oldCurrentEntry && !aTreeEntries.IsEmpty()) {
+        ReconcileHistoryEntries(
+            aTreeEntries, aDestinationSHE,
+            Some(oldCurrentEntry->SessionHistoryInfo()->NavigationId()));
+      }
       SetCurrentEntryIndex(aDestinationSHE);
       MOZ_ASSERT(mCurrentEntryIndex);
       break;
@@ -405,11 +490,25 @@ void Navigation::UpdateEntriesForSameDocumentNavigation(
       MOZ_LOG(gNavigationAPILog, LogLevel::Debug, ("Push navigation"));
       mCurrentEntryIndex =
           Some(mCurrentEntryIndex ? *mCurrentEntryIndex + 1 : 0);
-      disposedEntries.AppendElements(Span(mEntries).From(*mCurrentEntryIndex));
-      mEntries.RemoveElementsAt(*mCurrentEntryIndex,
-                                mEntries.Length() - *mCurrentEntryIndex);
-      mEntries.AppendElement(MakeRefPtr<NavigationHistoryEntry>(
-          GetRelevantGlobal(), aDestinationSHE, *mCurrentEntryIndex));
+      if (StaticPrefs::browser_sessionhistory_preserve_entries() &&
+          !StaticPrefs::browser_sessionhistory_tree_enabled() &&
+          GetAssociatedDocument()->GetBrowsingContext()->IsContent()) {
+        mEntries.InsertElementAt(
+            *mCurrentEntryIndex,
+            MakeRefPtr<NavigationHistoryEntry>(
+                GetRelevantGlobal(), aDestinationSHE, *mCurrentEntryIndex));
+        for (size_t index = *mCurrentEntryIndex + 1; index < mEntries.Length();
+             ++index) {
+          mEntries[index]->SetIndex(index);
+        }
+      } else {
+        disposedEntries.AppendElements(
+            Span(mEntries).From(*mCurrentEntryIndex));
+        mEntries.RemoveElementsAt(*mCurrentEntryIndex,
+                                  mEntries.Length() - *mCurrentEntryIndex);
+        mEntries.AppendElement(MakeRefPtr<NavigationHistoryEntry>(
+            GetRelevantGlobal(), aDestinationSHE, *mCurrentEntryIndex));
+      }
       break;
 
     case NavigationType::Replace:
@@ -1480,6 +1579,21 @@ bool Navigation::FireTraverseNavigateEvent(
   // Step 5
   RefPtr<NavigationHistoryEntry> destinationNHE =
       FindNavigationHistoryEntry(destinationSessionHistoryInfo);
+  if (!destinationNHE && !HasEntriesAndEventsDisabled() &&
+      StaticPrefs::browser_sessionhistory_preserve_entries() &&
+      StaticPrefs::browser_sessionhistory_tree_enabled() &&
+      GetAssociatedDocument()->GetBrowsingContext()->IsContent()) {
+    const auto& entries =
+        aLoadState->GetLoadingSessionHistoryInfo()->mContiguousEntries;
+    for (size_t index = 0; index < entries.Length(); ++index) {
+      if (entries[index].NavigationId() ==
+          destinationSessionHistoryInfo.NavigationId()) {
+        destinationNHE = MakeRefPtr<NavigationHistoryEntry>(
+            GetRelevantGlobal(), &entries[index], index);
+        break;
+      }
+    }
+  }
 
   // Step 6.2 and step 7.2
   RefPtr<nsIStructuredCloneContainer> state =

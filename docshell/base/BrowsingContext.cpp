@@ -4347,7 +4347,8 @@ bool BrowsingContext::AddSHEntryWouldIncreaseLength(
   // nsSHistory::AddEntry and AddNestedSHEntry do a replace load if the current
   // entry is marked as transient.
   const bool isCurrentTransientEntry =
-      aCurrentEntry && aCurrentEntry->IsTransient();
+      aCurrentEntry && aCurrentEntry->IsTransient() &&
+      !(IsContent() && StaticPrefs::browser_sessionhistory_preserve_entries());
 
   // If this is the first entry for an iframe, it would be added to the parent
   // entry instead of creating a new top-level entry.
@@ -4364,7 +4365,15 @@ void BrowsingContext::SessionHistoryCommit(
   if (XRE_IsContentProcess()) {
     RefPtr<ChildSHistory> rootSH = Top()->GetChildSessionHistory();
     if (rootSH) {
-      if (!aInfo.mLoadIsFromSessionHistory) {
+      const bool tree =
+          IsContent() &&
+          StaticPrefs::browser_sessionhistory_preserve_entries() &&
+          StaticPrefs::browser_sessionhistory_tree_enabled();
+      if (tree && aInfo.mHistoryTreeLength >= 0) {
+        changeID = rootSH->AddPendingHistoryChange(
+            aInfo.mHistoryTreeIndex - int32_t(rootSH->Index()),
+            aInfo.mHistoryTreeLength - int32_t(rootSH->Count()));
+      } else if (!aInfo.mLoadIsFromSessionHistory) {
         // We try to mimic as closely as possible whether
         // CanonicalBrowsingContext::SessionHistoryCommit will increase
         // the session history length.
@@ -4378,12 +4387,26 @@ void BrowsingContext::SessionHistoryCommit(
                        aLoadType, nsIWebNavigation::LOAD_FLAGS_REPLACE_HISTORY),
                    isRefreshLoad = LOAD_TYPE_HAS_FLAGS(
                        aLoadType, nsIWebNavigation::LOAD_FLAGS_IS_REFRESH);
-        if (!isReplaceLoad &&
-            AddSHEntryWouldIncreaseLength(aPreviousActiveEntry) &&
+        const bool preserve =
+            IsContent() &&
+            StaticPrefs::browser_sessionhistory_preserve_entries();
+        if ((!isReplaceLoad || (preserve && aInfo.mPreservedRedirectCount)) &&
+            (AddSHEntryWouldIncreaseLength(aPreviousActiveEntry) ||
+             (preserve && aInfo.mPreservedRedirectCount)) &&
             ShouldUpdateSessionHistory(aLoadType) &&
-            (!isRefreshLoad ||
+            (!isRefreshLoad || preserve ||
              ShouldAddEntryForRefresh(aPreviousURI, aInfo.mInfo))) {
-          changeID = rootSH->AddPendingHistoryChange();
+          if (preserve) {
+            int32_t added = aInfo.mPreservedRedirectCount +
+                            (!isReplaceLoad && AddSHEntryWouldIncreaseLength(
+                                                   aPreviousActiveEntry));
+            int32_t lengthDelta = tree ? int32_t(rootSH->Index()) + added + 1 -
+                                             int32_t(rootSH->Count())
+                                       : added;
+            changeID = rootSH->AddPendingHistoryChange(added, lengthDelta);
+          } else {
+            changeID = rootSH->AddPendingHistoryChange();
+          }
         }
       } else {
         // History load doesn't change the length, only index.

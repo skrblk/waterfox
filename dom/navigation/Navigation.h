@@ -135,6 +135,11 @@ class Navigation final : public DOMEventTargetHelper {
       mozilla::Span<const SessionHistoryInfo> aNewSHInfos,
       const SessionHistoryInfo* aInitialSHInfo);
 
+  void ReconcileHistoryEntries(
+      mozilla::Span<const SessionHistoryInfo> aNewSHInfos,
+      const SessionHistoryInfo* aCurrentSHInfo,
+      const Maybe<nsID>& aPreviousNavigationId = Nothing());
+
   // https://html.spec.whatwg.org/multipage/nav-history-apis.html#update-the-navigation-api-entries-for-reactivation
   MOZ_CAN_RUN_SCRIPT
   void UpdateForReactivation(Span<const SessionHistoryInfo> aNewSHEs,
@@ -144,6 +149,11 @@ class Navigation final : public DOMEventTargetHelper {
   void UpdateEntriesForSameDocumentNavigation(
       SessionHistoryInfo* aDestinationSHE, NavigationType aNavigationType,
       bool aFiredNavigateEvent = true);
+
+  MOZ_CAN_RUN_SCRIPT
+  void UpdateEntriesForSameDocumentNavigation(
+      SessionHistoryInfo* aDestinationSHE, NavigationType aNavigationType,
+      bool aFiredNavigateEvent, Span<const SessionHistoryInfo> aTreeEntries);
 
   MOZ_CAN_RUN_SCRIPT void TruncateForwardEntries(uint32_t aNewLength);
 

@@ -139,6 +139,9 @@ class CanonicalBrowsingContext final : public BrowsingContext {
   UniquePtr<LoadingSessionHistoryInfo> ReplaceLoadingSessionHistoryEntryForLoad(
       LoadingSessionHistoryInfo* aInfo, nsIChannel* aNewChannel);
 
+  void RecordRedirectHistoryEntry(const LoadingSessionHistoryInfo& aInfo,
+                                  nsIChannel* aChannel);
+
   using PrintPromise =
       MozPromise<MaybeDiscardedBrowsingContext, nsresult, false>;
   MOZ_CAN_RUN_SCRIPT RefPtr<PrintPromise> Print(nsIPrintSettings*);
@@ -364,8 +367,14 @@ class CanonicalBrowsingContext final : public BrowsingContext {
   void GetLoadingSessionHistoryInfoFromParent(
       Maybe<LoadingSessionHistoryInfo>& aLoadingInfo);
 
+  void GetContiguousEntriesForLoad(LoadingSessionHistoryInfo& aLoadingInfo,
+                                   const RefPtr<SessionHistoryEntry>& aEntry);
+
+  int32_t StaticChildOrdinal();
+  void DiscardHistoryBeforeLastClear();
+
   MOZ_CAN_RUN_SCRIPT
-  void HistoryCommitIndexAndLength();
+  void HistoryCommitIndexAndLength(bool aReconcileEntries = false);
 
   void DeactivateDocuments();
 
@@ -631,7 +640,10 @@ class CanonicalBrowsingContext final : public BrowsingContext {
 
   void HistoryCommitIndexAndLength(
       const nsID& aChangeID,
-      const CallerWillNotifyHistoryIndexAndLengthChanges& aProofOfCaller);
+      const CallerWillNotifyHistoryIndexAndLengthChanges& aProofOfCaller,
+      CanonicalBrowsingContext* aRekeyedContext = nullptr,
+      const Maybe<nsID>& aPreviousNavigationId = Nothing(),
+      bool aReconcileEntries = false);
 
   struct UnloadingHost {
     uint64_t mChildID;
@@ -663,9 +675,6 @@ class CanonicalBrowsingContext final : public BrowsingContext {
 
   already_AddRefed<nsDocShellLoadState> CreateLoadInfo(
       SessionHistoryEntry* aEntry, NavigationType aNavigationType);
-
-  void GetContiguousEntriesForLoad(LoadingSessionHistoryInfo& aLoadingInfo,
-                                   const RefPtr<SessionHistoryEntry>& aEntry);
 
   void MaybeReuseNavigationKeyFromActiveEntry(SessionHistoryEntry* aEntry);
 
@@ -707,9 +716,19 @@ class CanonicalBrowsingContext final : public BrowsingContext {
   struct LoadingSessionHistoryEntry {
     uint64_t mLoadId = 0;
     RefPtr<SessionHistoryEntry> mEntry;
+    uint64_t mInsertionGeneration = 0;
+    uint64_t mLoadClearGeneration = 0;
+    uint64_t mRedirectClearGeneration = 0;
+    bool mReplaceInitialEntry = false;
+    RefPtr<SessionHistoryEntry> mInitialEntryToReplace;
+    nsID mInitialNavigationId = {};
+    nsTArray<RefPtr<SessionHistoryEntry>> mRedirectEntries{};
+    UniquePtr<PreservedForwardHistory> mForwardHistory{};
+    Maybe<nsCString> mTreeSourceNodeId;
   };
   nsTArray<LoadingSessionHistoryEntry> mLoadingEntries;
   RefPtr<SessionHistoryEntry> mActiveEntry;
+  Maybe<int32_t> mStaticChildOrdinal;
 
   RefPtr<nsSecureBrowserUI> mSecureBrowserUI;
   RefPtr<BrowsingContextWebProgress> mWebProgress;

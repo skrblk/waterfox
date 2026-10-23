@@ -6,6 +6,7 @@ const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
   E10SUtils: "resource://gre/modules/E10SUtils.sys.mjs",
+  HistoryTree: "resource://gre/modules/sessionstore/HistoryTree.sys.mjs",
 });
 
 ChromeUtils.defineLazyGetter(lazy, "PolicyContainer", () => {
@@ -74,6 +75,16 @@ var SessionHistoryInternal = {
       entries: [],
       requestedIndex: shistory.requestedIndex + 1,
     };
+    const treeIds = shistory?.treeEnabled ? shistory.treeNodeIds : null;
+    data.historyTree = treeIds
+      ? {
+          version: 1,
+          revision: shistory.treeRevision,
+          ids: treeIds,
+          parents: shistory.treeParents,
+          selectedChildren: shistory.treeSelectedChildren,
+        }
+      : null;
 
     // We want to keep track how many entries we *could* have collected and
     // how many we skipped, so we can sanitiy-check the current history index
@@ -90,6 +101,9 @@ var SessionHistoryInternal = {
           continue;
         }
         let entry = this.serializeEntry(shEntry);
+        if (treeIds) {
+          entry.historyNodeId = treeIds[entryCount];
+        }
         data.entries.push(entry);
       }
 
@@ -155,6 +169,12 @@ var SessionHistoryInternal = {
 
     if (shEntry.isSubFrame) {
       entry.subframe = true;
+    }
+    if (shEntry.dynamicallyAdded) {
+      entry.dynamicallyAdded = true;
+    }
+    if (shEntry.staticChildOrdinal >= 0) {
+      entry.staticChildOrdinal = shEntry.staticChildOrdinal;
     }
 
     entry.cacheKey = shEntry.cacheKey;
@@ -271,13 +291,27 @@ var SessionHistoryInternal = {
       entry.wireframe = shEntry.wireframe;
     }
 
-    if (shEntry.childCount > 0 && !shEntry.hasDynamicallyAddedChild()) {
+    if (
+      shEntry.childCount > 0 &&
+      (!shEntry.hasDynamicallyAddedChild() ||
+        Services.prefs.getBoolPref(
+          "browser.sessionhistory.preserve_entries",
+          false
+        ))
+    ) {
       let children = [];
       for (let i = 0; i < shEntry.childCount; i++) {
         let child = shEntry.GetChildAt(i);
 
         if (child) {
           children.push(this.serializeEntry(child));
+        } else if (
+          Services.prefs.getBoolPref(
+            "browser.sessionhistory.preserve_entries",
+            false
+          )
+        ) {
+          children.push({});
         }
       }
 
@@ -340,6 +374,7 @@ var SessionHistoryInternal = {
 
     let idMap = { used: {} };
     let docIdentMap = {};
+    const restoredIndices = [];
     for (let i = 0; i < tabData.entries.length; i++) {
       let entry = tabData.entries[i];
       // XXXzpao Wallpaper patch for bug 514751
@@ -361,12 +396,26 @@ var SessionHistoryInternal = {
       }
 
       history.addEntry(shEntry);
+      restoredIndices.push(i);
     }
 
     // Select the right history entry.
-    let index = tabData.index - 1;
+    const retainedIndices = history.count
+      ? restoredIndices.slice(-history.count)
+      : [];
+    let index = retainedIndices.indexOf(tabData.index - 1);
+    if (index < 0) {
+      index = Math.max(0, history.count - 1);
+    }
     if (index < history.count && history.index != index) {
       history.index = index;
+    }
+    if (
+      history.treeEnabled &&
+      lazy.HistoryTree.valid(tabData.historyTree, tabData.entries)
+    ) {
+      const tree = lazy.HistoryTree.remap(tabData.historyTree, retainedIndices);
+      history.restoreTree(tree.parents, tree.selectedChildren, tree.ids);
     }
     return history;
   },
@@ -389,6 +438,15 @@ var SessionHistoryInternal = {
     shEntry.title = entry.title || entry.url;
     if (entry.subframe) {
       shEntry.isSubFrame = entry.subframe || false;
+    }
+    if (entry.dynamicallyAdded) {
+      shEntry.dynamicallyAdded = true;
+    }
+    if (
+      Number.isInteger(entry.staticChildOrdinal) &&
+      entry.staticChildOrdinal >= 0
+    ) {
+      shEntry.staticChildOrdinal = entry.staticChildOrdinal;
     }
     shEntry.setLoadTypeAsHistory();
     if (entry.contentType) {
@@ -577,6 +635,14 @@ var SessionHistoryInternal = {
       for (var i = 0; i < entry.children.length; i++) {
         // XXXzpao Wallpaper patch for bug 514751
         if (!entry.children[i].url) {
+          if (
+            Services.prefs.getBoolPref(
+              "browser.sessionhistory.preserve_entries",
+              false
+            )
+          ) {
+            shEntry.restoreChildAt(null, i);
+          }
           continue;
         }
 
@@ -595,15 +661,22 @@ var SessionHistoryInternal = {
         // SHEntries with the same doc identifier have the same document iff
         // they have the same parent or their parents have the same document.
 
-        shEntry.AddChild(
-          this.deserializeEntry(
-            entry.children[i],
-            idMap,
-            childDocIdents,
-            shistory
-          ),
-          i
+        const child = this.deserializeEntry(
+          entry.children[i],
+          idMap,
+          childDocIdents,
+          shistory
         );
+        if (
+          Services.prefs.getBoolPref(
+            "browser.sessionhistory.preserve_entries",
+            false
+          )
+        ) {
+          shEntry.restoreChildAt(child, i);
+        } else {
+          shEntry.AddChild(child, i);
+        }
       }
     }
 
