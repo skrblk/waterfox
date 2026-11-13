@@ -18,6 +18,11 @@ changes as a patch series.
 - **Creating a colored group preserves nesting.** Native group membership no
   longer removes a tab's tree parent. Nested relationships also survive
   ungrouping and session restoration.
+- **Colored groups support scattered positions and destination rules.** Groups
+  can keep tabs in their existing strip and tree positions without gathering
+  them physically. Strict groups keep newly opened tabs outside unless admitted
+  by optional URL allowlist and blocklist patterns, while keeping in-tab
+  navigations inside the group.
 - **Tabs can be named.** Rename a tab independently of the page title; the name
   survives navigation, restoration, duplication, and window moves.
 - **Move tabs to an existing window.** The tab context menu lists window IDs,

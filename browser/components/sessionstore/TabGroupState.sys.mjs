@@ -70,6 +70,10 @@ class _TabGroupState {
       color: tabGroup.color,
       collapsed: tabGroup.collapsed,
       saveOnWindowClose: tabGroup.saveOnWindowClose,
+      noncontiguous: tabGroup.noncontiguous,
+      strict: tabGroup.strict,
+      allowlist: [...tabGroup.allowlist],
+      blocklist: [...tabGroup.blocklist],
     };
   }
 

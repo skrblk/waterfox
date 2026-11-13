@@ -425,10 +425,16 @@
           draggedTab.pinned &&
           this._tabbrowserTabs.arrowScrollbox.contains(event.target);
 
+        let dropIntoNoncontiguousGroupLabel =
+          isTabGroupLabel(dropElement) &&
+          dropElement.group.noncontiguous &&
+          (!!draggedTab._dragData?.dropIntoNoncontiguousGroupLabel ||
+            !dropBefore);
         let shouldTranslate =
           !gReduceMotion &&
           !shouldCreateGroupOnDrop &&
           !shouldDropIntoCollapsedTabGroup &&
+          !dropIntoNoncontiguousGroupLabel &&
           !isTabGroupLabel(draggedTab) &&
           !isSplitViewWrapper(draggedTab) &&
           !shouldPin &&
@@ -552,7 +558,8 @@
             });
             finishTreeDrop();
           } else if (
-            shouldDropIntoCollapsedTabGroup &&
+            (shouldDropIntoCollapsedTabGroup ||
+              dropIntoNoncontiguousGroupLabel) &&
             isTabGroupLabel(dropElement) &&
             (isTab(draggedTab) || isSplitViewWrapper(draggedTab))
           ) {
@@ -748,6 +755,7 @@
           let tabGroup =
             targetTab?.group ||
             ((isTab(nextItem) || isSplitViewWrapper(nextItem)) &&
+              !nextItem.group?.noncontiguous &&
               nextItem.group);
           gBrowser.loadTabs(urls, {
             inBackground,
@@ -1885,12 +1893,13 @@
         tab._moveTogetherSelectedTabsData.finished = true;
       }
 
-      let selectedElements = gBrowser.selectedElements;
-      let tabIndex = selectedElements.indexOf(tab);
-      // Moving left or top tabs
-      for (let i = 0; i < tabIndex; i++) {
-        gBrowser.moveTabBefore(selectedElements[i], tab);
-      }
+      const moveSelectedTogether = () => {
+        let selectedElements = gBrowser.selectedElements;
+        let tabIndex = selectedElements.indexOf(tab);
+        // Moving left or top tabs
+        for (let i = 0; i < tabIndex; i++) {
+          gBrowser.moveTabBefore(selectedElements[i], tab);
+        }
 
       // Moving right or bottom tabs
       for (let i = selectedElements.length - 1; i > tabIndex; i--) {
@@ -2475,6 +2484,7 @@
         if (
           isTabGroupLabel(draggedTab) &&
           dropElement?.group &&
+          (!dropElement.group.noncontiguous || isTabGroupLabel(dropElement)) &&
           (!dropElement.group.collapsed ||
             (dropElement.group.collapsed && dropElement.group.hasActiveTab))
         ) {
@@ -2519,6 +2529,47 @@
         newDropElementIndex = draggedTab.elementIndex;
       }
 
+      delete dragData.dropIntoNoncontiguousGroupLabel;
+      if (
+        !treeParent &&
+        gBrowser._tabGroupsEnabled &&
+        (isTab(draggedTab) || isSplitViewWrapper(draggedTab)) &&
+        !isPinned
+      ) {
+        const scatteredLabel = this._tabbrowserTabs.dragAndDropElements.find(
+          el => {
+            if (!isTabGroupLabel(el) || !el.group?.noncontiguous) {
+              return false;
+            }
+            const container = elementToMove(el);
+            const rect = container.getBoundingClientRect();
+            const matrix = new window.DOMMatrixReadOnly(
+              window.getComputedStyle(container).transform
+            );
+            if (this._tabbrowserTabs.verticalMode) {
+              const top = rect.top - matrix.m42;
+              return (
+                rect.height > 0 &&
+                event.clientY >= top + rect.height * 0.25 &&
+                event.clientY <= top + rect.height * 0.75
+              );
+            }
+            const left = rect.left - matrix.m41;
+            return (
+              rect.width > 0 &&
+              event.clientX >= left + rect.width * 0.25 &&
+              event.clientX <= left + rect.width * 0.75
+            );
+          }
+        );
+        if (scatteredLabel) {
+          dropElement = scatteredLabel;
+          dropBefore = false;
+          newDropElementIndex = draggedTab.elementIndex;
+          dragData.dropIntoNoncontiguousGroupLabel = true;
+        }
+      }
+
       if (
         gBrowser._tabGroupsEnabled &&
         (isTab(draggedTab) || isSplitViewWrapper(draggedTab)) &&
@@ -2547,6 +2598,7 @@
         let shouldDropIntoCollapsedTabGroup =
           isTabGroupLabel(dropElement) &&
           dropElement.group.collapsed &&
+          !dragData.dropIntoNoncontiguousGroupLabel &&
           overlapPercent > dragOverGroupingThreshold;
 
         if (shouldCreateGroupOnDrop) {
@@ -2570,8 +2622,13 @@
           delete dragData.shouldCreateGroupOnDrop;
           delete dragData.shouldDropIntoCollapsedTabGroup;
 
-          // Default to dropping into `dropElement`'s tab group, if it exists.
-          let dropElementGroup = dropElement?.group;
+          // Default to dropping into `dropElement`'s tab group, if it exists
+          // as a contiguous wrapper (or its group label).
+          let dropElementGroup =
+            dropElement?.group &&
+            (!dropElement.group.noncontiguous || isTabGroupLabel(dropElement))
+              ? dropElement.group
+              : null;
           let colorCode = dropElementGroup?.color;
 
           let lastUnmovingTabInGroup = dropElementGroup?.tabs.findLast(
@@ -2593,11 +2650,14 @@
               // Dropping right before the tab group.
               dropElement = dropElementGroup;
               colorCode = undefined;
-            } else if (dropElementGroup.collapsed) {
+            } else if (
+              dropElementGroup.collapsed &&
+              !dragData.dropIntoNoncontiguousGroupLabel
+            ) {
               // Dropping right after the collapsed tab group.
               dropElement = dropElementGroup;
               colorCode = undefined;
-            } else {
+            } else if (!dropElementGroup.noncontiguous) {
               // Dropping right before the first tab in the tab group.
               dropElement = dropElementGroup.tabs[0];
               dropBefore = true;

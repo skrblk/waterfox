@@ -53,6 +53,12 @@
 
     #observerRemoved = false;
 
+    #logicalMembers = new Set();
+
+    strict = false;
+    allowlist = [];
+    blocklist = [];
+
     constructor() {
       super();
 
@@ -81,6 +87,8 @@
       // Similar to above, always set up TabSelect listener, as this gets
       // removed in disconnectedCallback
       this.documentGlobal.addEventListener("TabSelect", this);
+      this.documentGlobal.addEventListener("TabClose", this);
+      this.documentGlobal.addEventListener("TabPinned", this);
       this.addEventListener("SplitViewTabChange", this);
 
       if (this._initialized) {
@@ -161,6 +169,8 @@
 
     disconnectedCallback() {
       this.documentGlobal.removeEventListener("TabSelect", this);
+      this.documentGlobal.removeEventListener("TabClose", this);
+      this.documentGlobal.removeEventListener("TabPinned", this);
       this.documentGlobal.removeEventListener("unload", this.#removeObserver);
       this.removeEventListener("SplitViewTabChange", this);
       this.#tabChangeObserver?.disconnect();
@@ -171,9 +181,157 @@
       return this.insertBefore(node, this.overflowContainer);
     }
 
+    get noncontiguous() {
+      return this.hasAttribute("noncontiguous");
+    }
+
+    set noncontiguous(value) {
+      value = !!value;
+      if (value == this.noncontiguous) {
+        return;
+      }
+      const members = this.tabs;
+      const elements = this.tabsAndSplitViews;
+      this.toggleAttribute("noncontiguous", value);
+      if (value) {
+        for (const tab of members) {
+          this.#logicalMembers.add(tab);
+          tab._setLogicalGroup(this);
+        }
+        // Unwrap at the existing location. No member changes strip position.
+        let anchor = this;
+        for (const element of elements) {
+          anchor.after(element);
+          anchor = element;
+        }
+      } else {
+        // Turning this option off deliberately gathers the members here.
+        for (const element of elements) {
+          this.appendChild(element);
+        }
+        for (const tab of members) {
+          tab._setLogicalGroup(null);
+          this.#clearLogicalAppearance(tab);
+        }
+        this.#logicalMembers.clear();
+      }
+      this._refreshLogicalMembers();
+      if (this.isConnected) {
+        gBrowser.tabContainer._invalidateCachedTabs();
+        gBrowser._updateTabsAfterInsert();
+        gBrowser.TreeTabsService.syncTabOrder(this.documentGlobal);
+        this.dispatchEvent(new CustomEvent("TabGroupUpdate", { bubbles: true }));
+      }
+    }
+
+    _addLogicalTabs(elements) {
+      const tabs = elements.flatMap(element =>
+        gBrowser.isSplitViewWrapper(element) ? element.tabs : [element]
+      );
+      for (const tab of tabs) {
+        const previous = tab.group;
+        if (previous == this) {
+          continue;
+        }
+        // A tab cannot remain physically inside another group's container.
+        // Unwrap that group too, preserving all of its tabs' positions.
+        if (previous && !previous.noncontiguous) {
+          previous.noncontiguous = true;
+        }
+        previous?._removeLogicalTab(tab);
+        this.#logicalMembers.add(tab);
+        tab._setLogicalGroup(this);
+      }
+      this._refreshLogicalMembers();
+      gBrowser.tabContainer._invalidateCachedTabs();
+    }
+
+    _removeLogicalTab(tab) {
+      if (!this.#logicalMembers.delete(tab)) {
+        return;
+      }
+      tab._setLogicalGroup(null);
+      this.#clearLogicalAppearance(tab);
+      this._refreshLogicalMembers();
+      gBrowser.tabContainer._invalidateCachedTabs();
+    }
+
+    #clearLogicalAppearance(tab) {
+      tab.removeAttribute("data-logical-group");
+      tab.removeAttribute("data-logical-group-hidden");
+      tab.removeAttribute("last-tab-or-split-view");
+      tab.removeAttribute("aria-posinset");
+      tab.removeAttribute("aria-setsize");
+      tab.removeAttribute("aria-level");
+      tab.removeAttribute("aria-hidden");
+      if (tab.splitview) {
+        tab.splitview.removeAttribute("last-tab-or-split-view");
+        const allHidden = tab.splitview.tabs.every(
+          splitTab => splitTab.group && !splitTab.group.isTabVisibleInGroup(splitTab)
+        );
+        tab.splitview.toggleAttribute("data-logical-group-hidden", allHidden);
+        if (!allHidden) {
+          tab.splitview.removeAttribute("aria-hidden");
+        }
+      }
+      for (const name of this.style) {
+        if (name.startsWith("--tab-group-")) {
+          tab.style.removeProperty(name);
+        }
+      }
+    }
+
+    _refreshLogicalMembers() {
+      if (!this.noncontiguous) {
+        return;
+      }
+      const tabs = this.tabs;
+      for (let index = 0; index < tabs.length; index++) {
+        const tab = tabs[index];
+        tab.setAttribute("data-logical-group", this.id);
+        tab.setAttribute("aria-posinset", index + 1);
+        tab.setAttribute("aria-setsize", tabs.length);
+        tab.setAttribute("aria-level", 2);
+        tab.toggleAttribute("data-logical-group-hidden", !this.isTabVisibleInGroup(tab));
+        if (tab.splitview) {
+          tab.splitview.toggleAttribute(
+            "data-logical-group-hidden",
+            tab.splitview.tabs.every(
+              splitTab => splitTab.group && !splitTab.group.isTabVisibleInGroup(splitTab)
+            )
+          );
+        }
+        for (const name of this.style) {
+          if (name.startsWith("--tab-group-")) {
+            tab.style.setProperty(name, this.style.getPropertyValue(name));
+          }
+        }
+        this.#updateTabAriaHidden(tab);
+      }
+      this.hasActiveTab = tabs.some(tab => tab.selected);
+      this.#updateOverflowLabel();
+      this.#updateLastTabOrSplitViewAttr();
+      gBrowser.tabContainer._invalidateCachedTabs();
+      // The header is anchored to the first member, never the other way round.
+      const first = tabs[0]?.splitview ?? tabs[0];
+      if (this.isConnected && first?.isConnected && first.previousElementSibling != this) {
+        first.before(this);
+      }
+      if (this.isConnected && !tabs.length && this._hadLogicalMembers) {
+        this.dispatchEvent(new CustomEvent("TabGroupRemoved", { bubbles: true }));
+        this.remove();
+        Services.obs.notifyObservers(this, "browser-tabgroup-removed-from-dom");
+      }
+      this._hadLogicalMembers ||= !!tabs.length;
+    }
+
     #observeTabChanges() {
       if (!this.#tabChangeObserver) {
         this.#tabChangeObserver = new window.MutationObserver(mutations => {
+          if (this.noncontiguous) {
+            this._refreshLogicalMembers();
+            return;
+          }
           if (!this.tabs.length) {
             this.dispatchEvent(
               new CustomEvent("TabGroupRemoved", { bubbles: true })
@@ -264,6 +422,7 @@
         `var(--tab-group-${code}-hover)`
       );
       if (diff) {
+        this._refreshLogicalMembers();
         this.dispatchEvent(
           new CustomEvent("TabGroupUpdate", { bubbles: true })
         );
@@ -351,6 +510,7 @@
       for (const tab of this.tabs) {
         this.#updateTabAriaHidden(tab);
       }
+      this._refreshLogicalMembers();
       gBrowser.tabContainer.previewPanel?.deactivate(this, { force: true });
       const eventName = val ? "TabGroupCollapse" : "TabGroupExpand";
       this.dispatchEvent(new CustomEvent(eventName, { bubbles: true }));
@@ -479,15 +639,23 @@
     #updateLastTabOrSplitViewAttr() {
       const LAST_ITEM_ATTRIBUTE = "last-tab-or-split-view";
       let lastTab = this.tabs[this.tabs.length - 1];
-      let currentLastTabOrSplitView = lastTab.splitview
-        ? lastTab.splitview
-        : lastTab;
+      let currentLastTabOrSplitView = lastTab
+        ? lastTab.splitview || lastTab
+        : null;
 
-      let prevLastTabOrSplitView = this.querySelector(
-        `[${LAST_ITEM_ATTRIBUTE}]`
-      );
-      if (prevLastTabOrSplitView !== currentLastTabOrSplitView) {
-        prevLastTabOrSplitView?.removeAttribute(LAST_ITEM_ATTRIBUTE);
+      for (const prev of this.querySelectorAll(`[${LAST_ITEM_ATTRIBUTE}]`)) {
+        if (prev !== currentLastTabOrSplitView) {
+          prev.removeAttribute(LAST_ITEM_ATTRIBUTE);
+        }
+      }
+      for (const member of this.#logicalMembers) {
+        for (const candidate of [member, member.splitview]) {
+          if (candidate && candidate !== currentLastTabOrSplitView) {
+            candidate.removeAttribute(LAST_ITEM_ATTRIBUTE);
+          }
+        }
+      }
+      if (currentLastTabOrSplitView) {
         currentLastTabOrSplitView.setAttribute(LAST_ITEM_ATTRIBUTE, true);
       }
     }
@@ -496,6 +664,11 @@
      * @returns {MozTabbrowserTab[]}
      */
     get tabs() {
+      if (this.noncontiguous) {
+        return [...this.#logicalMembers].sort((a, b) =>
+          a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
+        );
+      }
       let childrenArray = Array.from(this.children);
       for (let i = childrenArray.length - 1; i >= 0; i--) {
         if (childrenArray[i].tagName == "tab-split-view-wrapper") {
@@ -509,6 +682,9 @@
      * @returns {MozTabbrowserTab|MozTabSplitViewWrapper[]}
      */
     get tabsAndSplitViews() {
+      if (this.noncontiguous) {
+        return [...new Set(this.tabs.map(tab => tab.splitview ?? tab))];
+      }
       return Array.from(this.children).filter(
         node => node.matches("tab") || node.tagName == "tab-split-view-wrapper"
       );
@@ -570,6 +746,7 @@
      */
     set isBeingDragged(val) {
       this.toggleAttribute("movingtabgroup", val);
+      this._refreshLogicalMembers();
     }
 
     /**
@@ -734,6 +911,20 @@
       }
 
       this.#updateOverflowLabel();
+      this._refreshLogicalMembers();
+    }
+
+    on_TabClose(event) {
+      if (event.target.group == this && this.noncontiguous) {
+        // SessionStore collects the closing tab's group before membership ends.
+        queueMicrotask(() => this._removeLogicalTab(event.target));
+      }
+    }
+
+    on_TabPinned(event) {
+      if (event.target.group == this && this.noncontiguous) {
+        this._removeLogicalTab(event.target);
+      }
     }
 
     on_SplitViewTabChange(event) {

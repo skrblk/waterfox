@@ -863,7 +863,8 @@
           unpinnedChildren[i].tagName == "tab-group" ||
           unpinnedChildren[i].tagName == "tab-split-view-wrapper"
         ) {
-          unpinnedChildren.splice(i, 1, ...unpinnedChildren[i].tabs);
+          let child = unpinnedChildren[i];
+          unpinnedChildren.splice(i, 1, ...(child.noncontiguous ? [] : child.tabs));
         }
       }
 
@@ -973,7 +974,7 @@
         } else if (isTabGroup(child)) {
           focusableItems.push(child.labelElement);
 
-          let visibleTabsInGroup = child.tabs.filter(tab => tab.visible);
+          let visibleTabsInGroup = (child.noncontiguous ? [] : child.tabs).filter(tab => tab.visible);
           focusableItems.push(...visibleTabsInGroup);
         } else if (child.tagName == "tab-split-view-wrapper") {
           let visibleTabsInSplitView = child.tabs.filter(tab => tab.visible);
@@ -1007,7 +1008,7 @@
           !(
             (isTab(child) && child.visible) ||
             isTabGroup(child) ||
-            isSplitViewWrapper(child)
+            (isSplitViewWrapper(child) && child.tabs.some(tab => tab.visible))
           )
         ) {
           continue;
@@ -1017,7 +1018,7 @@
           child.labelElement.elementIndex = elementIndex++;
           dragAndDropElements.push(child.labelElement);
 
-          let tabsAndSplitViews = child.tabsAndSplitViews.filter(
+          let tabsAndSplitViews = (child.noncontiguous ? [] : child.tabsAndSplitViews).filter(
             node => node.visible
           );
           tabsAndSplitViews.forEach(ele => {
