@@ -117,6 +117,12 @@ ChromeUtils.defineLazyGetter(lazy, "l10n", function () {
   return new Localization(["toolkit/global/contextual-identity.ftl"], true);
 });
 
+ChromeUtils.defineLazyGetter(
+  lazy,
+  "tabIsolationL10n",
+  () => new Localization(["browser/tab-controls.ftl"], true)
+);
+
 ChromeUtils.defineLazyGetter(lazy, "gTextDecoder", function () {
   return new TextDecoder();
 });
@@ -258,9 +264,13 @@ _ContextualIdentityService.prototype = {
         CONTEXTUAL_IDENTITY_ENABLED_PREF
       );
       if (!contextualIdentitiesEnabled) {
-        await this.closeContainerTabs();
+        await Promise.all(
+          this.getPublicIdentities().map(identity =>
+            this.closeContainerTabs(identity.userContextId)
+          )
+        );
         this.notifyAllContainersCleared();
-        this.resetDefault();
+        this.resetDefault({ preserveTabIsolations: true });
       }
 
       Glean.containers.containersEnabled.record({
@@ -298,7 +308,11 @@ _ContextualIdentityService.prototype = {
     );
   },
 
-  resetDefault() {
+  resetDefault({ preserveTabIsolations = false } = {}) {
+    const isolations = preserveTabIsolations
+      ? (this._identities || []).filter(identity => identity.tabIsolation)
+      : [];
+    const lastUserContextId = this._lastUserContextId;
     this._identities = [];
 
     // Compute the last used context id (excluding the reserved userContextIds
@@ -313,6 +327,13 @@ _ContextualIdentityService.prototype = {
     // Clone the array
     for (let identity of this._defaultIdentities) {
       this._identities.push(Object.assign({}, identity));
+    }
+    this._identities.push(...isolations);
+    if (isolations.length) {
+      this._lastUserContextId = Math.max(
+        this._lastUserContextId,
+        lastUserContextId
+      );
     }
     this._openedIdentities = new Set();
 
@@ -447,6 +468,60 @@ _ContextualIdentityService.prototype = {
     });
 
     return !!identity;
+  },
+
+  async createTabIsolation(
+    originContextId,
+    { privateTab = false, isolationGroupId, isolationDisplayId } = {}
+  ) {
+    this.ensureDataReady();
+    const userContextId = ++this._lastUserContextId;
+    if (userContextId >= MAX_USER_CONTEXT_ID) {
+      throw new Error("No contextual identity IDs remain available");
+    }
+    const identity = {
+      userContextId,
+      public: false,
+      tabIsolation: true,
+      originContextId: Number(originContextId) || 0,
+      privateTab,
+      isolationGroupId:
+        isolationGroupId || Services.uuid.generateUUID().toString(),
+      isolationDisplayId: isolationDisplayId || userContextId,
+      name: `userContextIdInternal.tabIsolation.${userContextId}`,
+      icon: "fence",
+      color: "cyan",
+    };
+    this._identities.push(identity);
+    this.saveSoon();
+    await this._saver.finalize();
+    return Cu.cloneInto(identity, {});
+  },
+
+  getTabIsolation(userContextId) {
+    this.ensureDataReady();
+    return Cu.cloneInto(
+      this._identities.find(
+        identity =>
+          identity.tabIsolation && identity.userContextId == userContextId
+      ) ?? null,
+      {}
+    );
+  },
+
+  getTabIsolations() {
+    this.ensureDataReady();
+    return Cu.cloneInto(
+      this._identities.filter(identity => identity.tabIsolation),
+      {}
+    );
+  },
+
+  getIdentityForDisplay(userContextId) {
+    return (
+      this.getPublicIdentityFromId(userContextId) ||
+      this.getTabIsolation(userContextId)
+    );
   },
 
   move(userContextIds, position) {
@@ -666,7 +741,13 @@ _ContextualIdentityService.prototype = {
   },
 
   getUserContextLabel(userContextId) {
-    let identity = this.getPublicIdentityFromId(userContextId);
+    let identity = this.getIdentityForDisplay(userContextId);
+
+    if (identity?.tabIsolation) {
+      return lazy.tabIsolationL10n.formatValueSync("tab-isolation-name", {
+        id: identity.isolationDisplayId || identity.userContextId,
+      });
+    }
 
     // We cannot localize the user-created identity names.
     if (identity?.name) {
@@ -737,7 +818,8 @@ _ContextualIdentityService.prototype = {
     }
 
     let userContextId = tab.getAttribute("usercontextid");
-    let identity = this.getPublicIdentityFromId(userContextId);
+    let identity = this.getIdentityForDisplay(userContextId);
+    tab.toggleAttribute("waterfox-isolated", !!identity?.tabIsolation);
 
     let prefix = "identity-color-";
     /* Remove the existing container color highlight if it exists */

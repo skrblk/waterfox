@@ -25,6 +25,11 @@ changes as a patch series.
 - **Sticky tabs remain at the vertical strip's edges.** Mark individual tabs or
   a selection without pinning them or changing their tree relationships. Sticky
   state survives restoration and window moves.
+- **Tab branches can have separate site data.** Isolate a tab and its descendants
+  without managing containers. New tabs and windows inherit the isolation;
+  leaving it returns to the original site-data contexts. See
+  [tab controls](waterfox/docs/tab-controls.md) for behavior and reload details.
+
 - **Closing a tab does not restore unloaded tabs.** When the selected tab
   closes, the next tab is chosen among loaded tabs only. When none is left,
   Firefox View or a new tab opens, as explicit unloading already did. A pinned

@@ -38,3 +38,26 @@ Collapsed descendants stay hidden. Native pinned tabs use the pinned area.
 Switching to horizontal tabs retains the sticky choices for the next time
 vertical tabs are enabled. Sticky state survives session restoration and movement
 to another window.
+
+## Isolate a branch
+
+**Isolate Tab and Children…** reloads the branch using separate site data.
+Storage contexts are allocated automatically and do not appear in the ordinary
+container-management list. Cookies, site storage, workers, and browser-side
+cross-tab communication are separated from ordinary tabs and other isolated
+branches. Tabs within one isolated branch share that branch's site data; ordinary
+and private tabs retain separate storage even when they belong to the same
+logical branch.
+
+New tabs and windows opened from the isolated context inherit it. Browser
+commands used while an isolated tab is selected also inherit it; an explicitly
+chosen different container or a link arriving from an external application keeps
+its own context. Moving a tab between windows retains its isolation.
+
+Entering or leaving isolation reloads pages. Navigation history and tab structure
+are retained, but form contents, POST bodies, session storage, and script history
+state are not copied into the other context. **Leave Isolation…** returns tabs to
+their original site-data contexts without copying or merging the isolated data.
+An ordinary isolated branch's data remains available for session restoration and
+undo-close. Isolation does not change the network address or prevent a server
+from associating sessions signed into the same account.

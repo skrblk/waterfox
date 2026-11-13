@@ -342,6 +342,7 @@ export const BrowserWindowTracker = {
       args = null,
       remote = undefined,
       fission = undefined,
+      userContextId = undefined,
     } = options;
 
     args = lazy.AIWindow.handleAIWindowOptions(options);
@@ -370,6 +371,22 @@ export const BrowserWindowTracker = {
         Ci.nsISupportsString
       );
       args.data = loadURIString;
+    }
+
+    if (userContextId != null && args instanceof Ci.nsISupportsString) {
+      const windowArgs = Cc["@mozilla.org/array;1"].createInstance(
+        Ci.nsIMutableArray
+      );
+      windowArgs.appendElement(args);
+      for (let index = 1; index < 5; index++) {
+        windowArgs.appendElement(null);
+      }
+      const context = Cc["@mozilla.org/supports-PRUint32;1"].createInstance(
+        Ci.nsISupportsPRUint32
+      );
+      context.data = userContextId;
+      windowArgs.appendElement(context);
+      args = windowArgs;
     }
 
     if (remote) {

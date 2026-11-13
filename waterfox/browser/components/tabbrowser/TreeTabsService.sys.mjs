@@ -46,6 +46,7 @@ function clampIndex(index, length) {
 const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
+  TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
   TreeTabsGroups: "resource:///modules/TreeTabsGroups.sys.mjs",
   TreeTabsStore: "resource:///modules/TreeTabsStore.sys.mjs",
 });
@@ -230,6 +231,9 @@ export const TreeTabsService = {
     }
     const parentWindow = this._getWindowForTab(parent);
     if (parentWindow && parentWindow !== window) {
+      return false;
+    }
+    if (!lazy.TabIsolation.canShareTree(child, parent)) {
       return false;
     }
     if (this._isAncestor(state, child, parent)) {
