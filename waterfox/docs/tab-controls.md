@@ -6,6 +6,11 @@ Creating or removing a native colored group retains the tabs' existing tree
 parents. A child can belong to a different colored group from its parent without
 becoming a top-level tab. Group membership and tree nesting remain distinct.
 
+Dragging a Shift- or Ctrl-selected set of tabs onto the body of a row in
+vertical tree tabs attaches all selected branches as children of that tab in
+strip order while preserving any internal parent-child structure inside the
+selection. Holding `Alt` (or `Ctrl`) while dropping detaches the selected roots
+to top level.
 
 ## Colored group membership and rules
 
