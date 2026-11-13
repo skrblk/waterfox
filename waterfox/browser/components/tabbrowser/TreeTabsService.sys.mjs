@@ -707,6 +707,9 @@ export const TreeTabsService = {
   },
 
   getTabsClosingWith(tab, info = {}) {
+    if (tab?._closingNativeGroup) {
+      return [tab];
+    }
     if (!this._isEnabled()) {
       return [tab].filter(Boolean);
     }
@@ -739,7 +742,7 @@ export const TreeTabsService = {
     }
 
     let behavior;
-    if (info.adopted) {
+    if (info.adopted || tab._closingNativeGroup) {
       // The tab moved to another window; its children stay behind, so
       // promote them instead of applying the close behaviour.
       behavior = 1;

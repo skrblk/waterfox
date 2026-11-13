@@ -347,6 +347,7 @@ export const PrivateTab = {
       tabIndex: tab._tPos + 1,
       tabGroup: tab.group ?? undefined,
       skipLoad: true,
+      preserveGroupMembership: true,
     });
     if (targetPrivate) {
       this._markPrivateTab(newTab);

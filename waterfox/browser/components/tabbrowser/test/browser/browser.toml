@@ -71,6 +71,12 @@ tags = "vertical-tabs"
 
 ["browser_tree_tabs_group_placement_regressions.js"]
 
+["browser_group_properties.js"]
+
+["browser_group_policy_opening.js"]
+
+["browser_tab_group_policy.js"]
+
 ["browser_tree_tabs_group_undo_cleanup.js"]
 
 ["browser_tree_tabs_groups.js"]

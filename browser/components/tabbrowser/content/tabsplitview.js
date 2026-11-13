@@ -62,6 +62,10 @@
      * @returns {MozTabbrowserGroup}
      */
     get group() {
+      const logical = this.tabs.find(tab => tab?._logicalGroup)?._logicalGroup;
+      if (logical) {
+        return logical;
+      }
       return gBrowser.isTabGroup(this.parentElement)
         ? this.parentElement
         : null;

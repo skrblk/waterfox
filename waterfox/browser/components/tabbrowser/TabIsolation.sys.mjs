@@ -371,6 +371,7 @@ export const TabIsolation = {
           skipLoad: true,
           skipAnimation: true,
           pinned: tab.pinned,
+          preserveGroupMembership: true,
         });
         if (!replacement) {
           throw new Error("Could not create an isolated tab");

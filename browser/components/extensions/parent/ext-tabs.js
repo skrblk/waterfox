@@ -1749,7 +1749,7 @@ this.tabs = class extends ExtensionAPIPersistent {
             // needed (instead of always appending), simplify this logic.
             const tabInWin = nativeTabs.find(t => t.documentGlobal === window);
             let insertBefore = tabInWin;
-            if (tabInWin?.group) {
+            if (tabInWin?.group && !tabInWin.group.noncontiguous) {
               // When any of the tabs in a split view are grouped, the whole
               // split view is grouped, so check the split view's first tab.
               const maybeFirstTab = tabInWin.splitview?.tabs[0] || tabInWin;
@@ -1777,19 +1777,23 @@ this.tabs = class extends ExtensionAPIPersistent {
               throw new ExtensionError(`No group with id: ${options.groupId}`);
             }
             unpinTabsBeforeGrouping();
-            // When moving tabs within the same window, try to maintain their
-            // relative positions.
-            const tabsBefore = [];
-            const tabsAfter = [];
-            const firstTabInGroup = group.tabs[0];
-            for (const nativeTab of nativeTabs) {
-              if (
-                nativeTab.documentGlobal === window &&
-                nativeTab._tPos < firstTabInGroup._tPos
-              ) {
-                tabsBefore.push(nativeTab);
-              } else {
-                tabsAfter.push(nativeTab);
+            if (group.noncontiguous) {
+              group.addTabs(getNativeTabsOrSplitViews(nativeTabs));
+            } else {
+              // When moving tabs within the same window, try to maintain their
+              // relative positions.
+              const tabsBefore = [];
+              const tabsAfter = [];
+              const firstTabInGroup = group.tabs[0];
+              for (const nativeTab of nativeTabs) {
+                if (
+                  nativeTab.documentGlobal === window &&
+                  nativeTab._tPos < firstTabInGroup._tPos
+                ) {
+                  tabsBefore.push(nativeTab);
+                } else {
+                  tabsAfter.push(nativeTab);
+                }
               }
             }
             if (tabsBefore.length) {
@@ -1820,6 +1824,17 @@ this.tabs = class extends ExtensionAPIPersistent {
             // Preserve original order of ungrouped tabs.
             tabs.sort((a, b) => a._tPos - b._tPos);
             tabs = getNativeTabsOrSplitViews(tabs);
+            if (group.noncontiguous) {
+              const gBrowser = group.documentGlobal.gBrowser;
+              for (const item of tabs) {
+                if (gBrowser.isSplitViewWrapper(item)) {
+                  gBrowser.ungroupSplitView(item);
+                } else {
+                  gBrowser.ungroupTab(item);
+                }
+              }
+              continue;
+            }
             let firstTab = tabs[0];
             if (group.documentGlobal.gBrowser.isSplitViewWrapper(firstTab)) {
               firstTab = firstTab.tabs[0];

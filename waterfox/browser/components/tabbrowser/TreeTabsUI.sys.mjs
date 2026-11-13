@@ -258,6 +258,9 @@ function createTreeTabsController(window) {
         return null;
       }
       if (event && state?.placement) {
+        if (state.placement.preserveExisting) {
+          return state.placement;
+        }
         const { parent, insertAfter } = state.placement;
         const movingSet = this._getMovingSet(draggedTab, state);
         if (
@@ -386,8 +389,6 @@ function createTreeTabsController(window) {
         !this._isEnabled(tabContainer) ||
         !logicalTab?.classList?.contains("tabbrowser-tab") ||
         logicalTab.pinned ||
-        draggedTab.multiselected ||
-        logicalTab.multiselected ||
         this._isDropIntoPinnedArea(tabContainer, event)
       ) {
         return null;
@@ -409,7 +410,7 @@ function createTreeTabsController(window) {
       return null;
     },
 
-    _getNativeDropGap(dragData, tabs, movingSet) {
+    _getNativeDropGap(dragData, tabs, movingSet, logicalDraggedTab = null) {
       if (typeof dragData?.dropBefore != "boolean") {
         return null;
       }
@@ -422,13 +423,27 @@ function createTreeTabsController(window) {
       } else if (isGroupLabel) {
         dropGroup = dropElement.group;
       }
+      const joiningGroup =
+        isGroupLabel &&
+        dropGroup?.isConnected &&
+        dropGroup.documentGlobal == window &&
+        (dragData.shouldDropIntoCollapsedTabGroup ||
+          dragData.dropIntoNoncontiguousGroupLabel ||
+          (!dragData.dropBefore && !dropGroup.collapsed));
+      if (joiningGroup && dropGroup.noncontiguous) {
+        return {
+          index: dropGroup.tabs[0]?._tPos ?? 0,
+          placement: { preserveExisting: true },
+        };
+      }
       let index;
+      let atStart = false;
       if (
         dropGroup?.isConnected &&
         dropGroup.documentGlobal == window &&
         dropGroup.tabs.length
       ) {
-        const atStart =
+        atStart =
           !(isGroupLabel && dragData.shouldDropIntoCollapsedTabGroup) &&
           (dragData.dropBefore || (isGroupLabel && !dropGroup.collapsed));
         index = atStart
@@ -451,10 +466,34 @@ function createTreeTabsController(window) {
       if (
         dropGroup ||
         (previous?.group != following?.group &&
-          (previous?.group?.collapsed || following?.group?.collapsed))
+          ((previous?.group?.collapsed && !previous.group.noncontiguous) ||
+            (following?.group?.collapsed && !following.group.noncontiguous)))
       ) {
-        // Hidden group members still delimit root-level insertion gaps.
+        // Hidden group members still delimit root-level insertion gaps, unless
+        // joining a group whose member already owns the dragged child.
         const service = this._getService(window.gBrowser.tabContainer);
+        if (joiningGroup && logicalDraggedTab && service) {
+          const existingParent = service.getParent(logicalDraggedTab);
+          if (
+            existingParent &&
+            existingParent.group == dropGroup &&
+            !movingSet.has(existingParent)
+          ) {
+            return {
+              index,
+              placement: {
+                parent: existingParent,
+                insertAfter: atStart
+                  ? null
+                  : service
+                      .getChildren(existingParent)
+                      .findLast(
+                        tab => !movingSet.has(tab) && tab._tPos < index
+                      ) || null,
+              },
+            };
+          }
+        }
         return {
           index,
           placement: {
@@ -504,7 +543,12 @@ function createTreeTabsController(window) {
         this._isPlacementCandidate(tab, movingSet)
       );
       const dragData = draggedTab._dragData || logicalTab._dragData;
-      const nativeGap = this._getNativeDropGap(dragData, tabs, movingSet);
+      const nativeGap = this._getNativeDropGap(
+        dragData,
+        tabs,
+        movingSet,
+        logicalTab
+      );
       if (nativeGap?.placement) {
         return nativeGap.placement;
       }
@@ -712,7 +756,11 @@ function createTreeTabsController(window) {
           const logicalDraggedTab =
             state?.logicalDraggedTab || this._getLogicalTab(draggedTab);
           const placement = this._resolvePlacement(draggedTab, event, state);
-          if (placement && this._applyPlacement(logicalDraggedTab, placement)) {
+          if (
+            placement &&
+            !placement.preserveExisting &&
+            this._applyPlacement(logicalDraggedTab, placement)
+          ) {
             changed = true;
             this._syncSubtreeStripPosition(logicalDraggedTab);
           }
@@ -761,14 +809,21 @@ function createTreeTabsController(window) {
         anchor = descendants[descendants.length - 1] || previousSibling;
       }
 
+      const physicalGroup = item =>
+        item?.group && !item.group.noncontiguous ? item.group : null;
+      const tabPhysicalGroup = physicalGroup(tab);
       const subtree = this._collectSubtreeTabs(tab, service);
-      if (subtree.some(moving => moving.pinned || moving.group != tab.group)) {
+      if (
+        subtree.some(
+          moving => moving.pinned || physicalGroup(moving) != tabPhysicalGroup
+        )
+      ) {
         return;
       }
-      if (tab.group && anchor?.group != tab.group) {
+      if (tabPhysicalGroup && physicalGroup(anchor) != tabPhysicalGroup) {
         anchor = null;
-      } else if (!tab.group && anchor?.group) {
-        anchor = anchor.group;
+      } else if (!tabPhysicalGroup && physicalGroup(anchor)) {
+        anchor = physicalGroup(anchor);
       }
 
       const elements = this._toNativeMovingElements(subtree);
@@ -783,13 +838,19 @@ function createTreeTabsController(window) {
             item =>
               !item.pinned &&
               !movingSet.has(item) &&
-              (!tab.group || item.group == tab.group)
+              (!tabPhysicalGroup || physicalGroup(item) == tabPhysicalGroup)
           );
           next = next?.splitview || next;
-          if (!next && tab.group) {
+          if (!next && tabPhysicalGroup) {
             // Anchor a sole grouped subtree to itself, not the outer strip.
             next = elements[0];
-          } else if (!tab.group && next?.group) {
+          } else if (!tabPhysicalGroup && physicalGroup(next)) {
+            next = physicalGroup(next);
+          } else if (
+            !tabPhysicalGroup &&
+            next?.group?.noncontiguous &&
+            next.group.tabs[0] == (next.tabs?.[0] || next)
+          ) {
             next = next.group;
           }
           window.gBrowser.moveTabsBefore(elements, next);
@@ -1002,6 +1063,7 @@ function createTreeTabsController(window) {
     _stickyRows: new Set(),
     _stickyEntries: [],
     _stickyFrame: null,
+    _stickyEdgeFrame: null,
     _stickyOverflow: false,
 
     init() {
@@ -1537,6 +1599,7 @@ function createTreeTabsController(window) {
           this._withFinalTreeRender(() => {
             if (
               event.detail?.previousTabState?.splitViewId == null &&
+              !event.detail?.preserveTreeParents &&
               event.detail?.previousTabState?.tabGroupId ==
                 event.detail?.currentTabState?.tabGroupId
             ) {
@@ -3569,8 +3632,13 @@ function createTreeTabsController(window) {
         window.cancelAnimationFrame(this._stickyFrame);
         this._stickyFrame = null;
       }
+      if (this._stickyEdgeFrame !== null) {
+        window.cancelAnimationFrame(this._stickyEdgeFrame);
+        this._stickyEdgeFrame = null;
+      }
       for (const row of this._stickyRows) {
         row.removeAttribute("data-tree-sticky");
+        row.removeAttribute("data-tree-stuck");
         row.style.removeProperty("--tree-sticky-top");
         row.style.removeProperty("--tree-sticky-bottom");
       }
@@ -3720,12 +3788,14 @@ function createTreeTabsController(window) {
         eligible = rows.filter(item => accepted.has(item));
       }
       let top = 0;
+      const entries = [];
       for (const { row, rect } of eligible) {
         height -= rect.height;
         row.style.setProperty("--tree-sticky-top", `${top}px`);
         row.style.setProperty("--tree-sticky-bottom", `${height}px`);
         row.setAttribute("data-tree-sticky", "true");
         this._stickyRows.add(row);
+        entries.push({ row, top, bottom: height, height: rect.height });
         top += rect.height;
       }
       this._stickyEntries = entries;

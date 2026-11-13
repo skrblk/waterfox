@@ -120,6 +120,7 @@ const TAB_EVENTS = [
   "TabPinned",
   "TabUnpinned",
   "TabGroupCreate",
+  "TabGroupUpdate",
   "TabGroupRemoveRequested",
   "TabGroupRemoved",
   "TabGrouped",
@@ -1998,6 +1999,7 @@ var SessionStoreInternal = {
         this.saveStateDelayed(win);
         break;
       case "TabGroupCreate":
+      case "TabGroupUpdate":
       case "TabGroupRemoved":
       case "TabGrouped":
       case "TabUngrouped":
@@ -4207,6 +4209,21 @@ var SessionStoreInternal = {
       );
     }
 
+    const contentBrowser = aTab.linkedBrowser;
+    let tabState = lazy.TabState.collect(aTab, TAB_CUSTOM_VALUES.get(aTab));
+    let policyIndex = Math.max(0, Math.min(tabState.entries.length - 1,
+      (tabState.index || tabState.entries.length) - 1 + aDelta));
+    if (Services.prefs.getBoolPref("browser.sessionhistory.preserve_entries") &&
+        Services.prefs.getBoolPref("browser.sessionhistory.tree_enabled") &&
+        lazy.HistoryTree.valid(tabState.historyTree, tabState.entries)) {
+      const path = lazy.HistoryTree.path(tabState.historyTree, tabState.index - 1);
+      const position = Math.max(0, Math.min(path.length - 1,
+        path.indexOf(tabState.index - 1) + aDelta));
+      policyIndex = historyNodeId
+        ? tabState.historyTree.ids.indexOf(historyNodeId)
+        : path[position];
+    }
+
     // Create a new tab.
     let userContextId = aTab.getAttribute("usercontextid") || "";
 
@@ -4217,7 +4234,8 @@ var SessionStoreInternal = {
         ? { relatedToCurrent: true, ownerTab: aTab }
         : {}),
       skipLoad: true,
-      preferredRemoteType: aTab.linkedBrowser.remoteType,
+      preferredRemoteType: contentBrowser.remoteType,
+      policyURL: tabState.entries[policyIndex]?.url || contentBrowser.currentURI.spec,
       tabGroup: aTab.group,
     };
     let newTab = aWindow.gBrowser.addTrustedTab(null, tabOptions);
@@ -4235,11 +4253,8 @@ var SessionStoreInternal = {
     // perceived performance.
     aWindow.gBrowser.setDefaultIcon(newTab, uriObj);
 
-    // Collect state before flushing.
-    let tabState = lazy.TabState.collect(aTab, TAB_CUSTOM_VALUES.get(aTab));
-
     // Flush to get the latest tab state to duplicate.
-    let browser = aTab.linkedBrowser;
+    let browser = contentBrowser;
     lazy.TabStateFlusher.flush(browser).then(() => {
       // The new tab might have been closed in the meantime.
       if (newTab.closing || !newTab.linkedBrowser) {
@@ -4733,6 +4748,7 @@ var SessionStoreInternal = {
       skipLoad: true,
       preferredRemoteType,
       tabGroup: tabbrowser.tabGroups.find(g => g.id == state.groupId),
+      preserveGroupMembership: true,
     }));
 
     // restore tab content
@@ -8908,7 +8924,10 @@ var SessionStoreInternal = {
    * @returns {MozTabbrowserTabGroup}
    */
   _createTabsForSavedOrClosedTabGroup(tabGroupData, targetWindow) {
-    let tabDataList = tabGroupData.tabs.map(tab => tab.state);
+    const closedTabs = tabGroupData.noncontiguous
+      ? [...tabGroupData.tabs].sort((a, b) => a.pos - b.pos)
+      : tabGroupData.tabs;
+    let tabDataList = closedTabs.map(tab => tab.state);
     let tabs = targetWindow.gBrowser.createTabsForSessionRestore(
       true,
       0, // TODO Bug 1933113 - Save tab group position and selected tab with saved tab group data
@@ -8916,6 +8935,25 @@ var SessionStoreInternal = {
       [tabGroupData],
       tabGroupData.splitViews
     );
+
+    // Undo in the original window restores the gaps between scattered
+    // members. A different window has no corresponding gaps to restore.
+    if (tabGroupData.noncontiguous && tabGroupData.sourceWindowId == targetWindow.__SSi) {
+      const placed = new Set();
+      tabs.forEach((tab, index) => {
+        const element = tab.splitview ?? tab;
+        if (!placed.has(element) && Number.isInteger(closedTabs[index].pos)) {
+          placed.add(element);
+          targetWindow.gBrowser.moveTabTo(element, {
+            tabIndex: Math.min(
+              targetWindow.gBrowser.tabs.length - 1,
+              Math.max(targetWindow.gBrowser.pinnedTabCount, closedTabs[index].pos)
+            ),
+            forceUngrouped: true,
+          });
+        }
+      });
+    }
 
     this.restoreTabs(targetWindow, tabs, tabDataList, 0);
     return tabs[0].group;
