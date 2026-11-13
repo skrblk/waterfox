@@ -133,6 +133,23 @@ export const TreeTabsService = {
     return Boolean(node?.collapsed);
   },
 
+  isSticky(tab) {
+    return this._isEnabled() && Boolean(this._getNode(tab)?.sticky);
+  },
+
+  setSticky(tab, sticky) {
+    if (!this._isEnabled() || !tab) {
+      return;
+    }
+    const node = this._getNode(tab, { create: true });
+    sticky = !!sticky;
+    if (!node || node.sticky == sticky) {
+      return;
+    }
+    node.sticky = sticky;
+    this._notify("tree-tabs-sticky-changed", { tab, sticky });
+  },
+
   isSubtreeCollapsed(tab) {
     if (!this._isEnabled()) {
       return false;
@@ -940,6 +957,7 @@ export const TreeTabsService = {
       if (!tab || tab.documentGlobal != window) {
         continue;
       }
+      this.setSticky(tab, node.sticky);
       if (node.collapsed) {
         this.collapseSubtree(tab);
       } else {
@@ -1140,6 +1158,7 @@ export const TreeTabsService = {
         parent: null,
         children: [],
         collapsed: false,
+        sticky: false,
       };
       state.nodes.set(tab, node);
       if (!state.roots.includes(tab)) {
@@ -1499,6 +1518,7 @@ export const TreeTabsService = {
         parent: node.parent,
         children: node.children.slice(),
         collapsed: node.collapsed,
+        sticky: node.sticky,
       });
       for (const child of node.children) {
         stack.push(child);

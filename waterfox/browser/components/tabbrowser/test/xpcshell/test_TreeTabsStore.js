@@ -129,6 +129,60 @@ function resetWrites(mockStore) {
   mockStore._writes.window.length = 0;
 }
 
+add_task(function test_sticky_legacy_and_native_restore() {
+  const mockStore = setupStore();
+  const window = createMockWindow();
+  const parent = createMockTab(window);
+  const child = createMockTab(window);
+  TreeTabsService.init(window);
+  TreeTabsService.attachTab(child, parent);
+  TreeTabsService.setSticky(child, true);
+  TreeTabsStore.saveTabState(child);
+  TreeTabsStore.saveWindowStructure(window);
+  Assert.ok(
+    getTabJSON(mockStore, child, "special-tab-states").includes("sticky"),
+    "Tab metadata includes the 6.6 sticky state"
+  );
+  Assert.ok(
+    getWindowJSON(mockStore, window, "tree-structure")[1].sticky,
+    "Window snapshots persist sticky state"
+  );
+
+  TreeTabsService.setSticky(child, false);
+  TreeTabsStore.onTabRestored(child);
+  Assert.ok(
+    TreeTabsService.isSticky(child),
+    "Native tab restoration restores sticky state"
+  );
+  Assert.equal(
+    TreeTabsService.getParent(child),
+    parent,
+    "Sticky restoration retains the existing parent"
+  );
+
+  const legacy = createMockTab(window);
+  putTabJSON(mockStore, legacy, "special-tab-states", ["sticky"], {
+    legacy: true,
+  });
+  TreeTabsStore.onTabRestored(legacy);
+  Assert.ok(
+    TreeTabsService.isSticky(legacy),
+    "6.6 metadata restores manual sticky anchors"
+  );
+
+  TreeTabsStore.onTreeEvent("tree-tabs-sticky-changed", {
+    tab: legacy,
+    sticky: false,
+  });
+  TreeTabsService.setSticky(legacy, false);
+  TreeTabsStore.onTabRestored(legacy);
+  Assert.ok(
+    !TreeTabsService.isSticky(legacy),
+    "A manual change wins over stale lazy-restore metadata"
+  );
+  clearTreeStoreState();
+});
+
 function waitForTimers(ms = 250) {
   return new Promise(resolve => do_timeout(ms, resolve));
 }
