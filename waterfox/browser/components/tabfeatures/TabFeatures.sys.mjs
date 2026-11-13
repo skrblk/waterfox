@@ -85,6 +85,22 @@ export const TabFeatures = {
       .getElementById("context_copyAllTabUrls")
       .addEventListener("command", () => this.copyAllTabUrls(win));
 
+    doc.getElementById("context_renameTab").addEventListener("command", () => {
+      this.renameTab(win, win.TabContextMenu.contextTab);
+    });
+    doc
+      .getElementById("context_resetTabTitle")
+      .addEventListener("command", () => {
+        this.setCustomTitle(win.TabContextMenu.contextTab, "");
+      });
+    for (const type of ["SSTabRestoring", "SSTabRestored"]) {
+      win.addEventListener(type, event => {
+        if (event.target.hasAttribute("waterfox-custom-title")) {
+          win.gBrowser.setTabTitle(event.target);
+        }
+      });
+    }
+
     if (AppConstants.platform == "macosx") {
       const restartItem = doc.getElementById("app_restartBrowser");
       restartItem.hidden = !Services.prefs.getBoolPref(
@@ -109,6 +125,17 @@ export const TabFeatures = {
     const win = event.target.documentGlobal;
     const doc = win.document;
 
+    if (event.target.id == "tabContextMenu") {
+      const tab = win.TabContextMenu.contextTab;
+      if (tab) {
+        doc.getElementById("context_resetTabTitle").hidden = !tab.hasAttribute(
+          "waterfox-custom-title"
+        );
+        doc.getElementById("context_renameTab").disabled =
+          tab.hasAttribute("customizemode");
+      }
+    }
+
     for (const el of doc.getElementsByClassName("tabFeature")) {
       const pref = el.getAttribute("preference");
       if (pref) {
@@ -123,6 +150,38 @@ export const TabFeatures = {
     ) {
       restartButton.addEventListener("command", () => this.restartBrowser(win));
       restartButton.setAttribute("data-restart-handler-attached", "true");
+    }
+  },
+
+  setCustomTitle(tab, title) {
+    title = title.trim();
+    if (title) {
+      tab.setAttribute("waterfox-custom-title", title);
+    } else {
+      tab.removeAttribute("waterfox-custom-title");
+      delete tab._labelIsInitialTitle;
+    }
+    const browser = tab.documentGlobal.gBrowser;
+    browser.setTabTitle(tab);
+    browser._tabAttrModified(tab, ["waterfox-custom-title"]);
+  },
+
+  renameTab(win, tab) {
+    const l10n = new Localization(["browser/tab-controls.ftl"], true);
+    const name = {
+      value: tab.getAttribute("waterfox-custom-title") || tab.label,
+    };
+    if (
+      Services.prompt.prompt(
+        win,
+        l10n.formatValueSync("tab-controls-rename-title"),
+        l10n.formatValueSync("tab-controls-rename-prompt"),
+        name,
+        null,
+        {}
+      )
+    ) {
+      this.setCustomTitle(tab, name.value);
     }
   },
 
