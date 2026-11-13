@@ -206,6 +206,7 @@
           "moz-src:///browser/components/tabbrowser/TabMetrics.sys.mjs",
         TabStateFlusher:
           "resource:///modules/sessionstore/TabStateFlusher.sys.mjs",
+        TabFeatures: "resource:///modules/TabFeatures.sys.mjs",
         TaskbarTabsUtils:
           "resource:///modules/taskbartabs/TaskbarTabsUtils.sys.mjs",
         TaskbarTabs: "resource:///modules/taskbartabs/TaskbarTabs.sys.mjs",
@@ -10887,7 +10888,9 @@ var TabContextMenu = {
       visibleOrCollapsedTabs.length == 1 ||
       visibleOrCollapsedTabs.every(t => t.multiselected);
     contextMoveTabOptions.setAttribute("data-l10n-args", tabCountInfo);
-    contextMoveTabOptions.disabled = this.contextTab.hidden || allTabsSelected;
+    contextMoveTabOptions.disabled =
+      this.contextTab.hidden ||
+      (allTabsSelected && !gBrowser.TabFeatures.hasMoveTarget(window));
     let selectedTabs = gBrowser.selectedTabs;
     let contextMoveTabToEnd = document.getElementById("context_moveToEnd");
     let allSelectedTabsAdjacent = selectedTabs.every(

@@ -17,6 +17,8 @@ changes as a patch series.
 
 - **Tabs can be named.** Rename a tab independently of the page title; the name
   survives navigation, restoration, duplication, and window moves.
+- **Move tabs to an existing window.** The tab context menu lists window IDs,
+  tab counts, and titles. Moving a branch preserves its descendants and order.
 - **Closing a tab does not restore unloaded tabs.** When the selected tab
   closes, the next tab is chosen among loaded tabs only. When none is left,
   Firefox View or a new tab opens, as explicit unloading already did. A pinned

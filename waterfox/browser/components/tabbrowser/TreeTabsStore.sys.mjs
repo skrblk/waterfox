@@ -385,6 +385,16 @@ export const TreeTabsStore = {
     }
   },
 
+  deferExternalRestore(window) {
+    if (!window) {
+      return;
+    }
+    this._cancelWindowSave(window);
+    this._manualRestoreCompleted.delete(window);
+    this._pendingWindowRestores.add(window);
+    this._windowStates.delete(window);
+  },
+
   completeExternalRestore(window) {
     if (!window) {
       return;
