@@ -9,6 +9,8 @@ const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   AboutNewTab: "resource:///modules/AboutNewTab.sys.mjs",
   StyleSheetUtils: "resource:///modules/StyleSheetUtils.sys.mjs",
+  BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
+  PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
 });
 
 const NEWTAB_PREF = "browser.newtab.url";
@@ -183,6 +185,244 @@ export const TabFeatures = {
     ) {
       this.setCustomTitle(tab, name.value);
     }
+  },
+
+  getWindows() {
+    return lazy.BrowserWindowTracker.orderedWindows.filter(
+      win =>
+        !win.closed &&
+        win.gBrowser &&
+        win.toolbar.visible &&
+        !win.document.documentElement.hasAttribute("taskbartab")
+    );
+  },
+
+  canMoveToWindow(source, target) {
+    return (
+      source != target &&
+      !target.closed &&
+      !!target.gBrowser &&
+      target.toolbar.visible &&
+      source.gFissionBrowser == target.gFissionBrowser &&
+      lazy.PrivateBrowsingUtils.isWindowPrivate(source) ==
+        lazy.PrivateBrowsingUtils.isWindowPrivate(target)
+    );
+  },
+
+  hasMoveTarget(source) {
+    return this.getWindows().some(target =>
+      this.canMoveToWindow(source, target)
+    );
+  },
+
+  populateWindowMenu(win, popup) {
+    for (const item of popup.querySelectorAll(".tab-move-window")) {
+      item.remove();
+    }
+    const separator = win.document.getElementById("moveTabToWindowSeparator");
+    const windows = this.getWindows();
+    separator.hidden = !windows.length;
+    const l10n = new Localization(["browser/tab-controls.ftl"], true);
+    for (const target of windows) {
+      const item = win.document.createXULElement("menuitem");
+      item.classList.add("tab-move-window");
+      const windowId = target.docShell.outerWindowID;
+      item.setAttribute("data-window-id", windowId);
+      item.setAttribute(
+        "label",
+        l10n.formatValueSync("tab-controls-window", {
+          windowId: String(windowId),
+          tabCount: target.gBrowser.tabs.length,
+          title: target.gBrowser.selectedTab.label,
+        })
+      );
+      item.disabled =
+        !this.canMoveToWindow(win, target) ||
+        win.TabContextMenu.contextTabs.some(tab =>
+          tab.hasAttribute("customizemode")
+        );
+      if (item.disabled) {
+        const reason =
+          target == win
+            ? "current"
+            : lazy.PrivateBrowsingUtils.isWindowPrivate(win) !=
+                lazy.PrivateBrowsingUtils.isWindowPrivate(target)
+              ? "private"
+              : "unavailable";
+        item.setAttribute(
+          "tooltiptext",
+          l10n.formatValueSync(`tab-controls-window-${reason}`)
+        );
+      }
+      item.addEventListener("command", () => {
+        this.moveTabsToWindow(win, target, win.TabContextMenu.contextTabs, {
+          reportErrors: true,
+        });
+      });
+      popup.insertBefore(item, win.document.getElementById("moveTabSeparator"));
+    }
+  },
+
+  moveTabsToWindow(source, target, contextTabs, { reportErrors = false } = {}) {
+    if (!this.canMoveToWindow(source, target)) {
+      return new Map();
+    }
+    const from = source.gBrowser;
+    const to = target.gBrowser;
+    const tree = from.TreeTabsService;
+    const moving = new Set();
+    const collect = tab => {
+      if (
+        moving.has(tab) ||
+        !tab?.isConnected ||
+        tab.closing ||
+        tab.documentGlobal != source
+      ) {
+        return;
+      }
+      moving.add(tab);
+      if (tree.enabled) {
+        tree.getDescendants(tab).forEach(collect);
+      }
+      tab.splitview?.tabs.forEach(collect);
+    };
+    contextTabs.forEach(collect);
+    const tabs = from.tabs.filter(tab => moving.has(tab));
+    if (!tabs.length || tabs.some(tab => tab.hasAttribute("customizemode"))) {
+      return new Map();
+    }
+    const roots = tabs.filter(tab => !moving.has(tree.getParent(tab)));
+    const snapshots = tree.enabled
+      ? roots.map(tab => tree.snapshotSubtree(tab))
+      : [];
+    const survivors = new Map(
+      from.tabs.filter(tab => !moving.has(tab)).map(tab => [tab, tab])
+    );
+    const destinationIndex = tree.getRootTabs(target).length;
+    const selected = moving.has(from.selectedTab) ? from.selectedTab : tabs[0];
+    const elements = [...new Set(tabs.map(tab => tab.splitview ?? tab))];
+    const selectedElement = selected.splitview ?? selected;
+    const adopted = new Map();
+    const errors = [];
+    const attempt = callback => {
+      try {
+        return callback();
+      } catch (error) {
+        errors.push(error);
+        return null;
+      }
+    };
+    // Keep the selected source browser alive until the other transfers finish.
+    const transferOrder = elements.filter(
+      element => element != selectedElement
+    );
+    transferOrder.push(selectedElement);
+    for (const element of transferOrder) {
+      const split = from.isSplitViewWrapper(element);
+      const splitId = split ? element.splitViewId : null;
+      const oldTabs = split ? [...element.tabs] : [element];
+      const newTabs = [];
+      try {
+        for (const tab of oldTabs) {
+          if (split) {
+            tab.removedByAdoption = true;
+          }
+          try {
+            attempt(() => {
+              const newTab = to.adoptTab(tab, {
+                tabIndex: tab.pinned ? to.pinnedTabCount : to.tabs.length,
+              });
+              if (!newTab) {
+                throw new Error(
+                  "The destination window could not adopt a tab."
+                );
+              }
+              adopted.set(tab, newTab);
+              newTabs.push(newTab);
+              if (split) {
+                newTab.addedByAdoption = true;
+              }
+            });
+          } finally {
+            if (split) {
+              delete tab.removedByAdoption;
+            }
+          }
+        }
+        if (split && newTabs.length == oldTabs.length) {
+          attempt(() =>
+            to.addTabSplitView(newTabs, {
+              id: splitId,
+              insertBefore: newTabs[0],
+            })
+          );
+        }
+      } finally {
+        for (const tab of newTabs) {
+          delete tab.addedByAdoption;
+        }
+      }
+    }
+    const positioned = new Set();
+    for (const tab of tabs) {
+      const newTab = adopted.get(tab);
+      const element = newTab?.splitview ?? newTab;
+      if (!element || positioned.has(element)) {
+        continue;
+      }
+      positioned.add(element);
+      attempt(() =>
+        to.moveTabTo(element, {
+          tabIndex: newTab.pinned ? to.pinnedTabCount - 1 : to.tabs.length - 1,
+          forceUngrouped: true,
+        })
+      );
+    }
+    for (let index = 0; index < snapshots.length; index++) {
+      const snapshot = snapshots[index];
+      attempt(() =>
+        tree.restoreSubtreeSnapshot(
+          {
+            ...snapshot,
+            insertBefore: null,
+            insertAfter: null,
+            siblingIndex: destinationIndex + index,
+          },
+          adopted
+        )
+      );
+      if (!source.closed) {
+        const remaining = new Map(survivors);
+        tabs
+          .filter(tab => !adopted.has(tab))
+          .forEach(tab => remaining.set(tab, tab));
+        attempt(() => tree.restoreSubtreeSnapshot(snapshot, remaining));
+      }
+    }
+    if (adopted.has(selected)) {
+      attempt(() => {
+        to.selectedTab = adopted.get(selected);
+      });
+    }
+    const finish = tree.enabled
+      ? "completeExternalRestore"
+      : "deferExternalRestore";
+    attempt(() => to.TreeTabsStore[finish](target));
+    if (!source.closed) {
+      attempt(() => from.TreeTabsStore[finish](source));
+    }
+    if (errors.length) {
+      errors.forEach(error => Cu.reportError(error));
+      if (reportErrors) {
+        const l10n = new Localization(["browser/tab-controls.ftl"], true);
+        Services.prompt.alert(
+          source.closed ? target : source,
+          l10n.formatValueSync("tab-controls-move-failed-title"),
+          l10n.formatValueSync("tab-controls-move-failed")
+        );
+      }
+    }
+    return adopted;
   },
 
   copyTabUrl(win, url) {
