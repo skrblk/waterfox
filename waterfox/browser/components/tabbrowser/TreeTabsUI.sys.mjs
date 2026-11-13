@@ -1000,6 +1000,7 @@ function createTreeTabsController(window) {
     _switchingExpandTimer: null,
     _switchingModifierHeld: false,
     _stickyRows: new Set(),
+    _stickyEntries: [],
     _stickyFrame: null,
     _stickyOverflow: false,
 
@@ -1499,6 +1500,8 @@ function createTreeTabsController(window) {
         case "scroll":
           if (this._stickyOverflow) {
             this._scheduleStickyTabs();
+          } else if (this._stickyRows.size) {
+            this._scheduleStickyEdgeState();
           }
           break;
         case "TabUnpinned":
@@ -1714,6 +1717,7 @@ function createTreeTabsController(window) {
       switch (topic) {
         case "tree-tabs-sticky-changed":
           if (this._ownsTab(payload?.tab)) {
+            this._updateUserStickyTab(payload.tab);
             this._scheduleStickyTabs();
           }
           break;
@@ -3408,7 +3412,30 @@ function createTreeTabsController(window) {
         tab.removeAttribute("data-tree-collapsed");
         tabContent?.removeAttribute("data-tree-counter");
       }
+      this._updateUserStickyTab(tab);
       this._updateTabTooltip(tab, descendants, level);
+    },
+
+    _updateUserStickyTab(tab) {
+      if (!tab) {
+        return;
+      }
+      const enabled = !!(
+        this._isEnabled() &&
+        this._tabContainer?.verticalMode &&
+        !tab.pinned &&
+        !tab.closing
+      );
+      tab.toggleAttribute(
+        "data-tree-user-sticky",
+        enabled && lazy.TreeTabsService.isSticky(tab)
+      );
+      if (tab.splitview) {
+        const wrapperSticky =
+          enabled &&
+          tab.splitview.tabs.some(pane => lazy.TreeTabsService.isSticky(pane));
+        tab.splitview.toggleAttribute("data-tree-user-sticky", wrapperSticky);
+      }
     },
 
     _updateTabDisclosure(tab, hasChildren, collapsed) {
@@ -3548,7 +3575,13 @@ function createTreeTabsController(window) {
         row.style.removeProperty("--tree-sticky-bottom");
       }
       this._stickyRows.clear();
+      this._stickyEntries = [];
       this._stickyOverflow = false;
+      const scrollbox = this._tabContainer?.arrowScrollbox?.scrollbox;
+      if (scrollbox) {
+        scrollbox.style.removeProperty("scroll-padding-top");
+        scrollbox.style.removeProperty("scroll-padding-bottom");
+      }
     },
 
     _scheduleStickyTabs() {
@@ -3561,9 +3594,81 @@ function createTreeTabsController(window) {
       });
     },
 
+    _scheduleStickyEdgeState() {
+      if (
+        this._stickyEdgeFrame !== null ||
+        this._stickyFrame !== null ||
+        !this._initialized
+      ) {
+        return;
+      }
+      this._stickyEdgeFrame = window.requestAnimationFrame(() => {
+        this._stickyEdgeFrame = null;
+        this._updateStickyEdgeState();
+      });
+    },
+
+    _updateStickyEdgeState() {
+      const scrollbox = this._tabContainer?.arrowScrollbox?.scrollbox;
+      if (!scrollbox || !this._stickyEntries.length) {
+        return;
+      }
+      const viewport = scrollbox.getBoundingClientRect();
+      const canScrollUp = scrollbox.scrollTop > 0.5;
+      const canScrollDown =
+        scrollbox.scrollTop < scrollbox.scrollTopMax - 0.5;
+      const measured = this._stickyEntries.map(entry => ({
+        ...entry,
+        liveRect: entry.row.getBoundingClientRect(),
+      }));
+      let topPad = 0;
+      let bottomPad = 0;
+      for (const { row, top, bottom, height, liveRect } of measured) {
+        if (!liveRect.height) {
+          row.removeAttribute("data-tree-stuck");
+          continue;
+        }
+        const atTop = liveRect.top <= viewport.top + top + 1;
+        const atBottom = liveRect.bottom >= viewport.bottom - bottom - 1;
+        if (atTop) {
+          topPad += height;
+          if (canScrollUp) {
+            row.setAttribute("data-tree-stuck", "top");
+          } else {
+            row.removeAttribute("data-tree-stuck");
+          }
+        } else if (atBottom) {
+          bottomPad += height;
+          if (canScrollDown) {
+            row.setAttribute("data-tree-stuck", "bottom");
+          } else {
+            row.removeAttribute("data-tree-stuck");
+          }
+        } else {
+          row.removeAttribute("data-tree-stuck");
+        }
+      }
+      if (topPad > 0) {
+        scrollbox.style.setProperty("scroll-padding-top", `${topPad}px`);
+      } else {
+        scrollbox.style.removeProperty("scroll-padding-top");
+      }
+      if (bottomPad > 0) {
+        scrollbox.style.setProperty("scroll-padding-bottom", `${bottomPad}px`);
+      } else {
+        scrollbox.style.removeProperty("scroll-padding-bottom");
+      }
+    },
+
     _updateStickyTabs() {
       this._clearStickyTabs();
-      if (!this._isEnabled() || !this._tabContainer?.verticalMode) {
+      const enabledVertical = !!(
+        this._isEnabled() && this._tabContainer?.verticalMode
+      );
+      for (const tab of window.gBrowser?.tabs || []) {
+        this._updateUserStickyTab(tab);
+      }
+      if (!enabledVertical) {
         return;
       }
       const selected = this._isStickyActiveTabEnabled()
@@ -3623,6 +3728,8 @@ function createTreeTabsController(window) {
         this._stickyRows.add(row);
         top += rect.height;
       }
+      this._stickyEntries = entries;
+      this._updateStickyEdgeState();
     },
 
     _clearTab(tab) {
@@ -3630,6 +3737,8 @@ function createTreeTabsController(window) {
       tab.removeAttribute("data-tree-parent");
       tab.removeAttribute("data-tree-has-children");
       tab.removeAttribute("data-tree-collapsed");
+      tab.removeAttribute("data-tree-user-sticky");
+      tab.removeAttribute("data-tree-stuck");
       this._updateTabDisclosure(tab, false, false);
       tab.querySelector(".tab-content")?.removeAttribute("data-tree-counter");
       tab.removeAttribute("data-tree-hidden");
@@ -3641,6 +3750,8 @@ function createTreeTabsController(window) {
       if (tab.splitview) {
         tab.splitview.removeAttribute("data-tree-level");
         tab.splitview.removeAttribute("data-tree-hidden");
+        tab.splitview.removeAttribute("data-tree-user-sticky");
+        tab.splitview.removeAttribute("data-tree-stuck");
         tab.splitview.style.removeProperty("--tree-level");
       }
       tab.style.removeProperty("--tree-level");

@@ -23,8 +23,9 @@ changes as a patch series.
 - **Move tabs to an existing window.** The tab context menu lists window IDs,
   tab counts, and titles. Moving a branch preserves its descendants and order.
 - **Sticky tabs remain at the vertical strip's edges.** Mark individual tabs or
-  a selection without pinning them or changing their tree relationships. Sticky
-  state survives restoration and window moves.
+  a selection without pinning them or changing their tree relationships.
+  Manually stuck tabs carry a distinct accent border and indicator, pad
+  scroll-into-view targets, and survive restoration and window moves.
 - **Tab branches can have separate site data.** Isolate a tab and its descendants
   without managing containers. New tabs and windows inherit the isolation;
   leaving it returns to the original site-data contexts. See
