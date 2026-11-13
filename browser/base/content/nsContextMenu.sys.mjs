@@ -483,7 +483,12 @@ export class nsContextMenu {
 
     let { window, document } = this;
     var inContainer = false;
-    if (this.contentData.userContextId) {
+    if (
+      this.contentData.userContextId &&
+      lazy.ContextualIdentityService.getPublicIdentityFromId(
+        this.contentData.userContextId
+      )
+    ) {
       inContainer = true;
       var item = document.getElementById("context-openlinkincontainertab");
 

@@ -145,16 +145,15 @@ export const PrivateTab = {
       return;
     }
     try {
-      const ids = [
-        this.container.userContextId,
-        ...lazy.ContextualIdentityService.getTabIsolations()
-          .filter(identity => identity.privateTab)
-          .map(identity => identity.userContextId),
-      ];
-      for (const userContextId of ids) {
-        Services.clearData.deleteDataFromOriginAttributesPattern({
-          userContextId,
-        });
+      Services.clearData.deleteDataFromOriginAttributesPattern({
+        userContextId: this.container.userContextId,
+      });
+      for (const identity of lazy.ContextualIdentityService.getTabIsolations()) {
+        if (identity.privateTab) {
+          lazy.ContextualIdentityService.removeTabIsolation(
+            identity.userContextId
+          );
+        }
       }
     } catch (error) {
       console.error("PrivateTab failed to clear container data:", error);
@@ -311,12 +310,18 @@ export const PrivateTab = {
       return null;
     }
     let state = JSON.parse(lazy.SessionStore.getTabState(tab));
-    const treeSnapshot = isolation
-      ? gBrowser.TreeTabsService.snapshotSubtree(tab)
-      : null;
+    const originalExtData = state.extData ? { ...state.extData } : null;
+    const treeSnapshot = gBrowser.TreeTabsService.snapshotSubtree(tab);
     if (isolation) {
       state = lazy.TabIsolation.sanitizeState(state, targetContextId);
       state.extData ||= {};
+      if (!gBrowser.TreeTabsService.enabled && originalExtData) {
+        for (const [key, value] of Object.entries(originalExtData)) {
+          if (key.startsWith("treeTabs:")) {
+            state.extData[key] = value;
+          }
+        }
+      }
       state.extData["waterfox-isolation-source-context"] = String(
         lazy.ContextualIdentityService.getTabIsolation(targetContextId)
           .originContextId
@@ -362,6 +367,16 @@ export const PrivateTab = {
       tabMap.set(tab, newTab);
       gBrowser.TreeTabsService.restoreSubtreeSnapshot(treeSnapshot, tabMap);
       gBrowser.TreeTabsStore.completeExternalRestore(win);
+    } else if (originalExtData) {
+      if (originalExtData["treeTabs:data-persistent-id"]) {
+        lazy.SessionStore.setCustomTabValue(
+          newTab,
+          "treeTabs:data-persistent-id",
+          originalExtData["treeTabs:data-persistent-id"]
+        );
+        gBrowser.TreeTabsStore.getTabGuid(newTab, { refresh: true });
+      }
+      gBrowser.TreeTabsStore.deferExternalRestore(win);
     }
     return newTab;
   },
