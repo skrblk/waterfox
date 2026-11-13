@@ -683,6 +683,133 @@ add_task(async function test_rtl_branch_drag_keeps_preorder() {
 });
 
 add_task(
+  async function test_shift_multiselect_drag_onto_tab_attaches_all_as_children() {
+    await withTreeDragFixture(async add => {
+      const before = add("multi-before");
+      const target = add("multi-target");
+      const first = add("multi-first");
+      const firstChild = add("multi-first-child", first);
+      const second = add("multi-second");
+      const third = add("multi-third");
+      const after = add("multi-after");
+
+      await selectTabByClick(first);
+      EventUtils.synthesizeMouseAtCenter(third, { shiftKey: true }, window);
+      Assert.deepEqual(
+        gBrowser.selectedTabs,
+        [first, firstChild, second, third],
+        "Shift-clicking selects the contiguous tab range including nested rows"
+      );
+
+      await dragTreeTab(second, target, {
+        edge: "center",
+        checkDrag() {
+          is(
+            target.dataset.treeDropTarget,
+            "child",
+            "Dragging a Shift-selected tab range onto a row previews child attachment"
+          );
+        },
+      });
+
+      Assert.deepEqual(
+        gBrowser.TreeTabsService.getChildren(target),
+        [first, second, third],
+        "All Shift-selected root branches attach as children in strip order"
+      );
+      is(
+        getTreeParent(firstChild),
+        first,
+        "Internal subtree structure within the Shift-selected range stays intact"
+      );
+      assertTreeDragOrder(
+        [before, target, first, firstChild, second, third, after],
+        "The attached selection moves cleanly beneath the target parent"
+      );
+    });
+  }
+);
+
+add_task(
+  async function test_discontiguous_multiselect_attach_and_isolation_guard() {
+    const { TabIsolation } = ChromeUtils.importESModule(
+      "resource:///modules/TabIsolation.sys.mjs"
+    );
+    await withTreeDragFixture(async add => {
+      const target = add("ctrl-target");
+      const first = add("ctrl-first");
+      const gap = add("ctrl-gap");
+      const second = add("ctrl-second");
+
+      await selectTabByClick(second);
+      gBrowser.addToMultiSelectedTabs(first);
+      Assert.deepEqual(
+        gBrowser.selectedTabs,
+        [first, second],
+        "Discontiguous tabs are multiselected"
+      );
+
+      await dragTreeTab(second, target, {
+        edge: "center",
+        checkDrag() {
+          is(
+            target.dataset.treeDropTarget,
+            "child",
+            "Discontiguous multiselection also previews child attachment"
+          );
+        },
+      });
+
+      Assert.deepEqual(
+        gBrowser.TreeTabsService.getChildren(target),
+        [first, second],
+        "Discontiguous selected tabs attach in strip order"
+      );
+      is(getTreeParent(gap), null, "Unselected intervening tab stays a root");
+      assertTreeDragOrder(
+        [target, first, second, gap],
+        "Only selected tabs move under the target parent"
+      );
+
+      let isolatedTarget = add("iso-target");
+      await BrowserTestUtils.browserLoaded(isolatedTarget.linkedBrowser);
+      const isolatedMap = await TabIsolation.isolateTabs([isolatedTarget]);
+      isolatedTarget = isolatedMap.get(isolatedTarget);
+      ok(isolatedTarget, "Target tab is isolated");
+
+      const ordinaryA = add("iso-ordinary-a");
+      const ordinaryB = add("iso-ordinary-b");
+      await selectTabByClick(ordinaryA);
+      EventUtils.synthesizeMouseAtCenter(ordinaryB, { shiftKey: true }, window);
+
+      await dragTreeTab(ordinaryA, isolatedTarget, {
+        edge: "center",
+        checkDrag() {
+          isnot(
+            isolatedTarget.dataset.treeDropTarget,
+            "child",
+            "Ordinary multiselected tabs do not preview attachment onto an isolated parent"
+          );
+        },
+      });
+      is(
+        getTreeParent(ordinaryA),
+        null,
+        "Incompatible isolation context blocks multiselect attachment (first)"
+      );
+      is(
+        getTreeParent(ordinaryB),
+        null,
+        "Incompatible isolation context blocks multiselect attachment (second)"
+      );
+      if (isolatedTarget.isConnected) {
+        await BrowserTestUtils.removeTab(isolatedTarget);
+      }
+    });
+  }
+);
+
+add_task(
   async function test_noncontiguous_group_label_drop_adds_member_in_place() {
     await withNativeGroupDragFixture(async add => {
       const first = add("scattered-dnd-first");
