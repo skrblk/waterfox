@@ -288,7 +288,7 @@ add_task(async function test_collapsed_group_uses_only_native_counter() {
   }
 });
 
-add_task(async function test_native_groups_reject_cross_group_tree_edges() {
+add_task(async function test_native_groups_preserve_cross_group_tree_edges() {
   await enableTreeTabs();
 
   const first = createNativeGroupTarget("cross-edge-parent");
@@ -296,22 +296,27 @@ add_task(async function test_native_groups_reject_cross_group_tree_edges() {
 
   try {
     ok(
-      !gBrowser.TreeTabsService.attachTab(second.targetTab, first.targetTab),
-      "Attaching tabs across native group boundaries is rejected"
+      gBrowser.TreeTabsService.attachTab(second.targetTab, first.targetTab),
+      "Tree parentage is independent of native group membership"
     );
     is(
       getTreeParent(second.targetTab),
-      null,
-      "Rejected cross-group attachment leaves the tab detached"
+      first.targetTab,
+      "Attachment retains the requested parent across native groups"
     );
 
+    gBrowser.TreeTabsService.detachTab(second.targetTab);
     second.targetTab.openerTab = first.targetTab;
     gBrowser._tabAttrModified(second.targetTab, ["openerTab"]);
     await waitForTreeUpdate();
     is(
       getTreeParent(second.targetTab),
-      null,
-      "Cross-group opener synchronization does not create a tree edge"
+      first.targetTab,
+      "Opener synchronization restores parentage across native groups"
+    );
+    ok(
+      !gBrowser.TreeTabsService.attachTab(first.targetTab, second.targetTab),
+      "Native groups do not bypass cycle protection"
     );
   } finally {
     await cleanupNativeGroupTabs(first.group, [first.targetTab]);

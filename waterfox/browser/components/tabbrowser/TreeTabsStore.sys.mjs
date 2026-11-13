@@ -1362,8 +1362,7 @@ export const TreeTabsStore = {
         (parent &&
           parent !== tab &&
           !parent.pinned &&
-          (restoredParent !== parent ||
-            (parent.group || null) !== (tab.group || null))) ||
+          restoredParent !== parent) ||
         (this._isPersistedAsRoot(tabData, entry) && restoredParent)
       ) {
         return false;
@@ -1380,11 +1379,7 @@ export const TreeTabsStore = {
             !structureEntries?.has(child)
         );
       if (
-        children.some(
-          child =>
-            lazy.TreeTabsService.getParent(child) !== tab ||
-            (child.group || null) !== (tab.group || null)
-        )
+        children.some(child => lazy.TreeTabsService.getParent(child) !== tab)
       ) {
         return false;
       }
