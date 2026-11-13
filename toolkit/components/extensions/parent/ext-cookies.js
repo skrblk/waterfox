@@ -305,6 +305,14 @@ const oaFromDetails = (details, context, allowPattern) => {
         throw new ExtensionError(`Invalid cookie store id: "${storeId}"`);
       }
       originAttributes.userContextId = userContextId;
+      if (
+        isPrivateTabIsolationStoreId(storeId) &&
+        !context.privateBrowsingAllowed
+      ) {
+        throw new ExtensionError(
+          "Extension disallowed access to the private cookies storeId."
+        );
+      }
     }
   }
 
@@ -548,6 +556,14 @@ this.cookies = class extends ExtensionAPIPersistent {
       let observer = (subject, topic) => {
         let notify = (removed, cookie, cause) => {
           cookie.QueryInterface(Ci.nsICookie);
+          if (
+            !privateBrowsingAllowed &&
+            isPrivateTabIsolationStoreId(
+              getCookieStoreIdForOriginAttributes(cookie.originAttributes)
+            )
+          ) {
+            return;
+          }
 
           if (this.extension.allowedOrigins.matchesCookie(cookie)) {
             fire.async({
@@ -780,6 +796,12 @@ this.cookies = class extends ExtensionAPIPersistent {
         getAllCookieStores: function () {
           let data = {};
           for (let tab of extension.tabManager.query()) {
+            if (
+              !context.privateBrowsingAllowed &&
+              isPrivateTabIsolationStoreId(tab.cookieStoreId)
+            ) {
+              continue;
+            }
             if (!(tab.cookieStoreId in data)) {
               data[tab.cookieStoreId] = [];
             }
@@ -791,7 +813,8 @@ this.cookies = class extends ExtensionAPIPersistent {
             result.push({
               id: key,
               tabIds: data[key],
-              incognito: key == PRIVATE_STORE,
+              incognito:
+                key == PRIVATE_STORE || isPrivateTabIsolationStoreId(key),
             });
           }
           return Promise.resolve(result);

@@ -9,6 +9,7 @@
 /* exported getCookieStoreIdForTab, getCookieStoreIdForContainer,
             getContainerForCookieStoreId,
             isValidCookieStoreId, isContainerCookieStoreId,
+            isPrivateTabIsolationStoreId,
             EventManager, URL */
 
 ChromeUtils.defineESModuleGetters(this, {
@@ -59,6 +60,17 @@ global.isPrivateCookieStoreId = function (storeId) {
   return storeId == PRIVATE_STORE;
 };
 
+global.isPrivateTabIsolationStoreId = function (storeId) {
+  if (
+    !isContainerCookieStoreId(storeId) ||
+    AppConstants.platform === "android"
+  ) {
+    return false;
+  }
+  let containerId = storeId.substring(CONTAINER_STORE.length);
+  return !!ContextualIdentityService.getTabIsolation(containerId)?.privateTab;
+};
+
 global.isDefaultCookieStoreId = function (storeId) {
   return storeId == DEFAULT_STORE;
 };
@@ -82,7 +94,10 @@ global.getContainerForCookieStoreId = function (storeId) {
     return parseInt(containerId, 10);
   } // TODO: Bug 1643740, support ContextualIdentityService on Android
 
-  if (ContextualIdentityService.getPublicIdentityFromId(containerId)) {
+  if (
+    ContextualIdentityService.getPublicIdentityFromId(containerId) ||
+    ContextualIdentityService.getTabIsolation(containerId)
+  ) {
     return parseInt(containerId, 10);
   }
 
