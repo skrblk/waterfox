@@ -11,6 +11,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   StyleSheetUtils: "resource:///modules/StyleSheetUtils.sys.mjs",
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+  TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
 });
 
 const NEWTAB_PREF = "browser.newtab.url";
@@ -95,6 +96,14 @@ export const TabFeatures = {
       .addEventListener("command", () => {
         this.setCustomTitle(win.TabContextMenu.contextTab, "");
       });
+    for (const [id, leave] of [
+      ["context_isolateTab", false],
+      ["context_leaveTabIsolation", true],
+    ]) {
+      doc.getElementById(id).addEventListener("command", () => {
+        this.changeIsolation(win, leave);
+      });
+    }
     for (const type of ["SSTabRestoring", "SSTabRestored"]) {
       win.addEventListener(type, event => {
         if (event.target.hasAttribute("waterfox-custom-title")) {
@@ -135,6 +144,9 @@ export const TabFeatures = {
         );
         doc.getElementById("context_renameTab").disabled =
           tab.hasAttribute("customizemode");
+        const isolated = lazy.TabIsolation.isIsolated(tab);
+        doc.getElementById("context_isolateTab").hidden = isolated;
+        doc.getElementById("context_leaveTabIsolation").hidden = !isolated;
       }
     }
 
@@ -152,6 +164,36 @@ export const TabFeatures = {
     ) {
       restartButton.addEventListener("command", () => this.restartBrowser(win));
       restartButton.setAttribute("data-restart-handler-attached", "true");
+    }
+  },
+
+  async changeIsolation(win, leave) {
+    const l10n = new Localization(["browser/tab-controls.ftl"], true);
+    const title = l10n.formatValueSync("tab-isolation-prompt-title");
+    if (
+      !Services.prompt.confirm(
+        win,
+        title,
+        l10n.formatValueSync(
+          leave ? "tab-isolation-leave-prompt" : "tab-isolation-enter-prompt"
+        )
+      )
+    ) {
+      return;
+    }
+    try {
+      await lazy.TabIsolation[leave ? "leaveIsolation" : "isolateTabs"](
+        win.TabContextMenu.contextTabs
+      );
+    } catch (error) {
+      Cu.reportError(error);
+      Services.prompt.alert(
+        win,
+        title,
+        l10n.formatValueSync("tab-isolation-failed", {
+          reason: error.message,
+        })
+      );
     }
   },
 

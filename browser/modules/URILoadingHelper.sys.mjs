@@ -11,6 +11,7 @@ const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   AboutNewTab: "resource:///modules/AboutNewTab.sys.mjs",
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
+  TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
 });
 
 ChromeUtils.defineLazyGetter(lazy, "ReferrerInfo", () =>
@@ -492,6 +493,14 @@ export const URILoadingHelper = {
     // We want to overwrite some things for convenience when passing it to other
     // methods. To avoid impacting callers, copy the params.
     params = Object.assign({}, params);
+    userContextId = params.userContextId = lazy.TabIsolation.resolveContext({
+      userContextId,
+      openerBrowser: params.openerBrowser,
+      originPrincipal,
+      triggeringPrincipal,
+      selectedTab: window?.gBrowser?.selectedTab,
+      fromExternal: params.fromExternal,
+    });
 
     if (!params.referrerInfo) {
       params.referrerInfo = new lazy.ReferrerInfo(
@@ -857,6 +866,9 @@ export const URILoadingHelper = {
     for (let win of lazy.BrowserWindowTracker.orderedWindows) {
       for (let tab of win.gBrowser.visibleTabs) {
         let { userContextId } = tab;
+        if (lazy.TabIsolation.isIsolated(tab)) {
+          continue;
+        }
         let currentURIHost = null;
         try {
           currentURIHost = tab.linkedBrowser.currentURI.host;
