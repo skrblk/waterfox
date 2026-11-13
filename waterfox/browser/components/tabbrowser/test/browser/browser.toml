@@ -23,6 +23,8 @@ prefs = [
   "security.remote_settings.crlite_filters.enabled=false",
 ]
 support-files = [
+  "file_tab_isolation.html",
+  "file_tab_isolation_worker.js",
   "head.js",
   "head-sidebar.js",
 ]
@@ -44,6 +46,10 @@ tags = "vertical-tabs"
 tags = "vertical-tabs"
 
 ["browser_tab_group_cross_window_order.js"]
+
+["browser_tab_isolation.js"]
+
+["browser_tab_isolation_extensions.js"]
 
 ["browser_tree_tabs_auto_collapse.js"]
 

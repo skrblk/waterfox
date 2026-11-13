@@ -1709,6 +1709,11 @@ function OpenBrowserWindow(options) {
   let timerId = Glean.browserTimings.newWindow.start();
   options ??= {};
   options.openerWindow ??= window;
+  if (!options.args && options.userContextId == null) {
+    options.userContextId = gBrowser.TabIsolation.resolveContext({
+      selectedTab: gBrowser.selectedTab,
+    });
+  }
 
   let win = BrowserWindowTracker.openWindow(options);
 

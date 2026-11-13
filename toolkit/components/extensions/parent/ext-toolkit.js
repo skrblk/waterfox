@@ -82,7 +82,10 @@ global.getContainerForCookieStoreId = function (storeId) {
     return parseInt(containerId, 10);
   } // TODO: Bug 1643740, support ContextualIdentityService on Android
 
-  if (ContextualIdentityService.getPublicIdentityFromId(containerId)) {
+  if (
+    ContextualIdentityService.getPublicIdentityFromId(containerId) ||
+    ContextualIdentityService.getTabIsolation(containerId)
+  ) {
     return parseInt(containerId, 10);
   }
 

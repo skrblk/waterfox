@@ -62,7 +62,7 @@
     }
 
     let identity =
-      ContextualIdentityService.getPublicIdentityFromId(userContextId);
+      ContextualIdentityService.getIdentityForDisplay(userContextId);
     if (!identity) {
       replaceContainerClass("color", hbox, "");
       hbox.hidden = true;
@@ -207,6 +207,7 @@
         TabStateFlusher:
           "resource:///modules/sessionstore/TabStateFlusher.sys.mjs",
         TabFeatures: "resource:///modules/TabFeatures.sys.mjs",
+        TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
         TaskbarTabsUtils:
           "resource:///modules/taskbartabs/TaskbarTabsUtils.sys.mjs",
         TaskbarTabs: "resource:///modules/taskbartabs/TaskbarTabs.sys.mjs",
@@ -3395,6 +3396,17 @@
         (openerBrowser && this.getTabForBrowser(openerBrowser)) ||
         (relatedToCurrent && this.selectedTab) ||
         null;
+
+      userContextId = this.TabIsolation.resolveContext({
+        userContextId,
+        openerTab,
+        openerBrowser,
+        originPrincipal,
+        triggeringPrincipal,
+        selectedTab: this.selectedTab,
+        fromExternal,
+        skipLoad,
+      });
 
       // When overflowing, new tabs are scrolled into view smoothly, which
       // doesn't go well together with the width transition. So we skip the
@@ -7136,14 +7148,38 @@
         return null;
       }
       if (treeSnapshot) {
-        const restoreTree = subject => {
-          if (subject != win) {
-            return;
+        const recordAdoption = event => {
+          const adoptedBy = event.detail?.adoptedBy;
+          if (adoptedBy?.documentGlobal == win) {
+            adoptedTabMap.set(event.target, adoptedBy);
           }
+        };
+        const stopRecordingAdoptions = () => {
+          for (const tab of treeTabsToMove) {
+            tab.removeEventListener("TabClose", recordAdoption);
+          }
+          Services.obs.removeObserver(windowClosed, "domwindowclosed");
           Services.obs.removeObserver(
             restoreTree,
             "browser-delayed-startup-finished"
           );
+        };
+        const windowClosed = subject => {
+          if (subject == win) {
+            stopRecordingAdoptions();
+          }
+        };
+        for (const tab of treeTabsToMove) {
+          tab.addEventListener("TabClose", recordAdoption, { once: true });
+        }
+        // The initial about:blank document unloads before browser chrome loads.
+        // Only closing the window should cancel its pending tree restoration.
+        Services.obs.addObserver(windowClosed, "domwindowclosed");
+        const restoreTree = subject => {
+          if (subject != win) {
+            return;
+          }
+          stopRecordingAdoptions();
           win.gBrowser.TreeTabsStore.ensureUniqueTabGuids(win);
           const tabsByGuid = new Map();
           for (const tab of win.gBrowser.tabs) {
@@ -7154,7 +7190,7 @@
           }
           for (const [oldTab, guid] of treeGuids) {
             const newTab = tabsByGuid.get(guid);
-            if (newTab) {
+            if (newTab && !adoptedTabMap.has(oldTab)) {
               adoptedTabMap.set(oldTab, newTab);
             }
           }
@@ -7195,6 +7231,9 @@
       win.addEventListener(
         "before-initial-tab-adopted",
         () => {
+          if (treeSnapshot && !selectedTab.splitview) {
+            adoptedTabMap.set(selectedTab, win.gBrowser.selectedTab);
+          }
           let tabIndex = 0;
           for (let element of elements) {
             if (element !== selectedTab && element !== selectedTab.splitview) {
