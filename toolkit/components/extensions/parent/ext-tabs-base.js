@@ -2597,7 +2597,11 @@ function getUserContextIdForCookieStoreId(
         `No cookie store exists with ID ${cookieStoreId}`
       );
     }
-    if (!extension.canAccessContainer(userContextId)) {
+    if (
+      !extension.canAccessContainer(userContextId) ||
+      (isPrivateTabIsolationStoreId(cookieStoreId) &&
+        !extension.privateBrowsingAllowed)
+    ) {
       throw new ExtensionError(`Cannot access ${cookieStoreId}`);
     }
     return userContextId;

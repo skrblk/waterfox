@@ -56,6 +56,7 @@ export default [
         isContainerCookieStoreId: true,
         isDefaultCookieStoreId: true,
         isPrivateCookieStoreId: true,
+        isPrivateTabIsolationStoreId: true,
         isValidCookieStoreId: true,
       },
     },

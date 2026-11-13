@@ -500,6 +500,8 @@ export const URILoadingHelper = {
       triggeringPrincipal,
       selectedTab: window?.gBrowser?.selectedTab,
       fromExternal: params.fromExternal,
+      isPrivate: !!params.private,
+      window,
     });
 
     if (!params.referrerInfo) {
@@ -526,6 +528,10 @@ export const URILoadingHelper = {
       window,
       forceNonPrivate
     );
+    if (params.private || (w && PrivateBrowsingUtils.isWindowPrivate(w))) {
+      userContextId = params.userContextId =
+        Ci.nsIScriptSecurityManager.DEFAULT_USER_CONTEXT_ID;
+    }
 
     updatePrincipals(w, params);
 

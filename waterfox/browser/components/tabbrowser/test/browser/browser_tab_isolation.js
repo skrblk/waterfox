@@ -947,3 +947,72 @@ add_task(async function isolating_nested_branch_preserves_placement() {
     await disableTreeTabs();
   }
 });
+
+add_task(
+  async function private_isolation_cleanup_and_offline_tree_preservation() {
+    const { ContextualIdentityService } = ChromeUtils.importESModule(
+      "resource://gre/modules/ContextualIdentityService.sys.mjs"
+    );
+    const { PrivateTab } = ChromeUtils.importESModule(
+      "resource:///modules/PrivateTab.sys.mjs"
+    );
+    const { TreeTabsStore } = ChromeUtils.importESModule(
+      "resource:///modules/TreeTabsStore.sys.mjs"
+    );
+    await enableTreeTabs();
+    const parent = gBrowser.addTrustedTab("about:blank?offline-parent", {
+      userContextId: 0,
+    });
+    const child = gBrowser.addTrustedTab("about:blank?offline-child", {
+      userContextId: 0,
+    });
+    await Promise.all(
+      [parent, child].map(tab =>
+        BrowserTestUtils.browserLoaded(tab.linkedBrowser, false, url =>
+          url.includes("offline-")
+        )
+      )
+    );
+    gBrowser.TreeTabsService.attachTab(child, parent);
+    TreeTabsStore.saveTabState(parent);
+    TreeTabsStore.saveTabState(child);
+    TreeTabsStore.saveWindowStructure(window);
+    await disableTreeTabs();
+
+    let currentParent = parent;
+    let currentChild = child;
+    try {
+      const isolated = await TabIsolation.isolateTabs([currentParent]);
+      currentParent = isolated.get(currentParent);
+      currentChild = isolated.get(currentChild) || currentChild;
+
+      await enableTreeTabs();
+      await TestUtils.waitForCondition(
+        () => gBrowser.TreeTabsService.getParent(currentChild) == currentParent,
+        "Saved tree parentage survives isolation while TreeTabsService was disabled"
+      );
+      await disableTreeTabs();
+
+      const privateTab = await PrivateTab.togglePrivate(window, currentParent);
+      currentParent = privateTab;
+      const privateIsoId = privateTab.userContextId;
+      ok(
+        ContextualIdentityService.getTabIsolation(privateIsoId)?.privateTab,
+        "Toggling an isolated tab private allocates a privateTab isolation identity"
+      );
+      await BrowserTestUtils.removeTab(privateTab);
+      currentParent = null;
+      await TestUtils.waitForCondition(
+        () => !ContextualIdentityService.getTabIsolation(privateIsoId),
+        "Closing the last private tab purges privateTab isolation identities via clearData"
+      );
+    } finally {
+      for (const tab of [currentChild, currentParent].filter(
+        tab => tab?.isConnected
+      )) {
+        await BrowserTestUtils.removeTab(tab);
+      }
+      await disableTreeTabs({ strict: false });
+    }
+  }
+);

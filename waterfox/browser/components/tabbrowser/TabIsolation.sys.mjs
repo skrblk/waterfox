@@ -7,11 +7,14 @@ ChromeUtils.defineESModuleGetters(lazy, {
   ContextualIdentityService:
     "resource://gre/modules/ContextualIdentityService.sys.mjs",
   E10SUtils: "resource://gre/modules/E10SUtils.sys.mjs",
+  PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   PrivateTab: "resource:///modules/PrivateTab.sys.mjs",
   SessionStore: "resource:///modules/sessionstore/SessionStore.sys.mjs",
   TabStateFlusher: "resource:///modules/sessionstore/TabStateFlusher.sys.mjs",
   TreeTabsService: "resource:///modules/TreeTabsService.sys.mjs",
   TreeTabsStore: "resource:///modules/TreeTabsStore.sys.mjs",
+  clearTimeout: "resource://gre/modules/Timer.sys.mjs",
+  setTimeout: "resource://gre/modules/Timer.sys.mjs",
 });
 
 const SOURCE_CONTEXT_KEY = "waterfox-isolation-source-context";
@@ -50,7 +53,15 @@ export const TabIsolation = {
     selectedTab,
     fromExternal,
     skipLoad,
+    isPrivate,
+    window,
   }) {
+    if (
+      isPrivate ||
+      (window && lazy.PrivateBrowsingUtils.isWindowPrivate(window))
+    ) {
+      return Ci.nsIScriptSecurityManager.DEFAULT_USER_CONTEXT_ID;
+    }
     if (userContextId != null && Number.isInteger(Number(userContextId))) {
       return userContextId;
     }
@@ -163,6 +174,79 @@ export const TabIsolation = {
     return result;
   },
 
+  _getOfflineChildrenMap(window, ignoreTabs = null) {
+    const childrenMap = new Map();
+    const allTabs = (window?.gBrowser?.tabs || []).filter(
+      tab => !ignoreTabs?.has(tab)
+    );
+    const openTabs = allTabs.filter(
+      tab => tab?.isConnected && !tab.closing && !tab.pinned
+    );
+    if (!openTabs.length) {
+      return childrenMap;
+    }
+    const addChild = (parent, child) => {
+      if (
+        !parent ||
+        !child ||
+        parent == child ||
+        !parent.isConnected ||
+        parent.closing ||
+        parent.pinned ||
+        child.pinned
+      ) {
+        return;
+      }
+      let children = childrenMap.get(parent);
+      if (!children) {
+        children = [];
+        childrenMap.set(parent, children);
+      }
+      if (!children.includes(child)) {
+        children.push(child);
+      }
+    };
+    const structure = lazy.TreeTabsStore.loadWindowStructure(window);
+    const resolved = Array.isArray(structure)
+      ? lazy.TreeTabsStore._resolveStructureTabs(allTabs, structure)
+      : null;
+    const covered = new Set();
+    for (const { entry, tab } of resolved || []) {
+      if (!entry || !tab) {
+        continue;
+      }
+      covered.add(tab);
+      if (Number.isInteger(entry.parent) && entry.parent >= 0) {
+        addChild(resolved[entry.parent]?.tab, tab);
+      }
+    }
+    const byGuid = new Map();
+    const byPanel = new Map();
+    for (const tab of openTabs) {
+      const guid = lazy.TreeTabsStore.getTabGuid(tab);
+      if (guid && !byGuid.has(guid)) {
+        byGuid.set(guid, tab);
+      }
+      if (tab.linkedPanel && !byPanel.has(tab.linkedPanel)) {
+        byPanel.set(tab.linkedPanel, tab);
+      }
+    }
+    for (const tab of openTabs) {
+      if (covered.has(tab)) {
+        continue;
+      }
+      const ref = lazy.TreeTabsStore.loadTabState(tab)?.ancestors?.[0];
+      const refGuid = typeof ref == "string" ? ref : ref?.uniqueId;
+      const refPanel = typeof ref == "object" ? ref?.id : null;
+      const parent =
+        (refGuid && byGuid.get(refGuid)) ||
+        (refPanel && byPanel.get(refPanel)) ||
+        null;
+      addChild(parent, tab);
+    }
+    return childrenMap;
+  },
+
   async _changeContext(roots, leave) {
     roots = [...new Set(roots)].filter(tab => tab?.isConnected && !tab.closing);
     const tree = lazy.TreeTabsService;
@@ -180,13 +264,49 @@ export const TabIsolation = {
       throw new Error("A branch operation must use tabs from one window");
     }
     const browser = window.gBrowser;
-    const branches = roots.map(root => ({
-      root,
-      tabs: [root, ...tree.getDescendants(root)],
-    }));
+    const offlineByWindow = new Map();
+    const branches = [];
+    for (const root of roots) {
+      const entries = new Set();
+      const queue = [root];
+      while (queue.length) {
+        const tab = queue.pop();
+        if (!tab?.isConnected || tab.closing || entries.has(tab)) {
+          continue;
+        }
+        entries.add(tab);
+        queue.push(
+          ...this._getBranchChildren(tab, offlineByWindow).toReversed()
+        );
+      }
+      for (let i = branches.length - 1; i >= 0; i--) {
+        if (branches[i].some(tab => entries.has(tab))) {
+          for (const tab of branches.splice(i, 1)[0]) {
+            entries.add(tab);
+          }
+        }
+      }
+      branches.push({ root, tabs: [...entries] });
+    }
     const tabs = branches.flatMap(branch => branch.tabs);
-    this._changingWindows.add(window);
+    const tabSet = new Set(tabs);
     const replacements = new Map();
+    const unchanged = () => {
+      const currentOffline = tree.enabled ? null : new Map();
+      const replacementSet = replacements.size
+        ? new Set(replacements.values())
+        : null;
+      return tabs.every(
+        tab =>
+          tab.isConnected &&
+          !tab.closing &&
+          tab.documentGlobal == window &&
+          this._getBranchChildren(tab, currentOffline, replacementSet).every(
+            child => tabSet.has(child)
+          )
+      );
+    };
+    this._changingWindows.add(window);
     const cancelHistoryWaits = [];
     let removingOriginals = false;
     try {
@@ -196,19 +316,17 @@ export const TabIsolation = {
       await Promise.all(
         tabs.map(tab => lazy.TabStateFlusher.flush(tab.linkedBrowser))
       );
-      if (
-        tabs.some(
-          tab => tab.closing || !tab.isConnected || tab.documentGlobal != window
-        )
-      ) {
+      if (!unchanged()) {
         return replacements;
       }
       const states = new Map(
         tabs.map(tab => [tab, JSON.parse(lazy.SessionStore.getTabState(tab))])
       );
-      const snapshots = branches.map(branch =>
-        tree.snapshotSubtree(branch.root)
-      );
+      const snapshots = tabs
+        .filter(
+          tab => !tree.getAncestors(tab).some(parent => tabSet.has(parent))
+        )
+        .map(tab => tree.snapshotSubtree(tab));
       const selected = browser.selectedTab;
       const contexts = new Map();
       const historiesReady = [];
@@ -258,6 +376,7 @@ export const TabIsolation = {
           throw new Error("Could not create an isolated tab");
         }
         replacements.set(tab, replacement);
+        tree.detachTab(replacement);
         const state = this.sanitizeState(
           states.get(tab),
           contexts.get(tab),
@@ -265,6 +384,13 @@ export const TabIsolation = {
             .privateBrowsingId || 0
         );
         state.extData ||= {};
+        if (!tree.enabled && states.get(tab)?.extData) {
+          for (const [key, value] of Object.entries(states.get(tab).extData)) {
+            if (key.startsWith("treeTabs:")) {
+              state.extData[key] = value;
+            }
+          }
+        }
         if (leave) {
           delete state.extData[SOURCE_CONTEXT_KEY];
         } else {
@@ -273,11 +399,11 @@ export const TabIsolation = {
         historiesReady.push(
           new Promise((resolve, reject) => {
             const restored = () => {
-              window.clearTimeout(timeout);
+              lazy.clearTimeout(timeout);
               replacement.removeEventListener("SSTabRestoring", restored);
               resolve();
             };
-            const timeout = window.setTimeout(() => {
+            const timeout = lazy.setTimeout(() => {
               replacement.removeEventListener("SSTabRestoring", restored);
               reject(new Error("Timed out restoring the isolated tab history"));
             }, 15000);
@@ -290,11 +416,7 @@ export const TabIsolation = {
         lazy.SessionStore.setTabState(replacement, state);
       }
       await Promise.all(historiesReady);
-      if (
-        tabs.some(
-          tab => !tab.isConnected || tab.closing || tab.documentGlobal != window
-        )
-      ) {
+      if (!unchanged()) {
         throw new Error(
           "The branch changed while isolation was being prepared"
         );
@@ -313,14 +435,31 @@ export const TabIsolation = {
           skipSessionStore: true,
         });
       }
-      const tabMap = new Map(browser.tabs.map(tab => [tab, tab]));
-      for (const [tab, replacement] of replacements) {
-        tabMap.set(tab, replacement);
+      if (tree.enabled) {
+        const tabMap = new Map(browser.tabs.map(tab => [tab, tab]));
+        for (const [tab, replacement] of replacements) {
+          tabMap.set(tab, replacement);
+        }
+        for (const snapshot of snapshots) {
+          tree.restoreSubtreeSnapshot(snapshot, tabMap);
+        }
+      } else {
+        for (const [tab, replacement] of replacements) {
+          const savedGuid =
+            states.get(tab)?.extData?.["treeTabs:data-persistent-id"];
+          if (savedGuid) {
+            lazy.SessionStore.setCustomTabValue(
+              replacement,
+              "treeTabs:data-persistent-id",
+              savedGuid
+            );
+            lazy.TreeTabsStore.getTabGuid(replacement, { refresh: true });
+          }
+        }
       }
-      for (const snapshot of snapshots) {
-        tree.restoreSubtreeSnapshot(snapshot, tabMap);
-      }
-      lazy.TreeTabsStore.completeExternalRestore(window);
+      lazy.TreeTabsStore[
+        tree.enabled ? "completeExternalRestore" : "deferExternalRestore"
+      ](window);
       if (replacements.has(selected)) {
         browser.selectedTab = replacements.get(selected);
       }
@@ -329,6 +468,9 @@ export const TabIsolation = {
       // Originals remain available until every replacement has a restorable state.
       if (!removingOriginals) {
         for (const replacement of replacements.values()) {
+          if (!replacement.isConnected || replacement.closing) {
+            continue;
+          }
           tree.detachTab(replacement);
           browser.removeTab(replacement, {
             animate: false,

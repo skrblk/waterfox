@@ -517,6 +517,24 @@ _ContextualIdentityService.prototype = {
     );
   },
 
+  removeTabIsolation(userContextId) {
+    this.ensureDataReady();
+
+    let index = this._identities.findIndex(
+      identity =>
+        identity.tabIsolation && identity.userContextId == userContextId
+    );
+    if (index == -1) {
+      return false;
+    }
+
+    Services.clearData.deleteDataFromOriginAttributesPattern({ userContextId });
+    this._identities.splice(index, 1);
+    this._openedIdentities.delete(userContextId);
+    this.saveSoon();
+    return true;
+  },
+
   getIdentityForDisplay(userContextId) {
     return (
       this.getPublicIdentityFromId(userContextId) ||

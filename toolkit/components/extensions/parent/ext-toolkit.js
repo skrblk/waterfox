@@ -9,6 +9,7 @@
 /* exported getCookieStoreIdForTab, getCookieStoreIdForContainer,
             getContainerForCookieStoreId,
             isValidCookieStoreId, isContainerCookieStoreId,
+            isPrivateTabIsolationStoreId,
             EventManager, URL */
 
 ChromeUtils.defineESModuleGetters(this, {
@@ -57,6 +58,17 @@ global.getCookieStoreIdForOriginAttributes = function (originAttributes) {
 
 global.isPrivateCookieStoreId = function (storeId) {
   return storeId == PRIVATE_STORE;
+};
+
+global.isPrivateTabIsolationStoreId = function (storeId) {
+  if (
+    !isContainerCookieStoreId(storeId) ||
+    AppConstants.platform === "android"
+  ) {
+    return false;
+  }
+  let containerId = storeId.substring(CONTAINER_STORE.length);
+  return !!ContextualIdentityService.getTabIsolation(containerId)?.privateTab;
 };
 
 global.isDefaultCookieStoreId = function (storeId) {
