@@ -18,6 +18,16 @@ const { TreeTabsStore } = ChromeUtils.importESModule(
 
 const LEGACY_PREFIX = "extension:sidebar@waterfox.net:";
 const NATIVE_PREFIX = "treeTabs:";
+const originalStoreTestAttach = TreeTabsService.attachTab;
+let blockedRestoreAttachments = new WeakSet();
+
+function setRestoreAttachmentBlocked(tab, blocked = true) {
+  if (blocked) {
+    blockedRestoreAttachments.add(tab);
+  } else {
+    blockedRestoreAttachments.delete(tab);
+  }
+}
 
 function createMockSessionStore() {
   const tabValues = new Map();
@@ -86,6 +96,13 @@ function clearTreeStoreState() {
 
 function setupStore({ enabled = true } = {}) {
   clearTreeStoreState();
+  blockedRestoreAttachments = new WeakSet();
+  TreeTabsService.attachTab = function (child, parent, ...args) {
+    return blockedRestoreAttachments.has(child) ||
+      blockedRestoreAttachments.has(parent)
+      ? false
+      : originalStoreTestAttach.call(this, child, parent, ...args);
+  };
   resetTreeTestPrefs();
   Services.prefs.setBoolPref(TREE_PREF_ENABLED, enabled);
 
@@ -242,6 +259,7 @@ function assertSavesBlocked(mockStore, window, savedData) {
 }
 
 registerCleanupFunction(() => {
+  TreeTabsService.attachTab = originalStoreTestAttach;
   TreeTabsMigration._setSessionStoreForTests(null);
   clearTreeStoreState();
   resetTreeTestPrefs();
@@ -1120,7 +1138,7 @@ add_task(function test_window_restore_guards_incomplete_extra_metadata() {
       putTabJSON(mockStore, extraParent, "ancestors", []);
       putTreeLink(mockStore, metadataParent, extraChild, referenceKey);
       const savedData = getStoredData(mockStore);
-      extraChild.group = {};
+      setRestoreAttachmentBlocked(extraChild);
 
       TreeTabsStore.onWindowRestoring(window);
       TreeTabsStore.onWindowRestored(window);
@@ -1134,7 +1152,7 @@ add_task(function test_window_restore_guards_incomplete_extra_metadata() {
       TreeTabsStore.clearRestoreGuard(window);
       assertSavesBlocked(mockStore, window, savedData);
 
-      extraChild.group = metadataParent.group;
+      setRestoreAttachmentBlocked(extraChild, false);
       Assert.ok(
         TreeTabsStore.tryManualRestore(window),
         "A manual retry merges extra metadata before completing restoration"
@@ -1197,7 +1215,7 @@ add_task(function test_idless_window_snapshot_fallback_completion() {
         { legacy: true }
       );
       if (recovery == "partial") {
-        otherChild.group = {};
+        setRestoreAttachmentBlocked(otherChild);
       }
       const savedData = getStoredData(mockStore);
 
@@ -1327,7 +1345,7 @@ add_task(function test_unmatched_window_tree_guards_incomplete_tab_fallback() {
       for (const index of [0, 2]) {
         putTreeLink(mockStore, tabs[index], tabs[index + 1], referenceKey);
       }
-      tabs[2].group = {};
+      setRestoreAttachmentBlocked(tabs[2]);
     }
     const savedData = getStoredData(mockStore);
 
@@ -1358,7 +1376,7 @@ add_task(function test_empty_window_snapshot_saves_only_complete_metadata() {
     putWindowJSON(mockStore, window, "tree-structure", []);
     if (referenceKey) {
       putTreeLink(mockStore, parent, child, referenceKey);
-      child.group = {};
+      setRestoreAttachmentBlocked(child);
     }
     const savedData = getStoredData(mockStore);
 
@@ -1397,7 +1415,7 @@ add_task(function test_empty_window_snapshot_saves_only_complete_metadata() {
   }
 });
 
-add_task(function test_metadata_restore_retries_after_native_group_recovery() {
+add_task(function test_metadata_restore_preserves_cross_native_group_links() {
   for (const snapshot of ["absent", "empty", "unmatched", "idless"]) {
     for (const referenceKey of ["ancestors", "children"]) {
       for (const existingLink of [false, true]) {
@@ -1430,18 +1448,6 @@ add_task(function test_metadata_restore_retries_after_native_group_recovery() {
 
         TreeTabsStore.onWindowRestoring(window);
         TreeTabsStore.onWindowRestored(window);
-        Assert.ok(TreeTabsStore.isRestorePending(window));
-        TreeTabsStore.clearRestoreGuard(window);
-        assertSavesBlocked(mockStore, window, savedData);
-        Assert.ok(!TreeTabsStore.tryManualRestore(window));
-        TreeTabsStore.clearRestoreGuard(window);
-        assertSavesBlocked(mockStore, window, savedData);
-
-        child.group = parent.group;
-        Assert.ok(
-          TreeTabsStore.tryManualRestore(window),
-          "A retry applies and verifies metadata even without a matching snapshot"
-        );
         Assert.equal(TreeTabsService.getParent(child), parent);
         Assert.ok(TreeTabsService.isCollapsed(parent));
         Assert.ok(!TreeTabsStore.isRestorePending(window));
@@ -1458,7 +1464,7 @@ add_task(function test_metadata_restore_retries_after_native_group_recovery() {
             entry => entry.parent
           ),
           [null, 0],
-          "Saves resume only after the recovered relationship is verified"
+          "Saved parentage remains independent of native group membership"
         );
       }
     }
@@ -1477,7 +1483,7 @@ add_task(function test_metadata_retry_refreshes_lazy_ids_and_explicit_state() {
     });
     putTreeLink(mockStore, parent, child, "ancestors");
     TreeTabsService.collapseSubtree(parent);
-    child.group = {};
+    setRestoreAttachmentBlocked(child);
     TreeTabsStore.onWindowRestoring(window);
     TreeTabsStore.onWindowRestored(window);
     Assert.ok(TreeTabsStore.isRestorePending(window));
@@ -1487,7 +1493,7 @@ add_task(function test_metadata_retry_refreshes_lazy_ids_and_explicit_state() {
     if (explicitState) {
       putTabJSON(mockStore, parent, "special-tab-states", []);
     }
-    child.group = parent.group;
+    setRestoreAttachmentBlocked(child, false);
     Assert.ok(TreeTabsStore.tryManualRestore(window));
     Assert.equal(TreeTabsService.getParent(child), parent);
     Assert.equal(TreeTabsStore.getTabGuid(parent), "new-parent");
@@ -1515,7 +1521,8 @@ add_task(function test_metadata_retry_can_complete_as_an_explicit_root() {
   const child = createStoredTab(mockStore, window, "root-child");
   putTreeLink(mockStore, parent, child, "ancestors");
   Assert.ok(TreeTabsService.attachTab(child, parent));
-  child.group = {};
+  TreeTabsService.detachTab(child);
+  setRestoreAttachmentBlocked(child);
   TreeTabsStore.onWindowRestoring(window);
   TreeTabsStore.onWindowRestored(window);
   Assert.ok(TreeTabsStore.isRestorePending(window));
@@ -1592,8 +1599,8 @@ add_task(function test_restore_completion_checks_snapshot_links() {
   child.group = {};
   Assert.equal(TreeTabsService.getParent(child), parent);
   Assert.ok(
-    !isComplete(),
-    "An existing link across native groups is not a complete snapshot restore"
+    isComplete(),
+    "An existing link across native groups satisfies the snapshot"
   );
   child.group = parent.group;
   Assert.ok(
@@ -1617,10 +1624,16 @@ add_task(function test_window_restore_guards_blocked_snapshot_links() {
   }));
   putWindowJSON(mockStore, window, "tree-structure", structure);
   const savedData = getStoredData(mockStore);
-  tabs[3].group = {};
-
-  TreeTabsStore.onWindowRestoring(window);
-  TreeTabsStore.onWindowRestored(window);
+  const originalAttach = TreeTabsService.attachTab;
+  TreeTabsService.attachTab = function (tab, ...args) {
+    return tab == tabs[3] ? false : originalAttach.call(this, tab, ...args);
+  };
+  try {
+    TreeTabsStore.onWindowRestoring(window);
+    TreeTabsStore.onWindowRestored(window);
+  } finally {
+    TreeTabsService.attachTab = originalAttach;
+  }
   Assert.equal(TreeTabsService.getParent(tabs[1]), tabs[0]);
   Assert.equal(TreeTabsService.getParent(tabs[3]), null);
   Assert.ok(TreeTabsStore.isRestorePending(window));
@@ -1628,7 +1641,6 @@ add_task(function test_window_restore_guards_blocked_snapshot_links() {
   TreeTabsStore.clearRestoreGuard(window);
   assertSavesBlocked(mockStore, window, savedData);
 
-  tabs[3].group = tabs[2].group;
   Assert.ok(TreeTabsStore.tryManualRestore(window));
   Assert.equal(TreeTabsService.getParent(tabs[3]), tabs[2]);
   Assert.ok(!TreeTabsStore.isRestorePending(window));
@@ -1695,7 +1707,7 @@ add_task(function test_window_restore_registers_tabs_without_tree_metadata() {
   Assert.ok(tabs[1].hidden, "The store does not unhide extension-hidden tabs");
 });
 
-add_task(function test_partial_group_restore_preserves_all_saved_extdata() {
+add_task(function test_partial_tree_restore_preserves_all_saved_extdata() {
   const mockStore = setupStore();
   const window = createMockWindow();
   const tabs = Array.from({ length: 4 }, (_, index) =>
@@ -1716,7 +1728,7 @@ add_task(function test_partial_group_restore_preserves_all_saved_extdata() {
   }
   putWindowJSON(mockStore, window, "tree-structure", structure);
   const savedData = getStoredData(mockStore);
-  tabs[2].group = {};
+  setRestoreAttachmentBlocked(tabs[2]);
 
   Assert.ok(!TreeTabsStore.tryManualRestore(window), "Partial is not complete");
   Assert.equal(TreeTabsService.getParent(tabs[1]), tabs[0]);
@@ -1725,7 +1737,7 @@ add_task(function test_partial_group_restore_preserves_all_saved_extdata() {
   TreeTabsStore.clearRestoreGuard(window);
   assertSavesBlocked(mockStore, window, savedData);
 
-  tabs[3].group = tabs[2].group;
+  setRestoreAttachmentBlocked(tabs[2], false);
   Assert.ok(
     TreeTabsStore.tryManualRestore(window),
     "Retry restores both branches"
@@ -3726,74 +3738,79 @@ add_task(function test_partial_closed_set_restore_clears_consumed_set_id() {
   );
 });
 
-add_task(function test_on_window_restored_and_closed_set_preserve_catchup_save() {
-  const mockStore = setupStore();
-  const window = createMockWindow();
-  window.addEventListener = () => {};
-  window.removeEventListener = () => {};
-  TreeTabsStore.initWindow(window);
-  try {
-    const parent = createStoredTab(mockStore, window, "catchup-parent");
-    const child = createStoredTab(mockStore, window, "catchup-child");
-    const extra = createStoredTab(mockStore, window, "catchup-extra");
-    putWindowJSON(mockStore, window, "tree-structure", [
-      { id: "catchup-parent", parent: null, collapsed: false },
-      { id: "catchup-child", parent: 0, collapsed: false },
-    ]);
+add_task(
+  function test_on_window_restored_and_closed_set_preserve_catchup_save() {
+    const mockStore = setupStore();
+    const window = createMockWindow();
+    window.addEventListener = () => {};
+    window.removeEventListener = () => {};
+    TreeTabsStore.initWindow(window);
+    try {
+      const parent = createStoredTab(mockStore, window, "catchup-parent");
+      const child = createStoredTab(mockStore, window, "catchup-child");
+      const extra = createStoredTab(mockStore, window, "catchup-extra");
+      putWindowJSON(mockStore, window, "tree-structure", [
+        { id: "catchup-parent", parent: null, collapsed: false },
+        { id: "catchup-child", parent: 0, collapsed: false },
+      ]);
 
-    TreeTabsStore.onWindowRestoring(window);
-    TreeTabsStore.ensureRestoreGuard(window);
-    Assert.ok(TreeTabsService.attachTab(extra, parent));
-    TreeTabsStore.onTreeEvent("tree-tabs-attached", {
-      window,
-      tab: extra,
-      parent,
-    });
-    Assert.ok(
-      TreeTabsStore._dirtyRestoreWindows.has(window),
-      "Live edit during guarded restore marks the window dirty"
-    );
-    TreeTabsStore.onWindowRestored(window);
-    const pendingAfterRestore = TreeTabsStore._pendingSaves.get(window);
-    Assert.ok(
-      pendingAfterRestore?.fullWindowSave,
-      "onWindowRestored preserves the catch-up save scheduled by tryManualRestore"
-    );
-    clearTimeout(pendingAfterRestore.timerId);
-    TreeTabsStore._flushWindowSave(window);
-    Assert.equal(
-      getWindowJSON(mockStore, window, "tree-structure").length,
-      3,
-      "The preserved catch-up save persists all three tabs"
-    );
+      TreeTabsStore.onWindowRestoring(window);
+      TreeTabsStore.ensureRestoreGuard(window);
+      Assert.ok(TreeTabsService.attachTab(extra, parent));
+      TreeTabsStore.onTreeEvent("tree-tabs-attached", {
+        window,
+        tab: extra,
+        parent,
+      });
+      Assert.ok(
+        TreeTabsStore._dirtyRestoreWindows.has(window),
+        "Live edit during guarded restore marks the window dirty"
+      );
+      TreeTabsStore.onWindowRestored(window);
+      const pendingAfterRestore = TreeTabsStore._pendingSaves.get(window);
+      Assert.ok(
+        pendingAfterRestore?.fullWindowSave,
+        "onWindowRestored preserves the catch-up save scheduled by tryManualRestore"
+      );
+      clearTimeout(pendingAfterRestore.timerId);
+      TreeTabsStore._flushWindowSave(window);
+      Assert.equal(
+        getWindowJSON(mockStore, window, "tree-structure").length,
+        3,
+        "The preserved catch-up save persists all three tabs"
+      );
 
-    TreeTabsService.detachTab(extra);
-    TreeTabsStore.onTreeEvent("tree-tabs-detached", {
-      window,
-      tab: extra,
-      previousParent: parent,
-    });
-    const queued = TreeTabsStore._pendingSaves.get(window);
-    Assert.ok(queued, "Detaching queues a save");
-    clearTimeout(queued.timerId);
-    TreeTabsStore._restoringClosedTreeSets.add(window);
-    TreeTabsStore._flushWindowSave(window);
-    Assert.ok(
-      TreeTabsStore._dirtyRestoreWindows.has(window),
-      "A pre-queued save blocked by a closed-tree restore marks the window dirty"
-    );
-    TreeTabsStore._restoringClosedTreeSets.delete(window);
-    TreeTabsStore._scheduleRestoreCatchUp(window);
-    const catchup = TreeTabsStore._pendingSaves.get(window);
-    Assert.ok(catchup?.fullWindowSave, "Closed-tree restore completion queues catch-up");
-    clearTimeout(catchup.timerId);
-    TreeTabsStore._flushWindowSave(window);
-    Assert.deepEqual(
-      getTabJSON(mockStore, extra, "ancestors"),
-      [],
-      "The catch-up save after closed-tree restore persists the detached state"
-    );
-  } finally {
-    TreeTabsStore.uninitWindow(window);
+      TreeTabsService.detachTab(extra);
+      TreeTabsStore.onTreeEvent("tree-tabs-detached", {
+        window,
+        tab: extra,
+        previousParent: parent,
+      });
+      const queued = TreeTabsStore._pendingSaves.get(window);
+      Assert.ok(queued, "Detaching queues a save");
+      clearTimeout(queued.timerId);
+      TreeTabsStore._restoringClosedTreeSets.add(window);
+      TreeTabsStore._flushWindowSave(window);
+      Assert.ok(
+        TreeTabsStore._dirtyRestoreWindows.has(window),
+        "A pre-queued save blocked by a closed-tree restore marks the window dirty"
+      );
+      TreeTabsStore._restoringClosedTreeSets.delete(window);
+      TreeTabsStore._scheduleRestoreCatchUp(window);
+      const catchup = TreeTabsStore._pendingSaves.get(window);
+      Assert.ok(
+        catchup?.fullWindowSave,
+        "Closed-tree restore completion queues catch-up"
+      );
+      clearTimeout(catchup.timerId);
+      TreeTabsStore._flushWindowSave(window);
+      Assert.deepEqual(
+        getTabJSON(mockStore, extra, "ancestors"),
+        [],
+        "The catch-up save after closed-tree restore persists the detached state"
+      );
+    } finally {
+      TreeTabsStore.uninitWindow(window);
+    }
   }
-});
+);

@@ -232,9 +232,6 @@ export const TreeTabsService = {
     if (parentWindow && parentWindow !== window) {
       return false;
     }
-    if ((child.group || null) !== (parent.group || null)) {
-      return false;
-    }
     if (this._isAncestor(state, child, parent)) {
       return false;
     }
@@ -851,6 +848,31 @@ export const TreeTabsService = {
     }
     const { state } = this._getStateForTab(tab);
     return state && tab ? this._snapshotSubtree(state, tab) : null;
+  },
+
+  syncTabOrder(window) {
+    const state = this._getWindowState(window);
+    if (!this._isEnabled() || !state) {
+      return false;
+    }
+    let changed = false;
+    for (const siblings of [
+      state.roots,
+      ...Array.from(state.nodes.values(), node => node.children),
+    ]) {
+      if (
+        siblings.some(
+          (tab, index) => index && siblings[index - 1]._tPos > tab._tPos
+        )
+      ) {
+        siblings.sort((left, right) => left._tPos - right._tPos);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this._notifyStructureChanged(window);
+    }
+    return changed;
   },
 
   onTabDetached(tab) {

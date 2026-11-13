@@ -1,5 +1,11 @@
 # Tab controls
 
+## Nested tabs and colored groups
+
+Creating or removing a native colored group retains the tabs' existing tree
+parents. A child can belong to a different colored group from its parent without
+becoming a top-level tab. Group membership and tree nesting remain distinct.
+
 ## Move to an existing window
 
 The tab context menu's **Move Tab** submenu lists the open browser windows with
