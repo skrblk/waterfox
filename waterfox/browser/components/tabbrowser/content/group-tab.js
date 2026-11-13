@@ -138,6 +138,11 @@ function exitTitleEdit(commit) {
     return;
   }
   if (commit && gTitleField.value.trim()) {
+    const { gBrowser, tab } = getOwnTab();
+    if (tab?.hasAttribute("waterfox-custom-title")) {
+      tab.removeAttribute("waterfox-custom-title");
+      gBrowser?._tabAttrModified(tab, ["waterfox-custom-title"]);
+    }
     updateParameters({ title: gTitleField.value.trim() });
   }
   gTitleField.hidden = true;
