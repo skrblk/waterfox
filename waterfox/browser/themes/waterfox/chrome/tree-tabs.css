@@ -33,6 +33,14 @@
   display: none;
 }
 
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"] :is(.tabbrowser-tab, tab-split-view-wrapper)[data-tree-sticky]:not([dragtarget]) {
+  position: sticky !important;
+  top: var(--tree-sticky-top);
+  bottom: var(--tree-sticky-bottom);
+  z-index: 5 !important;
+  background-color: var(--toolbar-bgcolor);
+}
+
 /* Disclosure control */
 .tab-tree-disclosure {
   display: none;

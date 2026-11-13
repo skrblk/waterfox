@@ -40,6 +40,33 @@ registerCleanupFunction(() => {
   resetTreeTestPrefs();
 });
 
+add_task(function test_sticky_snapshot_preserves_tree_and_tab_state() {
+  setupTreeService();
+  const source = createMockWindow();
+  const parent = createMockTab(source);
+  const child = createMockTab(source);
+  TreeTabsService.attachTab(child, parent);
+  TreeTabsService.setSticky(parent, true);
+  TreeTabsService.setSticky(child, true);
+  TreeTabsService.collapseSubtree(parent);
+  Assert.equal(TreeTabsService.getParent(child), parent, "Sticking keeps ancestry");
+  const snapshot = TreeTabsService.snapshotSubtree(parent);
+
+  const destination = createMockWindow();
+  const newParent = createMockTab(destination);
+  const newChild = createMockTab(destination);
+  TreeTabsService.restoreSubtreeSnapshot(snapshot, new Map([
+    [parent, newParent], [child, newChild],
+  ]));
+  Assert.ok(TreeTabsService.isSticky(newParent), "Transferred parent stays sticky");
+  Assert.ok(TreeTabsService.isSticky(newChild), "Transferred child stays sticky");
+  Assert.ok(TreeTabsService.isCollapsed(newParent), "Transfer retains collapse");
+  Assert.equal(TreeTabsService.getParent(newChild), newParent, "Transfer retains ancestry");
+  TreeTabsService.setSticky(newParent, false);
+  Assert.ok(!TreeTabsService.isSticky(newParent), "Unstick clears only the target");
+  Assert.ok(TreeTabsService.isSticky(newChild), "Child remains sticky independently");
+});
+
 add_task(function test_invariant_rejects_cycles() {
   setupTreeService();
 
