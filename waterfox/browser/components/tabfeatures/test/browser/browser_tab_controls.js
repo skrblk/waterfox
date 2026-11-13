@@ -441,6 +441,7 @@ add_task(
       const parent = BrowserTestUtils.addTab(gBrowser, "about:blank");
       const child = BrowserTestUtils.addTab(gBrowser, "about:blank");
       tree.attachTab(child, parent);
+      tree.setSticky(child, true);
       TreeTabsStore.saveTabState(parent);
       TreeTabsStore.saveTabState(child);
       TreeTabsStore.saveWindowStructure(window);
@@ -460,13 +461,18 @@ add_task(
       );
       await TestUtils.waitForCondition(
         () =>
-          tree.getParent(moved.get(child)) == moved.get(parent),
-        "Reenabling trees restores the moved hierarchy"
+          tree.getParent(moved.get(child)) == moved.get(parent) &&
+          tree.isSticky(moved.get(child)),
+        "Reenabling trees restores the moved hierarchy and sticky choice"
       );
       is(
         tree.getParent(moved.get(child)),
         moved.get(parent),
         "The saved relationship survives the move"
+      );
+      ok(
+        tree.isSticky(moved.get(child)),
+        "The saved sticky choice survives the move"
       );
     } finally {
       if (destination && !destination.closed) {

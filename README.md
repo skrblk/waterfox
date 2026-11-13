@@ -19,6 +19,9 @@ changes as a patch series.
   survives navigation, restoration, duplication, and window moves.
 - **Move tabs to an existing window.** The tab context menu lists window IDs,
   tab counts, and titles. Moving a branch preserves its descendants and order.
+- **Sticky tabs remain at the vertical strip's edges.** Mark individual tabs or
+  a selection without pinning them or changing their tree relationships. Sticky
+  state survives restoration and window moves.
 - **Closing a tab does not restore unloaded tabs.** When the selected tab
   closes, the next tab is chosen among loaded tabs only. When none is left,
   Firefox View or a new tab opens, as explicit unloading already did. A pinned

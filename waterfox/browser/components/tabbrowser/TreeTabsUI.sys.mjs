@@ -42,6 +42,10 @@ const TREE_CONTEXT_MENU = {
   separator: "context_treeTabCommandsSeparator",
   items: [
     {
+      id: "context_toggleSticky",
+      l10nId: "waterfox-tab-context-stick-to-edges",
+    },
+    {
       id: "context_reloadTree",
       l10nId: "waterfox-tab-context-reload-tree",
     },
@@ -995,6 +999,9 @@ function createTreeTabsController(window) {
     _nativeGroupReconcileTimer: null,
     _switchingExpandTimer: null,
     _switchingModifierHeld: false,
+    _stickyRows: new Set(),
+    _stickyFrame: null,
+    _stickyOverflow: false,
 
     init() {
       if (this._initialized) {
@@ -1020,6 +1027,7 @@ function createTreeTabsController(window) {
       Services.obs.addObserver(this, "tree-tabs-attached");
       Services.obs.addObserver(this, "tree-tabs-detached");
       Services.obs.addObserver(this, "tree-tabs-subtree-collapsed-changed");
+      Services.obs.addObserver(this, "tree-tabs-sticky-changed");
       Services.obs.addObserver(this, "tree-tabs-structure-changed");
       Services.obs.addObserver(this, "tree-tabs-close-requested");
       Services.obs.addObserver(this, "tree-tabs-group-replace-requested");
@@ -1036,6 +1044,13 @@ function createTreeTabsController(window) {
       this._tabContainer.addEventListener("TabGroupMoved", this);
       this._tabContainer.addEventListener("TabMove", this);
       this._tabContainer.addEventListener("TabPinned", this);
+      this._tabContainer.addEventListener("TabUnpinned", this);
+      this._tabContainer.addEventListener("TabGroupCollapse", this);
+      this._tabContainer.addEventListener("TabGroupExpand", this);
+      this._tabContainer.arrowScrollbox.scrollbox.addEventListener(
+        "scroll",
+        this
+      );
       this._tabContainer.addEventListener("TabAttrModified", this);
       this._tabContainer.addEventListener("TabHide", this);
       this._tabContainer.addEventListener("TabShow", this);
@@ -1074,6 +1089,9 @@ function createTreeTabsController(window) {
           }
         });
         this._resizeObserver.observe(this._verticalTabsBox);
+        this._resizeObserver.observe(
+          this._tabContainer.arrowScrollbox.scrollbox
+        );
       }
 
       this._orientationObserver = new window.MutationObserver(() => {
@@ -1113,6 +1131,7 @@ function createTreeTabsController(window) {
       Services.obs.removeObserver(this, "tree-tabs-attached");
       Services.obs.removeObserver(this, "tree-tabs-detached");
       Services.obs.removeObserver(this, "tree-tabs-subtree-collapsed-changed");
+      Services.obs.removeObserver(this, "tree-tabs-sticky-changed");
       Services.obs.removeObserver(this, "tree-tabs-structure-changed");
       Services.obs.removeObserver(this, "tree-tabs-close-requested");
       Services.obs.removeObserver(this, "tree-tabs-group-replace-requested");
@@ -1129,6 +1148,14 @@ function createTreeTabsController(window) {
       this._tabContainer?.removeEventListener("TabGroupMoved", this);
       this._tabContainer?.removeEventListener("TabMove", this);
       this._tabContainer?.removeEventListener("TabPinned", this);
+      this._tabContainer?.removeEventListener("TabUnpinned", this);
+      this._tabContainer?.removeEventListener("TabGroupCollapse", this);
+      this._tabContainer?.removeEventListener("TabGroupExpand", this);
+      this._tabContainer?.arrowScrollbox.scrollbox.removeEventListener(
+        "scroll",
+        this
+      );
+      this._clearStickyTabs();
       this._tabContainer?.removeEventListener("TabAttrModified", this);
       this._tabContainer?.removeEventListener("TabHide", this);
       this._tabContainer?.removeEventListener("TabShow", this);
@@ -1207,6 +1234,12 @@ function createTreeTabsController(window) {
     _handleTabOpen(event) {
       if (!this._isEnabled()) {
         return;
+      }
+      if (event.detail?.adoptedTab) {
+        lazy.TreeTabsService.setSticky(
+          event.target,
+          lazy.TreeTabsService.isSticky(event.detail.adoptedTab)
+        );
       }
       const rendered = this._withFinalTreeRender(() => {
         if (this._maybeTryManualRestore()) {
@@ -1463,6 +1496,16 @@ function createTreeTabsController(window) {
     // eslint-disable-next-line complexity
     handleEvent(event) {
       switch (event.type) {
+        case "scroll":
+          if (this._stickyOverflow) {
+            this._scheduleStickyTabs();
+          }
+          break;
+        case "TabUnpinned":
+        case "TabGroupCollapse":
+        case "TabGroupExpand":
+          this._scheduleStickyTabs();
+          break;
         case "TabOpen":
           this._handleTabOpen(event);
           break;
@@ -1665,6 +1708,11 @@ function createTreeTabsController(window) {
 
       const payload = subject?.wrappedJSObject ?? subject;
       switch (topic) {
+        case "tree-tabs-sticky-changed":
+          if (this._ownsTab(payload?.tab)) {
+            this._scheduleStickyTabs();
+          }
+          break;
         case "tree-tabs-attached":
         case "tree-tabs-detached":
           if (
@@ -1767,6 +1815,23 @@ function createTreeTabsController(window) {
           !lazy.TreeTabsService.getAncestors(tab).some(ancestor =>
             rootSet.has(ancestor)
           )
+      );
+    },
+
+    _getStickyContextTabs() {
+      const context = window.TabContextMenu;
+      return [
+        ...new Set(
+          (context?.multiselected ? context.contextTabs : [context?.contextTab])
+            .map(tab => this._getLogicalTreeTab(tab))
+            .filter(tab => tab && !tab.closing && !tab.pinned)
+        ),
+      ];
+    },
+
+    _isStickyTreeTab(tab) {
+      return this._getTreeNodeTabs(tab).some(pane =>
+        lazy.TreeTabsService.isSticky(pane)
       );
     },
 
@@ -3285,6 +3350,7 @@ function createTreeTabsController(window) {
     },
 
     _clearAllTabs() {
+      this._clearStickyTabs();
       for (const tab of window.gBrowser.tabs) {
         this._clearTab(tab);
       }
@@ -3472,6 +3538,95 @@ function createTreeTabsController(window) {
       // caches.
       if (changed) {
         this._tabContainer?._invalidateCachedVisibleTabs?.();
+      }
+      this._scheduleStickyTabs();
+    },
+
+    _clearStickyTabs() {
+      if (this._stickyFrame !== null) {
+        window.cancelAnimationFrame(this._stickyFrame);
+        this._stickyFrame = null;
+      }
+      for (const row of this._stickyRows) {
+        row.removeAttribute("data-tree-sticky");
+        row.style.removeProperty("--tree-sticky-top");
+        row.style.removeProperty("--tree-sticky-bottom");
+      }
+      this._stickyRows.clear();
+      this._stickyOverflow = false;
+    },
+
+    _scheduleStickyTabs() {
+      if (this._stickyFrame !== null || !this._initialized) {
+        return;
+      }
+      this._stickyFrame = window.requestAnimationFrame(() => {
+        this._stickyFrame = null;
+        this._updateStickyTabs();
+      });
+    },
+
+    _updateStickyTabs() {
+      this._clearStickyTabs();
+      if (!this._isEnabled() || !this._tabContainer?.verticalMode) {
+        return;
+      }
+      const selected = this._isStickyActiveTabEnabled()
+        ? this._getLogicalTreeTab(window.gBrowser.selectedTab)
+        : null;
+      const rows = [];
+      for (const tab of window.gBrowser.tabs) {
+        if (
+          tab.pinned ||
+          tab.closing ||
+          tab.hidden ||
+          tab.dataset.treeHidden == "true" ||
+          (tab.splitview && tab.splitview.tabs[0] != tab) ||
+          (!this._isStickyTreeTab(tab) && tab != selected)
+        ) {
+          continue;
+        }
+        const row = tab.splitview || tab;
+        const rect = row.getBoundingClientRect();
+        if (rect.height) {
+          rows.push({ row, tab, rect });
+        }
+      }
+      if (!rows.length) {
+        return;
+      }
+      const viewport =
+        this._tabContainer.arrowScrollbox.scrollbox.getBoundingClientRect();
+      const reserve = Math.max(...rows.map(({ rect }) => rect.height));
+      let height = rows.reduce((sum, { rect }) => sum + rect.height, 0);
+      let eligible = rows;
+      this._stickyOverflow = height > viewport.height - reserve;
+      if (this._stickyOverflow) {
+        // Leave one ordinary row scrollable when the anchors cannot all fit.
+        const middle = (viewport.top + viewport.bottom) / 2;
+        const nearest = [...rows].sort(
+          (a, b) =>
+            (a.tab == selected ? -Infinity : Math.abs(a.rect.top - middle)) -
+            (b.tab == selected ? -Infinity : Math.abs(b.rect.top - middle))
+        );
+        const accepted = new Set();
+        height = 0;
+        for (const item of nearest) {
+          if (height + item.rect.height <= viewport.height - reserve) {
+            accepted.add(item);
+            height += item.rect.height;
+          }
+        }
+        eligible = rows.filter(item => accepted.has(item));
+      }
+      let top = 0;
+      for (const { row, rect } of eligible) {
+        height -= rect.height;
+        row.style.setProperty("--tree-sticky-top", `${top}px`);
+        row.style.setProperty("--tree-sticky-bottom", `${height}px`);
+        row.setAttribute("data-tree-sticky", "true");
+        this._stickyRows.add(row);
+        top += rect.height;
       }
     },
 
@@ -3705,6 +3860,20 @@ function createTreeTabsController(window) {
       }
 
       const contextReloadTree = document.getElementById("context_reloadTree");
+      const contextSticky = document.getElementById("context_toggleSticky");
+      const stickyTabs = this._getStickyContextTabs();
+      const unstick = stickyTabs.every(tab => this._isStickyTreeTab(tab));
+      document.l10n.setAttributes(
+        contextSticky,
+        stickyTabs.length > 1
+          ? unstick
+            ? "waterfox-tab-context-unstick-selected-from-edges"
+            : "waterfox-tab-context-stick-selected-to-edges"
+          : unstick
+            ? "waterfox-tab-context-unstick-from-edges"
+            : "waterfox-tab-context-stick-to-edges"
+      );
+      contextSticky.hidden = false;
       const contextToggleMuteTree = document.getElementById(
         "context_toggleMuteTree"
       );
@@ -3842,6 +4011,17 @@ function createTreeTabsController(window) {
 
       this._withAutoCollapseSuppressed(() => {
         switch (commandId) {
+          case "context_toggleSticky": {
+            const tabs = this._getStickyContextTabs();
+            const sticky = tabs.some(tab => !this._isStickyTreeTab(tab));
+            for (const tab of tabs.flatMap(root =>
+              this._getTreeNodeTabs(root)
+            )) {
+              treeService.setSticky(tab, sticky);
+              lazy.TreeTabsStore.saveTabState(tab);
+            }
+            break;
+          }
           case "context_reloadTree":
             window.gBrowser.reloadTabs(treeTabs);
             break;

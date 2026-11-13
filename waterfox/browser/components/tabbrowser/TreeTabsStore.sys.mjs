@@ -29,6 +29,7 @@ const OBSERVER_TOPICS = [
   "tree-tabs-attached",
   "tree-tabs-detached",
   "tree-tabs-subtree-collapsed-changed",
+  "tree-tabs-sticky-changed",
   "tree-tabs-structure-changed",
   "sessionstore-closed-objects-changed",
   "browser:purge-session-history",
@@ -98,6 +99,7 @@ export const TreeTabsStore = {
   _frozenCloseTabs: new WeakSet(),
   _restoringClosedTreeSets: new WeakSet(),
   _closedSetRestoringTabs: new WeakSet(),
+  _stickyOverrides: new WeakMap(),
 
   init() {
     if (this._initialized) {
@@ -149,6 +151,7 @@ export const TreeTabsStore = {
     this._pendingWindowRestores = new WeakSet();
     this._manualRestoreCompleted = new WeakSet();
     this._treeRestoredTabs = new WeakSet();
+    this._stickyOverrides = new WeakMap();
     this._purgeClosedTreeSets();
   },
 
@@ -238,6 +241,7 @@ export const TreeTabsStore = {
       case "tree-tabs-attached":
       case "tree-tabs-detached":
       case "tree-tabs-subtree-collapsed-changed":
+      case "tree-tabs-sticky-changed":
       case "tree-tabs-structure-changed":
         this.onTreeEvent(topic, target);
         break;
@@ -270,6 +274,9 @@ export const TreeTabsStore = {
 
     if (!window) {
       return;
+    }
+    if (topic == "tree-tabs-sticky-changed" && tab) {
+      this._stickyOverrides.set(tab, payload.sticky);
     }
     if (
       this.isRestorePending(window) ||
@@ -489,6 +496,7 @@ export const TreeTabsStore = {
         siblingIndex,
         stripIndex: this._getTabIndex(window, tab),
         collapsed: lazy.TreeTabsService.isCollapsed(tab),
+        sticky: lazy.TreeTabsService.isSticky(tab),
         state,
         closedId: null,
       };
@@ -727,6 +735,9 @@ export const TreeTabsStore = {
     if (lazy.TreeTabsService.isCollapsed(tab)) {
       specialStates.push("subtree-collapsed");
     }
+    if (lazy.TreeTabsService.isSticky(tab)) {
+      specialStates.push("sticky");
+    }
 
     const { insertBefore, insertAfter } = this._getSiblingHints(tab);
 
@@ -756,6 +767,7 @@ export const TreeTabsStore = {
         id: this._getTabGuid(tab, { create: true }),
         parent: tabIndices.get(parent) ?? null,
         collapsed: lazy.TreeTabsService.isCollapsed(tab),
+        sticky: lazy.TreeTabsService.isSticky(tab),
       };
     });
 
@@ -828,6 +840,9 @@ export const TreeTabsStore = {
     // SessionStore installs the incoming extData after SSWindowRestoring.
     state.structure = null;
     state.collapseStates = new WeakMap();
+    for (const tab of this._getWindowTabs(window)) {
+      this._stickyOverrides.delete(tab);
+    }
     state.tabData = new Map();
     state.uniqueIdToTab = new Map();
   },
@@ -940,6 +955,7 @@ export const TreeTabsStore = {
     const structureEntry = structureEntries
       ? structureEntries.get(tab)
       : this._getStructureEntry(window, state, tab);
+    this._restoreSticky(tab, tabData, structureEntry);
 
     // A link set by manual restore or auto attach wins over the session
     // references, which stop resolving once linkedPanel ids change. Only
@@ -1030,6 +1046,19 @@ export const TreeTabsStore = {
       () => this._restoreClosedTreeSet(window, restore),
       0
     );
+  },
+
+  _restoreSticky(tab, tabData, entry) {
+    const sticky =
+      this._stickyOverrides.get(tab) ??
+      (typeof entry?.sticky == "boolean"
+        ? entry.sticky
+        : tabData?.hasSpecialStateData
+          ? tabData.specialStates.includes("sticky")
+          : null);
+    if (sticky !== null) {
+      lazy.TreeTabsService.setSticky(tab, sticky);
+    }
   },
 
   _cancelClosedTreeSetRestore(window) {
@@ -1153,6 +1182,7 @@ export const TreeTabsStore = {
         if (!tab) {
           continue;
         }
+        lazy.TreeTabsService.setSticky(tab, entry.sticky);
         if (entry.collapsed) {
           lazy.TreeTabsService.collapseSubtree(tab);
         } else {
@@ -1426,6 +1456,15 @@ export const TreeTabsStore = {
     this._pendingWindowRestores.delete(window);
 
     for (const { entry, tab } of resolved || []) {
+      if (tab) {
+        this._restoreSticky(
+          tab,
+          typeof entry?.sticky == "boolean"
+            ? null
+            : state.tabData.get(tab) || this.loadTabState(tab),
+          entry
+        );
+      }
       if (!tab || typeof entry?.collapsed != "boolean") {
         continue;
       }
