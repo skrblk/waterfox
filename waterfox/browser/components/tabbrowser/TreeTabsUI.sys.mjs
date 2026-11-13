@@ -1532,7 +1532,11 @@ function createTreeTabsController(window) {
             return;
           }
           this._withFinalTreeRender(() => {
-            if (event.detail?.previousTabState?.splitViewId == null) {
+            if (
+              event.detail?.previousTabState?.splitViewId == null &&
+              event.detail?.previousTabState?.tabGroupId ==
+                event.detail?.currentTabState?.tabGroupId
+            ) {
               this._maybeFixupTreeOnExternalMove(event.target);
             }
             if (this._maybeTryManualRestore()) {
@@ -2142,15 +2146,7 @@ function createTreeTabsController(window) {
               return;
             }
           }
-          const service = lazy.TreeTabsService;
-          for (const tab of window.gBrowser.tabs) {
-            const parent = service.getParent(tab);
-            if (parent && parent.group !== tab.group) {
-              service.detachTab(tab);
-              changed = true;
-            }
-          }
-          if (changed) {
+          if (lazy.TreeTabsService.syncTabOrder(window) || changed) {
             this._updateAllTabs();
           }
         });
@@ -2479,8 +2475,7 @@ function createTreeTabsController(window) {
         !parent.closing &&
         !parent.pinned &&
         !tab.pinned &&
-        this._ownsTab(parent) &&
-        parent.group === tab.group
+        this._ownsTab(parent)
       );
       if (!valid) {
         if (currentParent) {

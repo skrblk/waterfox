@@ -134,16 +134,19 @@ add_task(async function test_pinning_root_parent_preserves_group_root_slot() {
     );
     is(getTreeParent(second), group, "Both children stay in their group");
 
-    const roots = gBrowser.TreeTabsService
-      .getRootTabs(window)
-      .filter(tab => !tab.pinned);
+    const roots = gBrowser.TreeTabsService.getRootTabs(window).filter(
+      tab => !tab.pinned
+    );
     const stripRoots = Array.from(gBrowser.tabs).filter(
       tab => !tab.pinned && !getTreeParent(tab)
     );
     is(roots[0], group, "The replacement retains the first unpinned root slot");
     assertPlacementOrder(roots, stripRoots, "Root model and strip order agree");
     ok(group._tPos < first._tPos, "The replacement precedes its children");
-    ok(second._tPos < following._tPos, "The following roots stay after the tree");
+    ok(
+      second._tPos < following._tPos,
+      "The following roots stay after the tree"
+    );
 
     await BrowserTestUtils.switchTab(gBrowser, last);
     last.owner = null;
@@ -192,43 +195,343 @@ add_task(async function test_group_under_parent_uses_first_members_slot() {
   }
 });
 
-add_task(async function test_explicit_subgroup_position_preserves_native_group() {
+add_task(async function test_native_group_keeps_nested_child_and_descendants() {
   await enableTreeTabs();
   const originalTabs = new Set(gBrowser.tabs);
-  await SpecialPowers.pushPrefEnv({
-    set: [["browser.tabs.groups.enabled", true]],
-  });
   try {
+    const service = gBrowser.TreeTabsService;
     const parent = BrowserTestUtils.addTab(gBrowser, "about:blank");
-    const first = await openTabWithTree(parent);
-    const middle = await openTabWithTree(parent);
-    const last = await openTabWithTree(parent);
-    const nativeGroup = gBrowser.addTabGroup([parent, first, middle, last], {
-      label: "Placement regression",
+    const before = await openTabWithTree(parent);
+    const child = await openTabWithTree(parent);
+    const grandchild = await openTabWithTree(child);
+    const after = await openTabWithTree(parent);
+    await BrowserTestUtils.switchTab(gBrowser, parent);
+    service.collapseSubtree(child);
+    const order = Array.from(gBrowser.tabs);
+    const group = gBrowser.addTabGroup([child], {
+      label: "Nested child",
+      insertBefore: child,
     });
-    const selected = gBrowser.selectedTab;
+    await waitForTreeUpdate();
 
-    const group = PlacementGroups.groupTabs(window, [middle], {
-      temporary: false,
+    is(
+      getTreeParent(child),
       parent,
-      insertBefore: middle,
-    });
-
-    assertPlacementOrder(
-      gBrowser.TreeTabsService.getChildren(parent),
-      [first, group, last],
-      "An explicit position under the parent remains authoritative"
+      "Creating a native group retains the child's exact parent"
     );
-    for (const tab of [parent, first, group, middle, last]) {
-      is(tab.group, nativeGroup, "Grouping preserves native group membership");
-    }
-    is(getTreeParent(middle), group, "The subgroup owns its member");
-    is(gBrowser.selectedTab, selected, "Grouping preserves selection");
+    is(
+      getTreeParent(grandchild),
+      child,
+      "A descendant outside the native group retains its parent"
+    );
+    assertPlacementOrder(
+      service.getChildren(parent),
+      [before, child, after],
+      "Grouping retains sibling order"
+    );
+    assertPlacementOrder(
+      Array.from(gBrowser.tabs),
+      order,
+      "Grouping retains actual strip order"
+    );
+    ok(
+      service.isCollapsed(child),
+      "Creating the group retains tree collapse state"
+    );
+    ok(
+      isTreeHidden(grandchild),
+      "A collapsed tree hides its ungrouped descendant"
+    );
+    group.collapsed = true;
+    service.expandSubtree(child);
+    await waitForTreeCondition(
+      () => !group.collapsed && !isTreeHidden(grandchild),
+      "Expanding the tree reveals both the native group and descendant"
+    );
+    is(getTreeLevel(child), 1, "The group member keeps its nested indentation");
+    is(getTreeLevel(grandchild), 2, "The ungrouped descendant keeps its depth");
+
+    group.addTabs([grandchild]);
+    await waitForTreeUpdate();
+    is(
+      getTreeParent(grandchild),
+      child,
+      "Adding a descendant to the native group preserves its parent"
+    );
+    gBrowser.ungroupTab(grandchild);
+    await waitForTreeUpdate();
+    is(
+      getTreeParent(grandchild),
+      child,
+      "Ungrouping a descendant preserves its parent"
+    );
+    gBrowser.ungroupTab(child);
+    await waitForTreeUpdate();
+    is(
+      getTreeParent(child),
+      parent,
+      "Ungrouping the child preserves its parent"
+    );
+    is(
+      getTreeParent(grandchild),
+      child,
+      "Ungrouping preserves the complete branch"
+    );
+    assertPlacementOrder(
+      Array.from(gBrowser.tabs),
+      order,
+      "Group and ungroup round trip retains strip order"
+    );
   } finally {
     await cleanupPlacementTabs(originalTabs);
-    await SpecialPowers.popPrefEnv();
   }
 });
+
+add_task(async function test_native_group_sibling_move_keeps_tree_links() {
+  await enableTreeTabs();
+  const originalTabs = new Set(gBrowser.tabs);
+  try {
+    const service = gBrowser.TreeTabsService;
+    const parent = BrowserTestUtils.addTab(gBrowser, "about:blank");
+    const first = await openTabWithTree(parent);
+    const grandchild = await openTabWithTree(first);
+    const second = await openTabWithTree(parent);
+    const parentGroup = gBrowser.addTabGroup([parent], {
+      label: "Parent",
+      insertBefore: parent,
+    });
+    const firstGroup = gBrowser.addTabGroup([first, grandchild], {
+      label: "First",
+      insertBefore: first,
+    });
+    const secondGroup = gBrowser.addTabGroup([second], {
+      label: "Second",
+      insertBefore: second,
+    });
+    await waitForTreeUpdate();
+    is(
+      getTreeParent(first),
+      parent,
+      "Parent and child can retain different native groups"
+    );
+    is(
+      getTreeParent(second),
+      parent,
+      "The second colored group retains the same parent"
+    );
+
+    gBrowser.moveTabsBefore([secondGroup], firstGroup);
+    await waitForTreeUpdate();
+    assertPlacementOrder(
+      service.getChildren(parent),
+      [second, first],
+      "Moving a colored group updates sibling order without unparenting"
+    );
+    is(
+      getTreeParent(grandchild),
+      first,
+      "Moving sibling groups preserves descendants"
+    );
+    assertPlacementOrder(
+      Array.from(gBrowser.tabs).filter(tab =>
+        [parent, second, first, grandchild].includes(tab)
+      ),
+      [parent, second, first, grandchild],
+      "Native groups retain the requested actual strip order"
+    );
+    ok(
+      service.attachTab(first, second),
+      "Explicit reparenting may cross native group boundaries"
+    );
+    is(
+      getTreeParent(first),
+      second,
+      "Explicit reparenting uses the requested parent"
+    );
+    is(
+      getTreeParent(grandchild),
+      first,
+      "Explicit reparenting retains descendants"
+    );
+    ok(
+      !service.attachTab(parent, grandchild),
+      "Cycle protection remains in effect across native groups"
+    );
+    is(
+      getTreeParent(parent),
+      null,
+      "Rejected cycle leaves the original root intact"
+    );
+    service.detachTab(first);
+    is(
+      getTreeParent(first),
+      null,
+      "Explicit detaching still promotes a grouped tab to a root"
+    );
+    ok(
+      service.attachTab(first, parent),
+      "A detached group can be reattached explicitly"
+    );
+    is(
+      parent.group,
+      parentGroup,
+      "Tree changes preserve the parent's native group"
+    );
+    is(
+      first.group,
+      firstGroup,
+      "Tree changes preserve the child's native group"
+    );
+    is(
+      second.group,
+      secondGroup,
+      "Tree changes preserve the sibling's native group"
+    );
+  } finally {
+    await cleanupPlacementTabs(originalTabs);
+  }
+});
+
+add_task(async function test_native_group_cross_group_lazy_restore() {
+  await enableTreeTabs();
+  await SpecialPowers.pushPrefEnv({
+    set: [
+      ["browser.sessionstore.restore_on_demand", true],
+      ["browser.sessionstore.restore_tabs_lazily", true],
+      [PREF_TREE_AUTO_COLLAPSE_ON_SELECT, false],
+    ],
+  });
+  const { SessionStore } = ChromeUtils.importESModule(
+    "resource:///modules/sessionstore/SessionStore.sys.mjs"
+  );
+  const { TreeTabsStore } = ChromeUtils.importESModule(
+    "resource:///modules/TreeTabsStore.sys.mjs"
+  );
+  const win = await BrowserTestUtils.openNewBrowserWindow();
+  try {
+    const structure = [
+      { id: "native-restore-parent", parent: null },
+      { id: "native-restore-child", parent: 0, collapsed: true },
+      { id: "native-restore-grandchild", parent: 1 },
+      { id: "native-restore-sibling", parent: 0 },
+    ];
+    const state = {
+      windows: [
+        {
+          tabs: structure.map((entry, index) => ({
+            entries: [{ url: `about:blank#${entry.id}` }],
+            index: 1,
+            ...(index < 2 ? { groupId: `native-restore-group-${index}` } : {}),
+            extData: {
+              "treeTabs:data-persistent-id": JSON.stringify(entry.id),
+            },
+          })),
+          selected: 1,
+          groups: [0, 1].map(index => ({
+            id: `native-restore-group-${index}`,
+            name: `Restored ${index}`,
+            color: "blue",
+            collapsed: false,
+          })),
+          extData: { "treeTabs:tree-structure": JSON.stringify(structure) },
+        },
+      ],
+    };
+    const restored = BrowserTestUtils.waitForEvent(win, "SSWindowRestored");
+    SessionStore.setWindowState(win, JSON.stringify(state), true);
+    await restored;
+    const browser = win.gBrowser;
+    await TestUtils.waitForCondition(
+      () => browser.tabs.length == 4 && !TreeTabsStore.isRestorePending(win),
+      "Cross-group tree restoration completes"
+    );
+    const [parent, child, grandchild, sibling] = browser.tabs;
+    is(
+      browser.TreeTabsService.getParent(child),
+      parent,
+      "Lazy child restores under its differently grouped parent"
+    );
+    is(
+      browser.TreeTabsService.getParent(grandchild),
+      child,
+      "Ungrouped lazy grandchild restores under its grouped parent"
+    );
+    is(
+      browser.TreeTabsService.getParent(sibling),
+      parent,
+      "Ungrouped sibling restores under its grouped parent"
+    );
+    ok(
+      parent.group && child.group && parent.group != child.group,
+      "Restoration retains both native groups"
+    );
+    ok(
+      child.hasAttribute("pending") && grandchild.hasAttribute("pending"),
+      "Tree restoration does not activate lazy children"
+    );
+    ok(
+      browser.TreeTabsService.isCollapsed(child),
+      "Restoration retains tree collapse state"
+    );
+    ok(
+      grandchild.dataset.treeHidden == "true",
+      "A lazy descendant outside the group remains collapsed"
+    );
+    browser.TreeTabsService.expandSubtree(child);
+    await TestUtils.waitForCondition(
+      () => grandchild.dataset.treeHidden != "true",
+      "Expanding the restored tree reveals the external descendant"
+    );
+  } finally {
+    await BrowserTestUtils.closeWindow(win);
+    await SpecialPowers.popPrefEnv();
+    clearTreeTestPrefs();
+  }
+});
+
+add_task(
+  async function test_explicit_subgroup_position_preserves_native_group() {
+    await enableTreeTabs();
+    const originalTabs = new Set(gBrowser.tabs);
+    await SpecialPowers.pushPrefEnv({
+      set: [["browser.tabs.groups.enabled", true]],
+    });
+    try {
+      const parent = BrowserTestUtils.addTab(gBrowser, "about:blank");
+      const first = await openTabWithTree(parent);
+      const middle = await openTabWithTree(parent);
+      const last = await openTabWithTree(parent);
+      const nativeGroup = gBrowser.addTabGroup([parent, first, middle, last], {
+        label: "Placement regression",
+      });
+      const selected = gBrowser.selectedTab;
+
+      const group = PlacementGroups.groupTabs(window, [middle], {
+        temporary: false,
+        parent,
+        insertBefore: middle,
+      });
+
+      assertPlacementOrder(
+        gBrowser.TreeTabsService.getChildren(parent),
+        [first, group, last],
+        "An explicit position under the parent remains authoritative"
+      );
+      for (const tab of [parent, first, group, middle, last]) {
+        is(
+          tab.group,
+          nativeGroup,
+          "Grouping preserves native group membership"
+        );
+      }
+      is(getTreeParent(middle), group, "The subgroup owns its member");
+      is(gBrowser.selectedTab, selected, "Grouping preserves selection");
+    } finally {
+      await cleanupPlacementTabs(originalTabs);
+      await SpecialPowers.popPrefEnv();
+    }
+  }
+);
 
 add_task(
   async function test_grouping_while_folded_group_is_selected_preserves_collapse() {
