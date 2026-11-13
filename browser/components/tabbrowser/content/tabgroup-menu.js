@@ -1178,7 +1178,7 @@
     #getGroupLinks(group) {
       let links = [];
       for (let tab of group.tabs) {
-        let browser = tab.linkedBrowser;
+        let browser = gBrowser.getTabContentBrowser(tab);
         let shareableURL = BrowserUtils.getShareableURL(browser.currentURI);
         if (shareableURL) {
           links.push({

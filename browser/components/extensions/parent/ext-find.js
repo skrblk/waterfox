@@ -170,7 +170,7 @@ async function runHighlight(browser, params) {
 function runFindOperation(context, params, message) {
   let { tabId } = params;
   let tab = tabId ? tabTracker.getTab(tabId) : tabTracker.activeTab;
-  let browser = tab.linkedBrowser;
+  let browser = getContentBrowserForTab(tab);
   tabId = tabId || tabTracker.getId(tab);
   if (
     !context.privateBrowsingAllowed &&
@@ -180,11 +180,9 @@ function runFindOperation(context, params, message) {
   }
   // We disallow find in about: urls.
   if (
-    tab.linkedBrowser.contentPrincipal.isSystemPrincipal ||
-    (["about", "chrome", "resource"].includes(
-      tab.linkedBrowser.currentURI.scheme
-    ) &&
-      tab.linkedBrowser.currentURI.spec != "about:blank")
+    browser.contentPrincipal.isSystemPrincipal ||
+    (["about", "chrome", "resource"].includes(browser.currentURI.scheme) &&
+      browser.currentURI.spec != "about:blank")
   ) {
     return Promise.reject({ message: `Unable to search: ${tabId}` });
   }
@@ -256,13 +254,14 @@ this.find = class extends ExtensionAPI {
          */
         removeHighlighting(tabId) {
           let tab = tabId ? tabTracker.getTab(tabId) : tabTracker.activeTab;
+          let browser = getContentBrowserForTab(tab);
           if (
             !context.privateBrowsingAllowed &&
-            PrivateBrowsingUtils.isBrowserPrivate(tab.linkedBrowser)
+            PrivateBrowsingUtils.isBrowserPrivate(browser)
           ) {
             throw new ExtensionError(`Invalid tab ID: ${tabId}`);
           }
-          sendMessageToAllActors(tab.linkedBrowser, "ClearHighlighting", {});
+          sendMessageToAllActors(browser, "ClearHighlighting", {});
         },
       },
     };

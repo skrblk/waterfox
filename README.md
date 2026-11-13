@@ -23,6 +23,10 @@ changes as a patch series.
   them physically. Strict groups keep newly opened tabs outside unless admitted
   by optional URL allowlist and blocklist patterns, while keeping in-tab
   navigations inside the group.
+- **Tabs can be hard-linked to one live page.** Copy a tab as a linked entry,
+  consolidate selected tabs onto one live document, or break a link into an
+  independent copy while keeping separate strip, group, split-view, and tree
+  positions.
 - **Tabs can be named.** Rename a tab independently of the page title; the name
   survives navigation, restoration, duplication, and window moves.
 - **Move tabs to an existing window.** The tab context menu lists window IDs,

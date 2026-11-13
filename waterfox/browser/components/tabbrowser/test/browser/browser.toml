@@ -51,6 +51,12 @@ tags = "vertical-tabs"
 
 ["browser_tab_isolation_extensions.js"]
 
+["browser_linked_tabs.js"]
+
+["browser_linked_tab_extensions.js"]
+
+["browser_linked_tab_privacy.js"]
+
 ["browser_tree_tabs_auto_collapse.js"]
 
 ["browser_tree_tabs_basic.js"]

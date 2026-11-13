@@ -481,30 +481,35 @@ class TabPanel extends HoverPanel {
   }
 
   #hasValidWireframeState(tab) {
+    const owner = tab ? this.win.gBrowser.LinkedTabs.getOwner(tab) : null;
     return (
       this._prefCollectWireframes &&
       this._prefDisplayThumbnail &&
       tab &&
       !tab.selected &&
-      !!lazy.PageWireframes.getWireframeState(tab)
+      !!lazy.PageWireframes.getWireframeState(owner || tab)
     );
   }
 
   #hasValidThumbnailState(tab) {
+    const owner = tab ? this.win.gBrowser.LinkedTabs.getOwner(tab) : null;
     return (
       this._prefDisplayThumbnail &&
       tab &&
-      tab.linkedBrowser &&
-      !tab.getAttribute("pending") &&
+      owner?.linkedBrowser &&
+      !owner.getAttribute("pending") &&
       !tab.selected
     );
   }
 
   #maybeRequestThumbnail() {
     let tab = this.#tab;
+    const owner = tab ? this.win.gBrowser.LinkedTabs.getOwner(tab) : null;
 
     if (!this.#hasValidThumbnailState(tab)) {
-      let wireframeElement = lazy.PageWireframes.getWireframeElementForTab(tab);
+      let wireframeElement = lazy.PageWireframes.getWireframeElementForTab(
+        owner || tab
+      );
       if (wireframeElement) {
         this.#thumbnailElement = wireframeElement;
         this.#updatePreview();
@@ -516,7 +521,7 @@ class TabPanel extends HoverPanel {
     thumbnailCanvas.height = 140 * this.win.devicePixelRatio;
 
     this.win.PageThumbs.captureTabPreviewThumbnail(
-      tab.linkedBrowser,
+      (owner || tab).linkedBrowser,
       thumbnailCanvas
     )
       .then(captured => {
@@ -540,10 +545,13 @@ class TabPanel extends HoverPanel {
   }
 
   get #displayURI() {
-    if (!this.#tab || !this.#tab.linkedBrowser) {
+    const contentBrowser = this.#tab
+      ? this.win.gBrowser.getTabContentBrowser(this.#tab)
+      : null;
+    if (!contentBrowser) {
       return "";
     }
-    return this.getPrettyURI(this.#tab.linkedBrowser.currentURI.spec);
+    return this.getPrettyURI(contentBrowser.currentURI.spec);
   }
 
   get #displayPids() {
@@ -557,12 +565,18 @@ class TabPanel extends HoverPanel {
   }
 
   get #displayActiveness() {
-    return this.#tab?.linkedBrowser?.docShellIsActive ? "[A]" : "";
+    return this.#tab &&
+      this.win.gBrowser.getTabContentBrowser(this.#tab)?.docShellIsActive
+      ? "[A]"
+      : "";
   }
 
   get #displaySponsorProtection() {
+    const contentBrowser = this.#tab
+      ? this.win.gBrowser.getTabContentBrowser(this.#tab)
+      : null;
     return lazy.SponsorProtection.debugEnabled &&
-      lazy.SponsorProtection.isProtectedBrowser(this.#tab?.linkedBrowser)
+      lazy.SponsorProtection.isProtectedBrowser(contentBrowser)
       ? "[S]"
       : "";
   }
@@ -761,10 +775,11 @@ class TabGroupPanel extends HoverPanel {
       tabbutton.setAttribute("keyNav", false);
       tabbutton.setAttribute("tabindex", 0);
       tabbutton.setAttribute("label", tab.label);
-      if (tab.linkedBrowser) {
+      const contentBrowser = this.win.gBrowser.getTabContentBrowser(tab);
+      if (contentBrowser) {
         tabbutton.setAttribute(
           "image",
-          "page-icon:" + tab.linkedBrowser.currentURI.spec
+          "page-icon:" + contentBrowser.currentURI.spec
         );
       }
       tabbutton.setAttribute("tooltiptext", tab.label);

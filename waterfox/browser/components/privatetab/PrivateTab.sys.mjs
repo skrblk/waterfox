@@ -8,6 +8,7 @@ const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
   ContentSearch: "resource:///actors/ContentSearchParent.sys.mjs",
+  LinkedTabs: "resource:///modules/LinkedTabs.sys.mjs",
   ContextualIdentityService:
     "resource://gre/modules/ContextualIdentityService.sys.mjs",
   PlacesUIUtils: "moz-src:///browser/components/places/PlacesUIUtils.sys.mjs",
@@ -299,6 +300,13 @@ export const PrivateTab = {
     }
     const { gBrowser, gURLBar } = win;
     const targetPrivate = !this.isPrivate(tab);
+    if (lazy.LinkedTabs.isLinked(tab)) {
+      const replacements = await lazy.TabIsolation.changeLinkedPrivacy(
+        tab,
+        targetPrivate
+      );
+      return replacements.get(tab) || null;
+    }
     const isolation = lazy.TabIsolation.getContext(tab);
     const targetContextId = await lazy.TabIsolation.contextForPrivacy(
       tab,

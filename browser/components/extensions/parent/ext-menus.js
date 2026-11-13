@@ -98,7 +98,7 @@ var gMenuBuilder = {
       return {
         ...contextDataBase,
         tab,
-        pageUrl: tab.linkedBrowser.currentURI.spec,
+        pageUrl: getContentBrowserForTab(tab).currentURI.spec,
         onTab: true,
       };
     }
@@ -583,7 +583,7 @@ var gMenuBuilder = {
 // Called from pageAction or browserAction popup.
 global.actionContextMenu = function (contextData) {
   contextData.tab = tabTracker.activeTab;
-  contextData.pageUrl = contextData.tab.linkedBrowser.currentURI.spec;
+  contextData.pageUrl = getContentBrowserForTab(contextData.tab).currentURI.spec;
   gMenuBuilder.build(contextData);
 };
 

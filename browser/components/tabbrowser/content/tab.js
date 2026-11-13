@@ -768,6 +768,11 @@
     }
 
     resumeDelayedMedia() {
+      const owner = gBrowser.LinkedTabs.getOwner(this);
+      if (owner != this) {
+        owner.resumeDelayedMedia();
+        return;
+      }
       if (this.activeMediaBlocked) {
         this.removeAttribute("activemedia-blocked");
         this.linkedBrowser.resumeMedia();
@@ -776,6 +781,11 @@
     }
 
     toggleMuteAudio(aMuteReason) {
+      const owner = gBrowser.LinkedTabs.getOwner(this);
+      if (owner != this) {
+        owner.toggleMuteAudio(aMuteReason);
+        return;
+      }
       let browser = this.linkedBrowser;
       if (browser.audioMuted) {
         if (this.linkedPanel) {

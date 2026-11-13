@@ -6,6 +6,7 @@
 
 EXTRA_JS_MODULES += [
     "TabGroupPolicy.sys.mjs",
+    "LinkedTabs.sys.mjs",
     "TabIsolation.sys.mjs",
     "TreeTabsBookmarks.sys.mjs",
     "TreeTabsGroups.sys.mjs",
