@@ -168,6 +168,7 @@ export const TabGrouping = {
     }
     const candidateURL =
       newTab._policyInitialURL ||
+      win.gBrowser.getTabContentBrowser?.(newTab)?.currentURI?.spec ||
       newTab.linkedBrowser?.currentURI?.spec ||
       "";
     if (!win.gBrowser.TabGroupPolicy.admits(sourceTab.group, candidateURL)) {
@@ -225,6 +226,7 @@ export const TabGrouping = {
       }
       const candidateURL =
         newTab._policyInitialURL ||
+        gBrowser.getTabContentBrowser?.(newTab)?.currentURI?.spec ||
         newTab.linkedBrowser?.currentURI?.spec ||
         "";
       if (!gBrowser.TabGroupPolicy.admits(sourceTab.group, candidateURL)) {

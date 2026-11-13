@@ -12,6 +12,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   SessionStore: "resource:///modules/sessionstore/SessionStore.sys.mjs",
+  LinkedTabs: "resource:///modules/LinkedTabs.sys.mjs",
   TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
 });
 
@@ -70,6 +71,7 @@ export const TabFeatures = {
       return;
     }
     this._windows.add(win);
+    lazy.LinkedTabs.onWindowOpened(win);
 
     const doc = win.document;
 
@@ -83,8 +85,9 @@ export const TabFeatures = {
 
     doc.getElementById("context_copyTabUrl").addEventListener("command", () => {
       const tab = win.TabContextMenu?.contextTab;
-      if (tab?.linkedBrowser) {
-        this.copyTabUrl(win, tab.linkedBrowser.currentURI.spec);
+      const browser = tab ? win.gBrowser.getTabContentBrowser(tab) : null;
+      if (browser) {
+        this.copyTabUrl(win, browser.currentURI.spec);
       }
     });
 
@@ -94,6 +97,20 @@ export const TabFeatures = {
 
     doc.getElementById("context_renameTab").addEventListener("command", () => {
       this.renameTab(win, win.TabContextMenu.contextTab);
+    });
+    doc.getElementById("context_copyLinkedTab").addEventListener("command", () => {
+      lazy.LinkedTabs.copy(win.TabContextMenu.contextTab);
+    });
+    doc
+      .getElementById("context_linkSelectedTabs")
+      .addEventListener("command", () => {
+        lazy.LinkedTabs.consolidate(
+          win.TabContextMenu.contextTabs,
+          win.TabContextMenu.contextTab
+        );
+      });
+    doc.getElementById("context_breakTabLink").addEventListener("command", () => {
+      lazy.LinkedTabs.unlink(win.TabContextMenu.contextTabs);
     });
     doc
       .getElementById("context_resetTabTitle")
@@ -158,6 +175,23 @@ export const TabFeatures = {
         );
         doc.getElementById("context_renameTab").disabled =
           tab.hasAttribute("customizemode");
+        doc.getElementById("context_copyLinkedTab").disabled =
+          tab.hasAttribute("customizemode");
+        const breakItem = doc.getElementById("context_breakTabLink");
+        breakItem.hidden = !tabs.some(t => lazy.LinkedTabs.isLinked(t));
+        breakItem.disabled = tabs.some(t => t.hasAttribute("customizemode"));
+        const consolidateItem = doc.getElementById("context_linkSelectedTabs");
+        const linkedEntries = lazy.LinkedTabs.getEntries(tab);
+        const canConsolidate =
+          tabs.length > 1 &&
+          tabs.every(
+            t =>
+              !t.hasAttribute("customizemode") &&
+              t.userContextId == tab.userContextId
+          ) &&
+          !tabs.every(t => linkedEntries.includes(t));
+        consolidateItem.hidden = tabs.length <= 1;
+        consolidateItem.disabled = !canConsolidate;
         const isolated = lazy.TabIsolation.isIsolated(tab);
         doc.getElementById("context_isolateTab").hidden = isolated;
         doc.getElementById("context_leaveTabIsolation").hidden = !isolated;
@@ -184,13 +218,17 @@ export const TabFeatures = {
   async changeIsolation(win, leave) {
     const l10n = new Localization(["browser/tab-controls.ftl"], true);
     const title = l10n.formatValueSync("tab-isolation-prompt-title");
+    const linked = win.TabContextMenu.contextTabs.some(tab =>
+      [tab, ...win.gBrowser.TreeTabsService.getDescendants(tab)].some(entry =>
+        lazy.LinkedTabs.isLinked(entry)
+      )
+    );
+    const prompt = `tab-isolation-${leave ? "leave" : "enter"}${linked ? "-linked" : ""}-prompt`;
     if (
       !Services.prompt.confirm(
         win,
         title,
-        l10n.formatValueSync(
-          leave ? "tab-isolation-leave-prompt" : "tab-isolation-enter-prompt"
-        )
+        l10n.formatValueSync(prompt)
       )
     ) {
       return;
@@ -221,7 +259,11 @@ export const TabFeatures = {
       tab.removeAttribute("waterfox-custom-title");
       delete tab._labelIsInitialTitle;
       let restoredPendingTitle = false;
-      if (tab.hasAttribute("pending") && tab.linkedPanel) {
+      if (
+        tab.hasAttribute("pending") &&
+        tab.linkedPanel &&
+        !lazy.LinkedTabs.isAlias(tab)
+      ) {
         try {
           const tabData = JSON.parse(lazy.SessionStore.getTabState(tab));
           const activeIndex = Math.max(
@@ -249,6 +291,7 @@ export const TabFeatures = {
       }
     }
     browser._tabAttrModified(tab, ["waterfox-custom-title"]);
+    lazy.LinkedTabs.refresh(tab);
   },
 
   renameTab(win, tab) {
@@ -532,8 +575,8 @@ export const TabFeatures = {
     const clipboard = Cc["@mozilla.org/widget/clipboardhelper;1"].getService(
       Ci.nsIClipboardHelper
     );
-    const urls = win.gBrowser.browsers
-      .map(browser => browser.currentURI.spec)
+    const urls = win.gBrowser.tabs
+      .map(tab => win.gBrowser.getTabContentBrowser(tab).currentURI.spec)
       .filter(spec => !/^about:/i.test(spec));
     clipboard.copyString(urls.join("\n").trim());
   },

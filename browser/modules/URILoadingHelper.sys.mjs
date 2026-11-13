@@ -563,6 +563,16 @@ export const URILoadingHelper = {
       // page. If a load request bounces off for the currently selected tab,
       // we'll open a new tab instead.
       let tab = w.gBrowser.getTabForBrowser(targetBrowser);
+      if (tab && w.gBrowser.LinkedTabs.isAlias(tab)) {
+        const typedValue = targetBrowser.userTypedValue;
+        const typedClear = targetBrowser.userTypedClear;
+        w.gBrowser.LinkedTabs.activate(tab);
+        targetBrowser = w.gBrowser.LinkedTabs.getContentBrowser(tab);
+        if (typedValue !== null && typedValue !== undefined) {
+          targetBrowser.userTypedValue = typedValue;
+          targetBrowser.userTypedClear = typedClear;
+        }
+      }
       if (tab == w.FirefoxViewHandler.tab) {
         where = "tab";
         targetBrowser = null;

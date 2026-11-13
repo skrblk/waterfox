@@ -6,6 +6,7 @@ const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
   HistoryTree: "resource://gre/modules/sessionstore/HistoryTree.sys.mjs",
+  LinkedTabs: "resource:///modules/LinkedTabs.sys.mjs",
   PrivacyFilter: "resource://gre/modules/sessionstore/PrivacyFilter.sys.mjs",
   TabAttributes: "resource:///modules/sessionstore/TabAttributes.sys.mjs",
   TabStateCache: "resource:///modules/sessionstore/TabStateCache.sys.mjs",
@@ -68,8 +69,12 @@ class _TabState {
    * @returns {TabStateData} An object with the basic data for this tab.
    */
   #collectBaseTabData(tab, options) {
+    const closingState = lazy.LinkedTabs.getClosingState(tab);
+    if (closingState) {
+      return structuredClone(closingState);
+    }
     let tabData = { entries: [], lastAccessed: tab.lastAccessed };
-    let browser = tab.linkedBrowser;
+    let browser = lazy.LinkedTabs.getContentBrowser(tab);
 
     if (tab.pinned) {
       tabData.pinned = true;
@@ -100,7 +105,7 @@ class _TabState {
       }
     }
 
-    tabData.searchMode = tab.documentGlobal.gURLBar.getSearchMode(
+    tabData.searchMode = browser.documentGlobal.gURLBar.getSearchMode(
       browser,
       true
     );

@@ -209,6 +209,7 @@
         TabFeatures: "resource:///modules/TabFeatures.sys.mjs",
         TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
         TabGroupPolicy: "resource:///modules/TabGroupPolicy.sys.mjs",
+        LinkedTabs: "resource:///modules/LinkedTabs.sys.mjs",
         TaskbarTabsUtils:
           "resource:///modules/taskbartabs/TaskbarTabsUtils.sys.mjs",
         TaskbarTabs: "resource:///modules/taskbartabs/TaskbarTabs.sys.mjs",
@@ -811,33 +812,33 @@
      * MAKE SURE TO ADD IT HERE AS WELL.
      */
     get canGoBack() {
-      return this.selectedBrowser.canGoBack;
+      return this.LinkedTabs.getContentBrowser(this.selectedTab).canGoBack;
     }
 
     get canGoBackIgnoringUserInteraction() {
-      return this.selectedBrowser.canGoBackIgnoringUserInteraction;
+      return this.LinkedTabs.getContentBrowser(this.selectedTab).canGoBackIgnoringUserInteraction;
     }
 
     get canGoForward() {
-      return this.selectedBrowser.canGoForward;
+      return this.LinkedTabs.getContentBrowser(this.selectedTab).canGoForward;
     }
 
     goBack(requireUserInteraction) {
-      return this.selectedBrowser.goBack(requireUserInteraction);
+      return this.LinkedTabs.getContentBrowser(this.selectedTab).goBack(requireUserInteraction);
     }
 
     goForward(requireUserInteraction) {
-      return this.selectedBrowser.goForward(requireUserInteraction);
+      return this.LinkedTabs.getContentBrowser(this.selectedTab).goForward(requireUserInteraction);
     }
 
     reload() {
-      return this.selectedBrowser.reload();
+      return this.LinkedTabs.getContentBrowser(this.selectedTab).reload();
     }
 
     reloadWithFlags(reloadFlags) {
       const unchangedRemoteness = [];
 
-      for (const tab of this.selectedTabs) {
+      for (const tab of new Set(this.selectedTabs.map(entry => this.LinkedTabs.getOwner(entry)))) {
         const browser = tab.linkedBrowser;
         const url = browser.currentURI;
         const urlSpec = url.spec;
@@ -845,7 +846,7 @@
         // reconstructed when the remoteness changes and the content prinicpal will
         // be cleared after reconstruction.
         const principal = tab.linkedBrowser.contentPrincipal;
-        if (this.updateBrowserRemotenessByURL(browser, urlSpec)) {
+        if (tab.documentGlobal.gBrowser.updateBrowserRemotenessByURL(browser, urlSpec)) {
           // If the remoteness has changed, the new browser doesn't have any
           // information of what was loaded before, so we need to load the previous
           // URL again.
@@ -922,32 +923,38 @@
     }
 
     stop() {
-      return this.selectedBrowser.stop();
+      return this.LinkedTabs.getContentBrowser(this.selectedTab).stop();
     }
 
     /**
      * throws exception for unknown schemes
      */
     loadURI(uri, params) {
-      return this.selectedBrowser.loadURI(uri, params);
+      this.LinkedTabs.activate(this.selectedTab);
+      return this.LinkedTabs.getContentBrowser(this.selectedTab).loadURI(uri, params);
     }
     /**
      * throws exception for unknown schemes
      */
     fixupAndLoadURIString(uriString, params) {
-      return this.selectedBrowser.fixupAndLoadURIString(uriString, params);
+      this.LinkedTabs.activate(this.selectedTab);
+      return this.getTabContentBrowser(this.selectedTab).fixupAndLoadURIString(
+        uriString,
+        params
+      );
     }
 
     gotoIndex(aIndex) {
-      return this.selectedBrowser.gotoIndex(aIndex);
+      this.LinkedTabs.activate(this.selectedTab);
+      return this.getTabContentBrowser(this.selectedTab).gotoIndex(aIndex);
     }
 
     get currentURI() {
-      return this.selectedBrowser.currentURI;
+      return this.getTabContentBrowser(this.selectedTab).currentURI;
     }
 
     get finder() {
-      return this.selectedBrowser.finder;
+      return this.getTabContentBrowser(this.selectedTab).finder;
     }
 
     get docShell() {
@@ -955,7 +962,7 @@
     }
 
     get webNavigation() {
-      return this.selectedBrowser.webNavigation;
+      return this.getTabContentBrowser(this.selectedTab).webNavigation;
     }
 
     get webProgress() {
@@ -967,7 +974,7 @@
     }
 
     get sessionHistory() {
-      return this.selectedBrowser.sessionHistory;
+      return this.getTabContentBrowser(this.selectedTab).sessionHistory;
     }
 
     get contentDocument() {
@@ -975,11 +982,11 @@
     }
 
     get contentTitle() {
-      return this.selectedBrowser.contentTitle;
+      return this.getTabContentBrowser(this.selectedTab).contentTitle;
     }
 
     get contentPrincipal() {
-      return this.selectedBrowser.contentPrincipal;
+      return this.getTabContentBrowser(this.selectedTab).contentPrincipal;
     }
 
     get securityUI() {
@@ -1681,6 +1688,7 @@
     }
 
     updateCurrentBrowser(aForceUpdate) {
+      this.LinkedTabs.activate(this.tabContainer.allTabs[this.tabContainer.selectedIndex]);
       let newBrowser = this.getBrowserAtIndex(this.tabContainer.selectedIndex);
       if (this.selectedBrowser == newBrowser && !aForceUpdate) {
         return;
@@ -1947,12 +1955,12 @@
       const LIMIT_FOR_TRIGGER = 3;
       const now = Date.now();
 
-      const oldTabSpec = oldTab.linkedBrowser.currentURI.spec;
-      const newTabSpec = newTab.linkedBrowser.currentURI.spec;
+      const oldTabSpec = this.getTabContentBrowser(oldTab).currentURI.spec;
+      const newTabSpec = this.getTabContentBrowser(newTab).currentURI.spec;
 
       if (
         [oldTab, newTab].some(
-          tab => tab.linkedBrowser.currentURI.scheme === "about"
+          tab => this.getTabContentBrowser(tab).currentURI.scheme === "about"
         )
       ) {
         return;
@@ -2273,6 +2281,7 @@
       /^[\p{Z}\p{C}\p{M}\u{115f}\u{1160}\u{2800}\u{3164}\u{ffa0}]*$/u;
 
     setTabTitle(aTab) {
+      var browser = this.LinkedTabs.getContentBrowser(aTab);
       if (
         aTab.hasAttribute("waterfox-custom-title") &&
         !aTab.hasAttribute("customizemode") &&
@@ -3106,6 +3115,7 @@
     }
 
     async prepareDiscardBrowser(aTab) {
+      aTab = this.LinkedTabs.getOwner(aTab);
       let browser = aTab.linkedBrowser;
       // This is similar to the checks in _mayDiscardBrowser, but
       // doesn't have to be complete (and we want to be sure not to
@@ -3121,6 +3131,10 @@
 
     discardBrowser(aTab, aForceDiscard) {
       "use strict";
+      const owner = this.LinkedTabs.getOwner(aTab);
+      if (owner != aTab) {
+        return owner.documentGlobal.gBrowser.discardBrowser(owner, aForceDiscard);
+      }
       let browser = aTab.linkedBrowser;
 
       if (!this._mayDiscardBrowser(aTab, aForceDiscard)) {
@@ -3794,7 +3808,7 @@
      * @param {boolean} [isAdoptingGroup=false]
      * @returns {MozTabbrowserTabGroup}
      */
-    _createTabGroup(id, color, collapsed, label = "", isAdoptingGroup = false) {
+    _createTabGroup(id, color, collapsed, label = "", isAdoptingGroup = false, properties = {}) {
       let group = document.createXULElement("tab-group", { is: "tab-group" });
       group.id = id;
       group.noncontiguous = !!properties.noncontiguous;
@@ -3885,7 +3899,7 @@
       let group = this._createTabGroup(
         id,
         color,
-        false,
+        collapsed,
         label,
         isAdoptingGroup,
         { noncontiguous: noncontiguous || isUserTriggered, strict, allowlist, blocklist }
@@ -4068,6 +4082,16 @@
       group.removedByAdoption = true;
       group.saveOnWindowClose = false;
 
+      const source = group.documentGlobal;
+      const tree = this.TreeTabsService;
+      const oldTabs = group.tabs;
+      const moving = new Set(oldTabs);
+      const survivors = new Map(source.gBrowser.tabs.filter(tab => !moving.has(tab)).map(tab => [tab, tab]));
+      const snapshots = tree.enabled ? oldTabs.filter(tab => !moving.has(tree.getParent(tab)))
+        .map(tab => tree.snapshotSubtree(tab)).filter(Boolean) : [];
+      const oldNodes = new Map(snapshots.flatMap(snapshot => snapshot.nodes).map(node => [node.tab, node]));
+      const adopted = new Map();
+
       let oldSelectedTab =
         selectTab && group.documentGlobal.gBrowser.selectedTab;
       let newTabs = [];
@@ -4097,11 +4121,13 @@
 
       for (let element of group.tabsAndSplitViews) {
         if (element.tagName == "tab-split-view-wrapper") {
+          const oldSplitTabs = element.tabs;
           splitview = this.adoptSplitView(element, {
             elementIndex,
             tabIndex,
           });
           newTabs.push(splitview);
+          oldSplitTabs.forEach((tab, index) => adopted.set(tab, splitview.tabs[index]));
           tabIndex = splitview.tabs[0]._tPos + splitview.tabs.length;
         } else {
           adoptedTab = this.adoptTab(element, {
@@ -4110,13 +4136,14 @@
             selectTab: element === oldSelectedTab,
           });
           newTabs.push(adoptedTab);
+          adopted.set(element, adoptedTab);
           // Put next tab after current one.
           elementIndex = undefined;
           tabIndex = adoptedTab._tPos + 1;
         }
       }
 
-      return this.addTabGroup(newTabs, {
+      const newGroup = this.addTabGroup(newTabs, {
         id: group.id,
         label: group.label,
         color: group.color,
@@ -4128,6 +4155,37 @@
         allowlist: group.allowlist,
         blocklist: group.blocklist,
       });
+      if (tree.enabled) {
+        for (const tab of adopted.values()) {
+          tree.detachTab(tab);
+        }
+        for (const [oldTab, newTab] of adopted) {
+          const node = oldNodes.get(oldTab);
+          const parent = adopted.get(node?.parent);
+          if (parent) {
+            tree.attachTab(newTab, parent, { suppressAutoExpand: true });
+          }
+          if (node) {
+            tree.setSticky(newTab, node.sticky);
+            if (node.collapsed) {
+              tree.collapseSubtree(newTab);
+            }
+          }
+        }
+        if (!source.closed) {
+          for (const snapshot of snapshots) {
+            tree.restoreSubtreeSnapshot(snapshot, survivors);
+          }
+          source.gBrowser.TreeTabsStore.completeExternalRestore(source);
+        }
+        this.TreeTabsStore.completeExternalRestore(window);
+      } else {
+        this.TreeTabsStore.deferExternalRestore(window);
+        if (!source.closed) {
+          source.gBrowser.TreeTabsStore.deferExternalRestore(source);
+        }
+      }
+      return newGroup;
     }
 
     /**
@@ -4688,7 +4746,9 @@
                 tabGroup.stateData.id,
                 tabGroup.stateData.color,
                 tabGroup.stateData.collapsed,
-                tabGroup.stateData.name
+                tabGroup.stateData.name,
+                false,
+                tabGroup.stateData
               );
               tabsFragment.appendChild(tabGroup.node);
             }
@@ -4735,6 +4795,11 @@
       for (const splitView of splitViewWorkingData.values()) {
         if (splitView.node) {
           splitView.node.addTabs(splitView.tabs, { isSessionRestore: true });
+        }
+      }
+      for (const tabGroup of tabGroupWorkingData.values()) {
+        if (tabGroup.logicalTabs?.length) {
+          tabGroup.node._addLogicalTabs(tabGroup.logicalTabs);
         }
       }
 
@@ -5126,6 +5191,8 @@
         tabContainer.insertBefore(tab, itemAfter);
       }
 
+      logicalGroup?._addLogicalTabs([tab]);
+
       if (tab.group?.collapsed) {
         // Bug 1997096: automatically expand the group if we are adding a new
         // tab to a collapsed group, and that tab does not have automatic focus
@@ -5492,7 +5559,7 @@
           if (toBlurTo) {
             this._getSwitcher().warmupTab(toBlurTo);
           }
-        } else if (!skipPermitUnload && this._hasBeforeUnload(tab)) {
+        } else if (!skipPermitUnload && this.LinkedTabs.needsBeforeUnload(tab, tabs) && this._hasBeforeUnload(tab)) {
           let timerId = Glean.browserTabclose.permitUnloadTime.start();
           // We need to block while calling permitUnload() because it
           // processes the event queue and may lead to another removeTab()
@@ -6022,6 +6089,11 @@
       if (aTab.closing || this.#windowIsClosing) {
         return false;
       }
+
+      if (!this.LinkedTabs.onTabRemoving(aTab, { adoptedByTab, closingTabs })) {
+        return false;
+      }
+      skipPermitUnload ||= !this.LinkedTabs.needsBeforeUnload(aTab, [aTab, ...closingTabs]);
 
       var browser = this.getBrowserForTab(aTab);
       if (
@@ -6655,7 +6727,7 @@
 
       // That's gBrowser for the other window, not the tab's browser!
       var remoteBrowser = aOtherTab.documentGlobal.gBrowser;
-      var isPending = aOtherTab.hasAttribute("pending");
+      var isPending = aOtherTab.hasAttribute("pending") || !aOtherTab.linkedPanel;
 
       let otherTabListener = remoteBrowser._getTabProgressListener(aOtherTab);
       let stateFlags = 0;
@@ -6840,6 +6912,7 @@
       // If the tab was already selected (this happens in the scenario
       // of replaceTabWithWindow), notify onLocationChange, etc.
       if (aOurTab.selected) {
+        this.LinkedTabs.activate(aOurTab);
         this.updateCurrentBrowser(true);
       }
 
@@ -6868,31 +6941,82 @@
       this.#tabListeners.set(aTab, aListener);
     }
 
+    _createTabProgressListener(aTab, aBrowser, aStateFlags = 0) {
+      return new TabProgressListener(aTab, aBrowser, false, false, aStateFlags);
+    }
+
     swapBrowsers(aOurTab, aOtherTab) {
+      let ourBrowser = this.getBrowserForTab(aOurTab);
       let otherBrowser = aOtherTab.linkedBrowser;
       let otherTabBrowser = otherBrowser.getTabBrowser();
+      let srcBrowserId = otherBrowser.browserId;
+
+      const wasMuted = aOtherTab.hasAttribute("muted");
+      const oldMuteReason = aOtherTab.muteReason;
+      const hadSharing = aOtherTab.hasAttribute("sharing");
+      const sharingAttr = hadSharing ? aOtherTab.getAttribute("sharing") : null;
+      const sharingState = otherBrowser._sharingState;
+      const hadPiP = aOtherTab.hasAttribute("pictureinpicture");
 
       // We aren't closing the other tab so, we also need to swap its tablisteners.
       let filter = otherTabBrowser._getTabProgressFilter(aOtherTab);
       let tabListener = otherTabBrowser._getTabProgressListener(aOtherTab);
+      let otherStateFlags = tabListener?._stateFlags || 0;
+      let ourStateFlags = this.#tabListeners.get(aOurTab)?._stateFlags || 0;
       otherBrowser.webProgress.removeProgressListener(filter);
       filter.removeProgressListener(tabListener);
 
       // Perform the docshell swap through the common mechanism.
-      this._swapBrowserDocShells(aOurTab, otherBrowser);
+      this._swapBrowserDocShells(aOurTab, otherBrowser, otherStateFlags);
 
       // Restore the listeners for the swapped in tab.
-      tabListener = new otherTabBrowser.documentGlobal.TabProgressListener(
+      tabListener = otherTabBrowser._createTabProgressListener(
         aOtherTab,
         otherBrowser,
-        false,
-        false
+        ourStateFlags
       );
       otherTabBrowser._setTabProgressListener(aOtherTab, tabListener);
 
       const notifyAll = Ci.nsIWebProgress.NOTIFY_ALL;
       filter.addProgressListener(tabListener, notifyAll);
       otherBrowser.webProgress.addProgressListener(filter, notifyAll);
+
+      SitePermissions.copyTemporaryPermissions(
+        srcBrowserId,
+        otherBrowser,
+        ourBrowser
+      );
+
+      if (wasMuted != ourBrowser.audioMuted) {
+        if (wasMuted) {
+          ourBrowser.mute();
+        } else {
+          ourBrowser.unmute();
+        }
+      }
+      if (otherBrowser.audioMuted) {
+        otherBrowser.unmute();
+      }
+      aOurTab.toggleAttribute("muted", wasMuted);
+      aOurTab.muteReason = oldMuteReason;
+
+      if (sharingState || hadSharing) {
+        ourBrowser._sharingState = sharingState;
+        delete otherBrowser._sharingState;
+        if (hadSharing) {
+          aOurTab.setAttribute("sharing", sharingAttr);
+        }
+        webrtcUI.swapBrowserForNotification(otherBrowser, ourBrowser);
+      }
+
+      if (hadPiP) {
+        aOurTab.toggleAttribute("pictureinpicture", true);
+        aOtherTab.dispatchEvent(
+          new CustomEvent("TabSwapPictureInPicture", {
+            detail: aOurTab,
+          })
+        );
+      }
     }
 
     _swapBrowserDocShells(aOurTab, aOtherBrowser, aStateFlags) {
@@ -6980,7 +7104,7 @@
     }
 
     reloadTabs(tabs) {
-      for (let tab of tabs) {
+      for (let tab of new Set(tabs.map(entry => this.LinkedTabs.getOwner(entry)))) {
         try {
           this.getBrowserForTab(tab).reload();
         } catch (e) {
@@ -6990,7 +7114,7 @@
     }
 
     reloadTab(aTab) {
-      let browser = this.getBrowserForTab(aTab);
+      let browser = this.LinkedTabs.getContentBrowser(aTab);
       // Reset temporary permissions on the current tab. This is done here
       // because we only want to reset permissions on user reload.
       SitePermissions.clearTemporaryBlockPermissions(browser);
@@ -7033,6 +7157,10 @@
 
     getBrowserForTab(aTab) {
       return aTab.linkedBrowser;
+    }
+
+    getTabContentBrowser(aTab) {
+      return this.LinkedTabs.getContentBrowser(aTab) || aTab?.linkedBrowser;
     }
 
     showTab(aTab) {
@@ -7497,6 +7625,7 @@
       // index to account for the fact that the act of moving (multiple) tabs
       // causes all following tabs to have a decreased index.
       let movingForwards = false;
+      let explicitNeighbor;
       if (this.isTab(element)) {
         movingForwards = tabIndex > element._tPos;
       } else if (this.isTabGroup(element) && element.noncontiguous) {
@@ -8927,11 +9056,12 @@
           debugStringArray.push(`(${pidLabel} ${pids.join(", ")})`);
         }
 
-        if (tab.linkedBrowser.docShellIsActive) {
+        const contentBrowser = this.getTabContentBrowser(tab);
+        if (contentBrowser.docShellIsActive) {
           debugStringArray.push("[A]");
         }
 
-        if (this.SponsorProtection.isProtectedBrowser(tab.linkedBrowser)) {
+        if (this.SponsorProtection.isProtectedBrowser(contentBrowser)) {
           debugStringArray.push("[S]");
         }
 
@@ -11124,7 +11254,8 @@ var TabContextMenu = {
       (isFirstTab || splitAtStart) && allSelectedTabsAdjacent;
 
     document.getElementById("context_openTabInWindow").disabled =
-      this.contextTab.hasAttribute("customizemode");
+      this.contextTab.hasAttribute("customizemode") ||
+      this.contextTabs.length == gBrowser.openTabs.length;
 
     // Only one of "Duplicate Tab"/"Duplicate Tabs" should be visible.
     let duplicateTabEnabled = Services.prefs.getBoolPref(
