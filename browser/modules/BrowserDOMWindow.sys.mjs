@@ -11,6 +11,7 @@ let lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
   NimbusFeatures: "resource://nimbus/ExperimentAPI.sys.mjs",
+  TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
   TaskbarTabsUtils: "resource:///modules/taskbartabs/TaskbarTabsUtils.sys.mjs",
   URILoadingHelper: "resource:///modules/URILoadingHelper.sys.mjs",
 });
@@ -81,6 +82,7 @@ export class BrowserDOMWindow {
    * @param {nsIPolicyContainer} [aPolicyContainer=null]
    * @param {boolean} [skipLoad=false]
    * @param {i16} [aWhere=undefined]
+   * @param {string} [aPolicyURL=undefined]
    * @returns {nsIBrowser|null}
    */
   #openURIInNewTab(
@@ -96,7 +98,8 @@ export class BrowserDOMWindow {
     aName = "",
     aPolicyContainer = null,
     aSkipLoad = false,
-    aWhere = undefined
+    aWhere = undefined,
+    aPolicyURL = undefined
   ) {
     let win, needToFocusWin;
 
@@ -150,6 +153,7 @@ export class BrowserDOMWindow {
       name: aName,
       policyContainer: aPolicyContainer,
       skipLoad: aSkipLoad,
+      policyURL: aPolicyURL,
     };
 
     let tab;
@@ -190,7 +194,8 @@ export class BrowserDOMWindow {
       aFlags,
       aTriggeringPrincipal,
       aPolicyContainer,
-      true
+      true,
+      aURI?.spec
     );
   }
 
@@ -228,6 +233,7 @@ export class BrowserDOMWindow {
    * @param {nsIPrincipal} aTriggeringPrincipal
    * @param {nsIPolicyContainer} aPolicyContainer
    * @param {boolean} aSkipLoad
+   * @param {string} [aPolicyURL=undefined]
    * @returns {BrowsingContext}
    */
   #getContentWindowOrOpenURI(
@@ -237,7 +243,8 @@ export class BrowserDOMWindow {
     aFlags,
     aTriggeringPrincipal,
     aPolicyContainer,
-    aSkipLoad
+    aSkipLoad,
+    aPolicyURL = undefined
   ) {
     var browsingContext = null;
     var isExternal = !!(aFlags & Ci.nsIBrowserDOMWindow.OPEN_EXTERNAL);
@@ -328,6 +335,19 @@ export class BrowserDOMWindow {
           ].createInstance(Ci.nsIWritablePropertyBag2);
           extraOptions.setPropertyAsBool("fromExternal", isExternal);
 
+          let newWindowUserContextId = isPrivate
+            ? Ci.nsIScriptSecurityManager.DEFAULT_USER_CONTEXT_ID
+            : aOpenWindowInfo
+              ? aOpenWindowInfo.originAttributes.userContextId
+              : (lazy.TabIsolation.resolveContext({
+                  userContextId: openingUserContextId || undefined,
+                  openerBrowser: aOpenWindowInfo?.parent?.top.embedderElement,
+                  triggeringPrincipal: aTriggeringPrincipal,
+                  selectedTab: this.win.gBrowser?.selectedTab,
+                  fromExternal: isExternal,
+                  isPrivate,
+                }) ?? openingUserContextId);
+
           this.win.openDialog(
             AppConstants.BROWSER_CHROME_URL,
             "_blank",
@@ -338,7 +358,7 @@ export class BrowserDOMWindow {
             null,
             null,
             null,
-            null,
+            newWindowUserContextId,
             null,
             null,
             aTriggeringPrincipal,
@@ -384,7 +404,8 @@ export class BrowserDOMWindow {
           "",
           aPolicyContainer,
           aSkipLoad,
-          aWhere
+          aWhere,
+          aPolicyURL
         );
         if (browser) {
           browsingContext = browser.browsingContext;
@@ -442,7 +463,8 @@ export class BrowserDOMWindow {
       aWhere,
       aFlags,
       aName,
-      true
+      true,
+      aURI?.spec
     );
   }
 
@@ -467,6 +489,7 @@ export class BrowserDOMWindow {
    * @param {i32} aFlags
    * @param {string} aName
    * @param {boolean} aSkipLoad
+   * @param {string} [aPolicyURL=undefined]
    * @returns {Element}
    */
   #getContentWindowOrOpenURIInFrame(
@@ -475,7 +498,8 @@ export class BrowserDOMWindow {
     aWhere,
     aFlags,
     aName,
-    aSkipLoad
+    aSkipLoad,
+    aPolicyURL = undefined
   ) {
     if (aWhere == Ci.nsIBrowserDOMWindow.OPEN_PRINT_BROWSER) {
       return this.win.PrintUtils.handleStaticCloneCreatedForPrint(
@@ -513,7 +537,8 @@ export class BrowserDOMWindow {
       aName,
       aParams.policyContainer,
       aSkipLoad,
-      aWhere
+      aWhere,
+      aPolicyURL
     );
   }
 
