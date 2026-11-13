@@ -2274,7 +2274,8 @@
     setTabTitle(aTab) {
       if (
         aTab.hasAttribute("waterfox-custom-title") &&
-        !aTab.hasAttribute("customizemode")
+        !aTab.hasAttribute("customizemode") &&
+        !browser?.currentAuthPromptURI
       ) {
         return this._setTabLabel(
           aTab,
@@ -2284,7 +2285,6 @@
           }
         );
       }
-      var browser = this.getBrowserForTab(aTab);
       var title = browser.contentTitle;
 
       if (aTab.hasAttribute("customizemode")) {
