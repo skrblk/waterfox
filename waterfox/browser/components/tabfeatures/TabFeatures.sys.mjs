@@ -11,8 +11,12 @@ ChromeUtils.defineESModuleGetters(lazy, {
   StyleSheetUtils: "resource:///modules/StyleSheetUtils.sys.mjs",
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+  SessionStore: "resource:///modules/sessionstore/SessionStore.sys.mjs",
   TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
 });
+
+const INVISIBLE_TITLE_RE =
+  /^[\s\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0]*$/u;
 
 const NEWTAB_PREF = "browser.newtab.url";
 const ACTIVETAB_PREF = "browser.tabs.copyurl.activetab";
@@ -94,7 +98,14 @@ export const TabFeatures = {
     doc
       .getElementById("context_resetTabTitle")
       .addEventListener("command", () => {
-        this.setCustomTitle(win.TabContextMenu.contextTab, "");
+        const tabs = win.TabContextMenu.contextTabs?.length
+          ? win.TabContextMenu.contextTabs
+          : [win.TabContextMenu.contextTab];
+        for (const tab of tabs) {
+          if (tab?.hasAttribute("waterfox-custom-title")) {
+            this.setCustomTitle(tab, "");
+          }
+        }
       });
     for (const [id, leave] of [
       ["context_isolateTab", false],
@@ -139,8 +150,11 @@ export const TabFeatures = {
     if (event.target.id == "tabContextMenu") {
       const tab = win.TabContextMenu.contextTab;
       if (tab) {
-        doc.getElementById("context_resetTabTitle").hidden = !tab.hasAttribute(
-          "waterfox-custom-title"
+        const tabs = win.TabContextMenu.contextTabs?.length
+          ? win.TabContextMenu.contextTabs
+          : [tab];
+        doc.getElementById("context_resetTabTitle").hidden = !tabs.some(t =>
+          t.hasAttribute("waterfox-custom-title")
         );
         doc.getElementById("context_renameTab").disabled =
           tab.hasAttribute("customizemode");
@@ -199,14 +213,41 @@ export const TabFeatures = {
 
   setCustomTitle(tab, title) {
     title = title.trim();
-    if (title) {
+    const browser = tab.documentGlobal.gBrowser;
+    if (title && !INVISIBLE_TITLE_RE.test(title)) {
       tab.setAttribute("waterfox-custom-title", title);
+      browser.setTabTitle(tab);
     } else {
       tab.removeAttribute("waterfox-custom-title");
       delete tab._labelIsInitialTitle;
+      let restoredPendingTitle = false;
+      if (tab.hasAttribute("pending") && tab.linkedPanel) {
+        try {
+          const tabData = JSON.parse(lazy.SessionStore.getTabState(tab));
+          const activeIndex = Math.max(
+            0,
+            Math.min(
+              (tabData.entries?.length || 1) - 1,
+              (tabData.index || tabData.entries?.length || 1) - 1
+            )
+          );
+          const entry = tabData.entries?.[activeIndex];
+          if (entry) {
+            if (entry.title && entry.title != entry.url) {
+              browser.setInitialTabTitle(tab, entry.title, {
+                isContentTitle: true,
+              });
+            } else if (entry.url) {
+              browser.setInitialTabTitle(tab, entry.url);
+            }
+            restoredPendingTitle = !!(entry.title || entry.url);
+          }
+        } catch (_e) {}
+      }
+      if (!restoredPendingTitle) {
+        browser.setTabTitle(tab);
+      }
     }
-    const browser = tab.documentGlobal.gBrowser;
-    browser.setTabTitle(tab);
     browser._tabAttrModified(tab, ["waterfox-custom-title"]);
   },
 
@@ -340,7 +381,12 @@ export const TabFeatures = {
     const survivors = new Map(
       from.tabs.filter(tab => !moving.has(tab)).map(tab => [tab, tab])
     );
-    const destinationIndex = tree.getRootTabs(target).length;
+    const existingRoots = tree.getRootTabs(target);
+    const existingPinnedRoots = existingRoots.filter(tab => tab.pinned).length;
+    const existingTotalRoots = existingRoots.length;
+    const movedPinnedRoots = snapshots.filter(
+      (_, idx) => roots[idx]?.pinned
+    ).length;
     const selected = moving.has(from.selectedTab) ? from.selectedTab : tabs[0];
     const elements = [...new Set(tabs.map(tab => tab.splitview ?? tab))];
     const selectedElement = selected.splitview ?? selected;
@@ -420,15 +466,20 @@ export const TabFeatures = {
         })
       );
     }
+    let pinnedOffset = 0;
+    let unpinnedOffset = 0;
     for (let index = 0; index < snapshots.length; index++) {
       const snapshot = snapshots[index];
+      const siblingIndex = roots[index]?.pinned
+        ? existingPinnedRoots + pinnedOffset++
+        : existingTotalRoots + movedPinnedRoots + unpinnedOffset++;
       attempt(() =>
         tree.restoreSubtreeSnapshot(
           {
             ...snapshot,
             insertBefore: null,
             insertAfter: null,
-            siblingIndex: destinationIndex + index,
+            siblingIndex,
           },
           adopted
         )
