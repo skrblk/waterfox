@@ -1559,11 +1559,19 @@ export class nsContextMenu {
     let userContextId = currentTab ? currentTab.userContextId : 0;
     let params = {
       userContextId,
+      openerBrowser: this.browser,
       ...this._getGlobalHistoryOptions(),
       inBackground: false,
       resolveOnNewTabCreated: browser => {
         let linkTab = win.gBrowser.getTabForBrowser(browser);
         if (linkTab && currentTab) {
+          if (
+            currentTab.group &&
+            !currentTab.group.noncontiguous &&
+            linkTab.group != currentTab.group
+          ) {
+            currentTab.group.noncontiguous = true;
+          }
           win.gBrowser.addTabSplitView([currentTab, linkTab], {
             insertBefore: currentTab,
           });

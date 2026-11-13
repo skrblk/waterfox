@@ -2,6 +2,45 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+/* Scattered groups share identity and color without a contiguous DOM wrapper. */
+.tabbrowser-tab[data-logical-group-hidden]:not([selected], [multiselected]),
+tab-split-view-wrapper[data-logical-group-hidden]:not([hasactivetab]) {
+  display: none !important;
+}
+
+.tabbrowser-tab[data-logical-group] {
+  --tab-group-line-color: light-dark(var(--tab-group-color), var(--tab-group-color-invert));
+
+  @media -moz-pref("browser.nova.enabled") {
+    --tab-group-line-color: var(--tab-group-background-color);
+  }
+
+  .tab-group-line {
+    display: flex;
+  }
+}
+
+tab-group[noncontiguous] {
+  flex: 0 0 auto;
+
+  &[collapsed] > :is(.tab-group-label-container, .tab-group-overflow-count-container)::after {
+    content: none !important;
+  }
+}
+
+.tab-group-properties {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  max-width: 360px;
+}
+
+.tab-group-properties p {
+  font-size: 0.9em;
+  margin: 0 0 6px;
+}
+
 :root {
   --tabstrip-inner-border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
   --tab-group-suggestions-loading-animation-color-1: color-mix(in srgb, currentColor 5%, transparent);

@@ -158,12 +158,19 @@ export const TabGrouping = {
       return;
     }
     // A tab that arrives with a group came from session restore or undo.
-    if (newTab.group) {
+    if (newTab.group || newTab._rejectedByGroupPolicy) {
       return;
     }
 
     const sourceTab = this._findSourceTab(newTab, win);
     if (!sourceTab?.group) {
+      return;
+    }
+    const candidateURL =
+      newTab._policyInitialURL ||
+      newTab.linkedBrowser?.currentURI?.spec ||
+      "";
+    if (!win.gBrowser.TabGroupPolicy.admits(sourceTab.group, candidateURL)) {
       return;
     }
 
@@ -211,8 +218,16 @@ export const TabGrouping = {
         sourceTab === newTab ||
         !sourceTab.group ||
         newTab.group ||
+        newTab._rejectedByGroupPolicy ||
         newTab.documentGlobal !== sourceTab.documentGlobal
       ) {
+        return;
+      }
+      const candidateURL =
+        newTab._policyInitialURL ||
+        newTab.linkedBrowser?.currentURI?.spec ||
+        "";
+      if (!gBrowser.TabGroupPolicy.admits(sourceTab.group, candidateURL)) {
         return;
       }
       this._log("Grouping new tab into the source group");

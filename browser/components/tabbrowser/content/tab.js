@@ -392,7 +392,17 @@
     }
 
     get group() {
-      return this.closest("tab-group");
+      return this._logicalGroup ?? this.closest("tab-group");
+    }
+
+    // A scattered group's members keep their own places in the tab strip.
+    // Reuse the native membership events, including the last-group bookkeeping,
+    // even though changing membership does not reconnect the tab element.
+    _setLogicalGroup(group) {
+      this._logicalGroup = group;
+      this.#updateOnTabUngrouped();
+      this.#updateOnTabGrouped();
+      this.#lastGroup = this.group;
     }
 
     get splitview() {

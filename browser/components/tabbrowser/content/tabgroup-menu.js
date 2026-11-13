@@ -248,6 +248,20 @@
 
             <toolbarseparator class="tab-group-edit-mode-only"/>
 
+            <html:div class="tab-group-properties">
+              <html:moz-checkbox id="group-properties-scattered" data-l10n-id="group-properties-scattered" />
+              <html:p data-l10n-id="group-properties-scattered-help" />
+              <html:moz-checkbox id="group-properties-strict" data-l10n-id="group-properties-strict" />
+              <html:p data-l10n-id="group-properties-strict-help" />
+              <html:label for="group-properties-allow" data-l10n-id="group-properties-allow" />
+              <html:textarea id="group-properties-allow" rows="2" />
+              <html:label for="group-properties-block" data-l10n-id="group-properties-block" />
+              <html:textarea id="group-properties-block" rows="2" />
+              <html:p data-l10n-id="group-properties-pattern-help" />
+              <html:moz-button id="group-properties-apply" data-l10n-id="group-properties-apply" />
+              <html:p id="group-properties-error" role="alert" hidden="" data-l10n-id="group-properties-invalid" />
+            </html:div>
+
             ${this.editActions}
 
             <toolbarseparator id="tab-group-suggestions-separator" hidden="true"/>
@@ -345,6 +359,7 @@
     #suggestionsOptinContainer;
     #suggestionsOptin;
     #suggestionsRunToken;
+    #rulesDirty = false;
 
     constructor() {
       super();
@@ -400,6 +415,29 @@
       );
       this.#panel = this.querySelector("panel");
       this.#nameField = this.querySelector("#tab-group-name");
+      this.querySelector("#group-properties-scattered").addEventListener("change", event => {
+        if (this.activeGroup) {
+          this.activeGroup._pendingContiguousCreation = false;
+          this.activeGroup.noncontiguous = event.target.checked;
+        }
+      });
+      this.querySelector("#group-properties-strict").addEventListener("change", event => {
+        if (this.activeGroup) {
+          this.activeGroup.strict = event.target.checked;
+          this.activeGroup.dispatchEvent(new CustomEvent("TabGroupUpdate", { bubbles: true }));
+        }
+      });
+      const allowField = this.querySelector("#group-properties-allow");
+      const blockField = this.querySelector("#group-properties-block");
+      for (const field of [allowField, blockField]) {
+        field.addEventListener("input", () => {
+          this.#rulesDirty = true;
+        });
+      }
+      this.querySelector("#group-properties-apply").addEventListener("click", () => {
+        this.#rulesDirty = false;
+        this.#applyPolicyRules();
+      });
       this.#panel.addEventListener("click", e => {
         if (e.target !== this.#nameField) {
           this.#nameField.blur();
@@ -429,6 +467,9 @@
       });
 
       this.#createButton.addEventListener("click", () => {
+        if (this.#rulesDirty && !this.#applyPolicyRules()) {
+          return;
+        }
         this.#handleMlTelemetry("save");
         this.close();
       });
@@ -786,7 +827,17 @@
 
     set activeGroup(group = null) {
       this.#activeGroup = group;
+      this.#rulesDirty = false;
       this.#nameField.value = group ? group.label : "";
+      this.querySelector("#group-properties-scattered").checked = !!group?.noncontiguous && !group?._pendingContiguousCreation;
+      this.querySelector("#group-properties-strict").checked = !!group?.strict;
+      const allow = this.querySelector("#group-properties-allow");
+      const block = this.querySelector("#group-properties-block");
+      allow.value = group?.allowlist.join("\n") ?? "";
+      block.value = group?.blocklist.join("\n") ?? "";
+      allow.removeAttribute("aria-invalid");
+      block.removeAttribute("aria-invalid");
+      this.querySelector("#group-properties-error").hidden = true;
       this.#swatches.forEach(node => {
         if (group && node.value == group.color) {
           node.checked = true;
@@ -984,9 +1035,58 @@
         !ContentSharingUtils.isEnabled;
     }
 
+    #applyPolicyRules({ silent = false } = {}) {
+      if (!this.activeGroup) {
+        return true;
+      }
+      const allow = this.querySelector("#group-properties-allow");
+      const block = this.querySelector("#group-properties-block");
+      const error = this.querySelector("#group-properties-error");
+      try {
+        const policy = gBrowser.TabGroupPolicy.normalize({
+          strict: this.activeGroup.strict,
+          allowlist: allow.value.split(/\r?\n/).filter(line => line.trim()),
+          blocklist: block.value.split(/\r?\n/).filter(line => line.trim()),
+        });
+        allow.removeAttribute("aria-invalid");
+        block.removeAttribute("aria-invalid");
+        Object.assign(this.activeGroup, policy);
+        allow.value = policy.allowlist.join("\n");
+        block.value = policy.blocklist.join("\n");
+        error.hidden = true;
+        this.#rulesDirty = false;
+        this.activeGroup.dispatchEvent(
+          new CustomEvent("TabGroupUpdate", { bubbles: true })
+        );
+        return true;
+      } catch (exception) {
+        if (!silent) {
+          allow.removeAttribute("aria-invalid");
+          block.removeAttribute("aria-invalid");
+          error.hidden = false;
+          (exception.list == "blocklist" ? block : allow).setAttribute(
+            "aria-invalid",
+            "true"
+          );
+        }
+        return false;
+      }
+    }
+
     on_popuphidden() {
+      if (
+        this.activeGroup &&
+        this.#rulesDirty &&
+        (!this.createMode || this.#keepNewlyCreatedGroup)
+      ) {
+        this.#applyPolicyRules({ silent: true });
+      }
       if (this.createMode) {
         if (this.#keepNewlyCreatedGroup) {
+          if (this.activeGroup?._pendingContiguousCreation) {
+            this.activeGroup._pendingContiguousCreation = false;
+            this.activeGroup.noncontiguous = false;
+          }
           this.dispatchEvent(
             new CustomEvent("TabGroupCreateDone", { bubbles: true })
           );
@@ -1025,12 +1125,16 @@
           this.close(false);
           break;
         case KeyEvent.DOM_VK_RETURN:
-          // When focus is on a button, we need to let that handle the Enter key,
-          // which should ultimately close the panel as well.
+          // When focus is on a button or multiline rule textarea, let that
+          // control handle the Enter key directly.
           if (
             event.target.localName != "toolbarbutton" &&
-            event.target.localName != "moz-button"
+            event.target.localName != "moz-button" &&
+            event.target.localName != "textarea"
           ) {
+            if (this.#rulesDirty && !this.#applyPolicyRules()) {
+              return;
+            }
             this.close();
           }
           break;
@@ -1143,6 +1247,19 @@
       swatches.forEach(input => {
         input.disabled = state;
       });
+
+      for (const selector of [
+        "#group-properties-scattered",
+        "#group-properties-strict",
+        "#group-properties-allow",
+        "#group-properties-block",
+        "#group-properties-apply",
+      ]) {
+        const control = this.querySelector(selector);
+        if (control) {
+          control.disabled = state;
+        }
+      }
     }
 
     async #handleFirstDownloadAndSuggest() {

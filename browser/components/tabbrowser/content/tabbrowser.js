@@ -208,6 +208,7 @@
           "resource:///modules/sessionstore/TabStateFlusher.sys.mjs",
         TabFeatures: "resource:///modules/TabFeatures.sys.mjs",
         TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
+        TabGroupPolicy: "resource:///modules/TabGroupPolicy.sys.mjs",
         TaskbarTabsUtils:
           "resource:///modules/taskbartabs/TaskbarTabsUtils.sys.mjs",
         TaskbarTabs: "resource:///modules/taskbartabs/TaskbarTabs.sys.mjs",
@@ -3240,6 +3241,7 @@
               tabIndex: (treeAnchor || tab)._tPos + 1,
               userContextId: tab.userContextId,
               tabGroup: tab.group,
+              preserveGroupMembership: !!tab.group,
               focusUrlBar: true,
             });
             this.selectedTab = newTab;
@@ -3343,6 +3345,8 @@
         skipAnimation,
         skipBackgroundNotify,
         tabGroup,
+        policyURL,
+        preserveGroupMembership = false,
         triggeringPrincipal,
         userContextId,
         policyContainer,
@@ -3447,7 +3451,8 @@
             pinned,
             bulkOrderedOpen,
             tabGroup: tabGroup ?? openerTab?.group,
-            uriString,
+            skipGroupPolicy: preserveGroupMembership || !!eventDetail?.adoptedTab,
+            uriString: policyURL ?? uriString,
             fromExternal,
           });
         }
@@ -3792,6 +3797,10 @@
     _createTabGroup(id, color, collapsed, label = "", isAdoptingGroup = false) {
       let group = document.createXULElement("tab-group", { is: "tab-group" });
       group.id = id;
+      group.noncontiguous = !!properties.noncontiguous;
+      group.strict = !!properties.strict;
+      group.allowlist = [...(properties.allowlist ?? [])];
+      group.blocklist = [...(properties.blocklist ?? [])];
       group.collapsed = collapsed;
       group.color = color;
       group.label = label;
@@ -3842,6 +3851,11 @@
         isAdoptingGroup = false,
         isUserTriggered = false,
         telemetryUserCreateSource = "unknown",
+        noncontiguous = false,
+        collapsed = false,
+        strict = false,
+        allowlist = [],
+        blocklist = [],
       } = {}
     ) {
       if (
@@ -3873,8 +3887,12 @@
         color,
         false,
         label,
-        isAdoptingGroup
+        isAdoptingGroup,
+        { noncontiguous: noncontiguous || isUserTriggered, strict, allowlist, blocklist }
       );
+      // The creation panel can choose scattered membership before any tabs
+      // are gathered. Committing its default choice retains native behavior.
+      group._pendingContiguousCreation = isUserTriggered && !noncontiguous;
       this.tabContainer.insertBefore(
         group,
         insertBefore?.group ?? insertBefore
@@ -3983,7 +4001,13 @@
       // tell removeTabs not to subprocess groups since we're removing a group.
       options.skipGroupCheck = true;
 
-      this.removeTabs(group.tabs, options);
+      const members = group.tabs;
+      members.forEach(tab => { tab._closingNativeGroup = true; });
+      try {
+        this.removeTabs(members, options);
+      } finally {
+        members.forEach(tab => { delete tab._closingNativeGroup; });
+      }
     }
 
     /**
@@ -3997,6 +4021,11 @@
         return;
       }
 
+      if (tab.group.noncontiguous) {
+        this.#handleTabMove(tab, () => tab.group._removeLogicalTab(tab));
+        return;
+      }
+
       this.#handleTabMove(tab, () =>
         gBrowser.tabContainer.insertBefore(tab, tab.group.nextElementSibling)
       );
@@ -4004,6 +4033,15 @@
 
     ungroupSplitView(splitView) {
       if (!this.isSplitViewWrapper(splitView)) {
+        return;
+      }
+
+      if (splitView.tabs[0].group?.noncontiguous) {
+        this.#handleTabMove(splitView, () => {
+          for (const tab of splitView.tabs) {
+            tab.group?._removeLogicalTab(tab);
+          }
+        });
         return;
       }
 
@@ -4084,6 +4122,11 @@
         color: group.color,
         insertBefore: newTabs[0],
         isAdoptingGroup: true,
+        noncontiguous: group.noncontiguous,
+        collapsed: group.collapsed,
+        strict: group.strict,
+        allowlist: group.allowlist,
+        blocklist: group.blocklist,
       });
     }
 
@@ -4632,9 +4675,9 @@
           // processing
 
           if (tabGroup) {
-            if (!splitView) {
+            if (!splitView && !tabGroup.stateData.noncontiguous) {
               tabGroup.containingTabsFragment.appendChild(tab);
-            } else if (splitView?.node) {
+            } else if (splitView?.node && !tabGroup.stateData.noncontiguous) {
               tabGroup.containingTabsFragment.appendChild(splitView.node);
             }
 
@@ -4648,6 +4691,14 @@
                 tabGroup.stateData.name
               );
               tabsFragment.appendChild(tabGroup.node);
+            }
+            if (tabGroup.stateData.noncontiguous) {
+              if (!splitView) {
+                tabsFragment.appendChild(tab);
+              } else if (splitView.node) {
+                tabsFragment.appendChild(splitView.node);
+              }
+              (tabGroup.logicalTabs ??= []).push(tab);
             }
           }
         } else {
@@ -4676,7 +4727,9 @@
       // inject tab DOM nodes into the now-connected tab group and split view DOM nodes
       for (const tabGroup of tabGroupWorkingData.values()) {
         if (tabGroup.node) {
-          tabGroup.node.appendChild(tabGroup.containingTabsFragment);
+          if (!tabGroup.node.noncontiguous) {
+            tabGroup.node.appendChild(tabGroup.containingTabsFragment);
+          }
         }
       }
       for (const splitView of splitViewWorkingData.values()) {
@@ -4903,6 +4956,7 @@
         tabGroup,
         uriString,
         fromExternal,
+        skipGroupPolicy = false,
       } = {}
     ) {
       // If this new tab is owned by another, assert that relationship
@@ -4999,6 +5053,30 @@
       /** @type {MozTabbrowserTab|undefined} */
       let itemAfter = allItems.at(index);
 
+      // Decide membership once from the new destination, after both opener
+      // and insertion-position inference. Later navigation cannot change it.
+      tab._policyInitialURL = uriString;
+      let rejectedGroup = !skipGroupPolicy && tabGroup &&
+        !this.TabGroupPolicy.admits(tabGroup, uriString);
+      if (rejectedGroup) {
+        tabGroup = null;
+        tab._rejectedByGroupPolicy = true;
+      }
+      let logicalGroup = tabGroup?.noncontiguous ? tabGroup : null;
+      if (logicalGroup) {
+        tabGroup = null;
+      }
+      const physicalGroup = itemAfter?.closest?.("tab-group");
+      if (!tabGroup && physicalGroup && !physicalGroup.noncontiguous) {
+        if (logicalGroup) {
+          physicalGroup.noncontiguous = true;
+        } else if (rejectedGroup || (!skipGroupPolicy &&
+          !this.TabGroupPolicy.admits(physicalGroup, uriString))) {
+          itemAfter = physicalGroup.nextElementSibling;
+          tab._rejectedByGroupPolicy = true;
+        }
+      }
+
       if (pinned && !itemAfter?.pinned) {
         itemAfter = null;
       } else if (itemAfter?.splitview) {
@@ -5028,7 +5106,7 @@
           tabGroup.appendChild(tab);
         }
       } else if (
-        (this.isTab(itemAfter) && itemAfter.group?.tabs[0] == itemAfter) ||
+        (this.isTab(itemAfter) && !itemAfter.group?.noncontiguous && itemAfter.group?.tabs[0] == itemAfter) ||
         this.isTabGroupLabel(itemAfter)
       ) {
         // If there is ambiguity around whether or not a tab should be inserted
@@ -7421,6 +7499,16 @@
       let movingForwards = false;
       if (this.isTab(element)) {
         movingForwards = tabIndex > element._tPos;
+      } else if (this.isTabGroup(element) && element.noncontiguous) {
+        let tabsInElement = new Set(element.tabs);
+        let nonMemberTabs = this.tabs.filter(tab => !tabsInElement.has(tab));
+        if (tabIndex < nonMemberTabs.length) {
+          explicitNeighbor = nonMemberTabs[tabIndex];
+          movingForwards = false;
+        } else {
+          explicitNeighbor = nonMemberTabs.at(-1) || null;
+          movingForwards = true;
+        }
       } else {
         // tab group or split view (mutually exclusive with being pinned).
         let tabsInElement = element.tabs;
@@ -7434,8 +7522,9 @@
       this.#handleTabMove(
         element,
         () => {
-          let neighbor = this.tabs[tabIndex];
-          if (forceUngrouped && neighbor?.group) {
+          let neighbor =
+            explicitNeighbor !== undefined ? explicitNeighbor : this.tabs[tabIndex];
+          if (forceUngrouped && neighbor?.group && !neighbor.group.noncontiguous) {
             neighbor = neighbor.group;
           }
           if (neighbor?.splitview) {
@@ -7512,7 +7601,7 @@
       }
       if (this.isTabGroupLabel(element)) {
         element = element.group;
-        if (targetElement?.group) {
+        if (targetElement?.group && !targetElement.group.noncontiguous) {
           targetElement = targetElement.group;
         }
       }
@@ -7534,7 +7623,7 @@
         // 4. Moving a tab group and the first unpinned tab is grouped:
         //    move the tab group right before the first unpinned tab's tab group.
         targetElement = this.tabs[this.pinnedTabCount];
-        if (targetElement.group) {
+        if (targetElement.group && !targetElement.group.noncontiguous) {
           targetElement = targetElement.group;
         }
         moveBefore = true;
@@ -7642,6 +7731,17 @@
       if (aTab.group && aTab.group.id === aGroup.id) {
         return;
       }
+      if (aGroup.noncontiguous) {
+        this.#handleTabMove(aTab.splitview ?? aTab, () =>
+          aGroup._addLogicalTabs([aTab.splitview ?? aTab]), metricsContext
+        );
+        return;
+      }
+      if (aTab.group?.noncontiguous) {
+        for (const tab of aTab.splitview?.tabs ?? [aTab]) {
+          tab.group?._removeLogicalTab(tab);
+        }
+      }
       if (aTab.splitview) {
         let splitViewTabs = aTab.splitview.tabs;
         this.#handleTabMove(
@@ -7676,6 +7776,15 @@
       }
       if (aSplitView.group && aSplitView.group.id === aGroup.id) {
         return;
+      }
+      if (aGroup.noncontiguous) {
+        this.#handleTabMove(aSplitView, () => aGroup._addLogicalTabs([aSplitView]), metricsContext);
+        return;
+      }
+      for (const tab of aSplitView.tabs) {
+        if (tab.group?.noncontiguous) {
+          tab.group._removeLogicalTab(tab);
+        }
       }
 
       let splitViewTabs = aSplitView.tabs;
@@ -7748,6 +7857,7 @@
               previousTabState,
               currentTabState,
               isUserTriggered: metricsContext?.isUserTriggered ?? false,
+              preserveTreeParents: metricsContext?.preserveTreeParents ?? false,
               telemetrySource:
                 metricsContext?.telemetrySource ??
                 this.TabMetrics.METRIC_SOURCE.UNKNOWN,
@@ -7787,11 +7897,38 @@
 
       moveActionCallback();
 
+      for (const tab of tabs) {
+        const logicalGroup = tab._logicalGroup;
+        const physicalGroup = tab.closest("tab-group");
+        if (logicalGroup && (physicalGroup && physicalGroup != logicalGroup ||
+          tab.parentElement == this.tabContainer.pinnedTabsContainer)) {
+          logicalGroup._removeLogicalTab(tab);
+        }
+      }
+
+      if (this.isTabGroup(element) && element.noncontiguous) {
+        // An explicit group move moves the exact member set, never the
+        // unrelated tabs between its members. Ordinary member moves keep
+        // their membership without gathering the rest of the group.
+        let anchor = element;
+        for (const member of [...new Set(tabs.map(tab => tab.splitview ?? tab))]) {
+          anchor.after(member);
+          anchor = member;
+        }
+      }
+
       // Clear tabs cache after moving nodes because the order of tabs may have
       // changed.
       this.tabContainer._invalidateCachedTabs();
       this.#lastRelatedTabMap = new WeakMap();
       this._updateTabsAfterInsert();
+
+      for (const group of new Set([
+        ...this.tabGroups.filter(g => g.noncontiguous),
+        ...tabs.map(tab => tab.group).filter(Boolean),
+      ])) {
+        group._refreshLogicalMembers();
+      }
 
       if (wasFocused) {
         this.selectedTab.focus();
@@ -7817,7 +7954,7 @@
           tab,
           previousTabStates[ii],
           currentTabState,
-          metricsContext
+          this.isTabGroup(element) ? { ...metricsContext, preserveTreeParents: true } : metricsContext
         );
 
         const treeTabs = this.TreeTabsService;
@@ -7916,6 +8053,13 @@
         }
       );
       let nextTabOrSplitview = nextTab?.splitview || nextTab;
+      if (!nextTab && selectedTab.group?.noncontiguous) {
+        return;
+      }
+      if (nextTab && (selectedTab.group?.noncontiguous || nextTab.group?.noncontiguous)) {
+        this.moveTabAfter(selectedTabOrSplitview, nextTabOrSplitview);
+        return;
+      }
       if (nextTab) {
         this.#handleTabMove(selectedTab, () => {
           if (!selectedTab.group && nextTab.group) {
@@ -7954,6 +8098,13 @@
         }
       );
       let previousTabOrSplitview = previousTab?.splitview || previousTab;
+      if (!previousTab && selectedTab.group?.noncontiguous) {
+        return;
+      }
+      if (previousTab && (selectedTab.group?.noncontiguous || previousTab.group?.noncontiguous)) {
+        this.moveTabBefore(selectedTabOrSplitview, previousTabOrSplitview);
+        return;
+      }
       if (previousTab) {
         this.#handleTabMove(selectedTab, () => {
           if (!selectedTab.group && previousTab.group) {
@@ -8793,10 +8944,11 @@
       let containerName = tab.userContextId
         ? ContextualIdentityService.getUserContextLabel(tab.userContextId)
         : "";
-      let tabGroupName = this.#isFirstOrLastInTabGroup(tab)
-        ? tab.group.name ||
-          this.tabLocalization.formatValueSync("tab-group-name-default")
-        : "";
+      let tabGroupName =
+        this.#isFirstOrLastInTabGroup(tab) || tab.group?.noncontiguous
+          ? tab.group.name ||
+            this.tabLocalization.formatValueSync("tab-group-name-default")
+          : "";
 
       if (containerName || tabGroupName) {
         let tabContextString;

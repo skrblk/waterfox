@@ -7,6 +7,26 @@ parents. A child can belong to a different colored group from its parent without
 becoming a top-level tab. Group membership and tree nesting remain distinct.
 
 
+## Colored group membership and rules
+
+The tab-group menu provides two independent group properties:
+
+- **Keep tabs in their current positions** (`group.noncontiguous`) tracks logical
+  membership under one group header and color without gathering members into a
+  contiguous block. Interleaved non-member tabs keep their strip and tree
+  positions across grouping, collapse/expand, group close, undo-close, window
+  adoption, and session restoration. Dropping tabs onto a scattered group's
+  header adds them in place. Extracting a middle tab from a contiguous group
+  into a scattered group converts the former group to scattered mode rather than
+  reordering remaining tabs.
+- **Keep newly opened tabs outside this group** (`group.strict`) evaluates only
+  newly opened related tabs against optional **Allowed URLs** and **Blocked
+  URLs** (`TabGroupPolicy.sys.mjs`). Navigations inside an existing member stay
+  in the group. When strict mode is enabled, blocklist matches always win; a
+  populated allowlist admits only matching destinations; a blocklist alone
+  admits unmatched destinations; and empty lists place every new tab outside the
+  group.
+
 ## Move to an existing window
 
 The tab context menu's **Move Tab** submenu lists the open browser windows with
