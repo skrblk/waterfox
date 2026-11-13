@@ -2,3 +2,5 @@
 tags = "waterfox_tabfeatures"
 
 ["browser_tabfeatures.js"]
+
+["browser_tab_controls.js"]

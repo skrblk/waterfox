@@ -2233,6 +2233,10 @@
     }
 
     setInitialTabTitle(aTab, aTitle, aOptions = {}) {
+      if (aTab.hasAttribute("waterfox-custom-title")) {
+        aTitle = aTab.getAttribute("waterfox-custom-title");
+        aOptions = { ...aOptions, isContentTitle: true, isURL: false };
+      }
       // Convert some non-content title (actually a url) to human readable title
       if (!aOptions.isContentTitle && isBlankPageURL(aTitle)) {
         aTitle = this.tabContainer.emptyTabTitle;
@@ -2266,6 +2270,18 @@
       /^[\p{Z}\p{C}\p{M}\u{115f}\u{1160}\u{2800}\u{3164}\u{ffa0}]*$/u;
 
     setTabTitle(aTab) {
+      if (
+        aTab.hasAttribute("waterfox-custom-title") &&
+        !aTab.hasAttribute("customizemode")
+      ) {
+        return this._setTabLabel(
+          aTab,
+          aTab.getAttribute("waterfox-custom-title"),
+          {
+            isContentTitle: true,
+          }
+        );
+      }
       var browser = this.getBrowserForTab(aTab);
       var title = browser.contentTitle;
 
@@ -6590,6 +6606,15 @@
       }
 
       let modifiedAttrs = [];
+      if (aOtherTab.hasAttribute("waterfox-custom-title")) {
+        aOurTab.setAttribute(
+          "waterfox-custom-title",
+          aOtherTab.getAttribute("waterfox-custom-title")
+        );
+      } else {
+        aOurTab.removeAttribute("waterfox-custom-title");
+      }
+      modifiedAttrs.push("waterfox-custom-title");
       if (aOtherTab.hasAttribute("muted")) {
         aOurTab.toggleAttribute("muted", true);
         aOurTab.muteReason = aOtherTab.muteReason;

@@ -6659,6 +6659,9 @@ var SessionStoreInternal = {
     });
 
     // Restore tab attributes.
+    if (!tabData.attributes?.["waterfox-custom-title"]) {
+      tab.removeAttribute("waterfox-custom-title");
+    }
     if ("attributes" in tabData) {
       lazy.TabAttributes.set(tab, tabData.attributes);
     }
