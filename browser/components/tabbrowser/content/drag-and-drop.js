@@ -1447,6 +1447,8 @@
         tab._dragData.movingTabs.reverse();
       }
 
+      window.TreeTabsDnD?.onDragStart?.(this._tabbrowserTabs, event, tab);
+
       this.#watchTabDrag(event);
 
       if (isMovingInTabStrip) {
@@ -1903,9 +1905,15 @@
           gBrowser.moveTabBefore(selectedElements[i], tab);
         }
 
-      // Moving right or bottom tabs
-      for (let i = selectedElements.length - 1; i > tabIndex; i--) {
-        gBrowser.moveTabAfter(selectedElements[i], tab);
+        // Moving right or bottom tabs
+        for (let i = selectedElements.length - 1; i > tabIndex; i--) {
+          gBrowser.moveTabAfter(selectedElements[i], tab);
+        }
+      };
+      if (window.TreeTabsDnD?.withSuppressedMoveFixup) {
+        window.TreeTabsDnD.withSuppressedMoveFixup(moveSelectedTogether);
+      } else {
+        moveSelectedTogether();
       }
 
       for (let item of this._tabbrowserTabs.dragAndDropElements) {

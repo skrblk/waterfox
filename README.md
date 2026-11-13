@@ -27,6 +27,10 @@ changes as a patch series.
   consolidate selected tabs onto one live document, or break a link into an
   independent copy while keeping separate strip, group, split-view, and tree
   positions.
+- **Multi-selected tabs can be dragged onto a tab to attach as children.**
+  Dragging a Shift- or Ctrl-selected set of tabs onto a vertical tree row
+  attaches the selected branches beneath that parent in strip order while
+  preserving internal subtrees.
 - **Tabs can be named.** Rename a tab independently of the page title; the name
   survives navigation, restoration, duplication, and window moves.
 - **Move tabs to an existing window.** The tab context menu lists window IDs,

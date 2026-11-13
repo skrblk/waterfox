@@ -8,6 +8,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   OpenInTabsUtils:
     "moz-src:///browser/components/tabbrowser/OpenInTabsUtils.sys.mjs",
   PlacesUIUtils: "moz-src:///browser/components/places/PlacesUIUtils.sys.mjs",
+  TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
   TreeTabsBookmarks: "resource:///modules/TreeTabsBookmarks.sys.mjs",
   TreeTabsGroups: "resource:///modules/TreeTabsGroups.sys.mjs",
   TreeTabsService: "resource:///modules/TreeTabsService.sys.mjs",
@@ -123,6 +124,54 @@ function createTreeTabsController(window) {
     _dropPending: false,
     _dropGeneration: 0,
 
+    withSuppressedMoveFixup(callback) {
+      const previous = this._suppressMoveFixup;
+      this._suppressMoveFixup = true;
+      try {
+        return callback();
+      } finally {
+        this._suppressMoveFixup = previous;
+      }
+    },
+
+    onDragStart(tabContainer, event, draggedTab) {
+      if (
+        !this._isEnabled(tabContainer) ||
+        !draggedTab?.multiselected ||
+        draggedTab.pinned ||
+        !draggedTab._dragData
+      ) {
+        return;
+      }
+      const service = this._getService(tabContainer);
+      if (!service) {
+        return;
+      }
+      const selectedTabs = [
+        ...new Set(
+          window.gBrowser.selectedElements
+            .map(item => this._getLogicalTab(item))
+            .filter(
+              tab =>
+                tab?.classList?.contains("tabbrowser-tab") &&
+                !tab.pinned &&
+                !tab.closing
+            )
+        ),
+      ].sort((a, b) => a._tPos - b._tPos);
+      const selectedSet = new Set(selectedTabs);
+      const roots = selectedTabs.filter(
+        tab =>
+          !service
+            .getAncestors(tab)
+            .some(ancestor => selectedSet.has(ancestor))
+      );
+      draggedTab._dragData.treeSelection = {
+        selectedTabs,
+        roots,
+      };
+    },
+
     _getService(tabContainer) {
       return tabContainer?.documentGlobal?.gBrowser?.TreeTabsService || null;
     },
@@ -199,7 +248,9 @@ function createTreeTabsController(window) {
       } else if (draggedTab) {
         const service = draggedTab.documentGlobal?.gBrowser?.TreeTabsService;
         const tabs = draggedTab.multiselected
-          ? draggedTab.documentGlobal.gBrowser.selectedElements
+          ? draggedTab.documentGlobal.gBrowser.selectedElements.flatMap(item =>
+              this._collectSubtreeTabs(this._getLogicalTab(item), service)
+            )
           : this._collectSubtreeTabs(draggedTab, service);
         for (const item of this._toNativeMovingElements(tabs)) {
           for (const tab of item.tabs || [item]) {
@@ -372,6 +423,13 @@ function createTreeTabsController(window) {
     _getRowBounds(tab) {
       const row = tab.splitview || tab;
       const rect = row.getBoundingClientRect();
+      if (row._moveTogetherSelectedTabsData) {
+        return {
+          top: rect.top,
+          bottom: rect.bottom,
+          height: rect.height,
+        };
+      }
       // Native gap animation must not change which row the pointer targets.
       const transform = new window.DOMMatrixReadOnly(
         window.getComputedStyle(row).transform
@@ -394,8 +452,14 @@ function createTreeTabsController(window) {
         return null;
       }
       const movingSet = this._getMovingSet(logicalTab, state);
+      const selectionRoots = state?.multiselectRoots?.length
+        ? state.multiselectRoots
+        : logicalTab._dragData?.treeSelection?.roots || [logicalTab];
       for (const tab of window.gBrowser.tabs) {
-        if (!this._isPlacementCandidate(tab, movingSet)) {
+        if (
+          !this._isPlacementCandidate(tab, movingSet) ||
+          !selectionRoots.every(root => lazy.TabIsolation.canShareTree(root, tab))
+        ) {
           continue;
         }
         const rect = this._getRowBounds(tab);
@@ -665,6 +729,76 @@ function createTreeTabsController(window) {
 
       if (draggedTab.multiselected) {
         state.multiselect = true;
+        const dragData = draggedTab._dragData || logicalDraggedTab._dragData;
+        const selection = dragData?.treeSelection;
+        const selectedTabs = (
+          selection?.selectedTabs ||
+          [
+            ...new Set(
+              movingTabs
+                .map(item => this._getLogicalTab(item))
+                .filter(
+                  tab =>
+                    tab?.classList?.contains("tabbrowser-tab") &&
+                    !tab.pinned &&
+                    !tab.closing
+                )
+            ),
+          ].sort((a, b) => a._tPos - b._tPos)
+        ).filter(tab => tab?.isConnected && !tab.closing && !tab.pinned);
+        const selectedSet = new Set(selectedTabs);
+        const detachChildren = !!(event.ctrlKey || event.altKey);
+        state.detachChildren = detachChildren;
+
+        if (detachChildren) {
+          for (const tab of [...selectedTabs].reverse()) {
+            for (const child of sourceService.getChildren(tab)) {
+              if (!selectedSet.has(child)) {
+                const parent = sourceService.getParent(tab);
+                if (parent && !selectedSet.has(parent)) {
+                  sourceService.attachTab(child, parent, { insertAfter: tab });
+                } else {
+                  sourceService.detachTab(child);
+                }
+              }
+            }
+          }
+        }
+
+        const roots = (
+          selection?.roots ||
+          selectedTabs.filter(
+            tab =>
+              !sourceService
+                .getAncestors(tab)
+                .some(ancestor => selectedSet.has(ancestor))
+          )
+        ).filter(tab => tab?.isConnected && !tab.closing && !tab.pinned);
+        state.multiselectRoots = roots;
+
+        const expandedTabs = detachChildren
+          ? selectedTabs
+          : roots.flatMap(root => this._collectSubtreeTabs(root, sourceService));
+        const expandedElements = this._toNativeMovingElements(
+          expandedTabs.length ? expandedTabs : selectedTabs
+        );
+        if (
+          expandedElements.length &&
+          !this._isDropIntoPinnedArea(tabContainer, event)
+        ) {
+          state.movingTabs = expandedElements;
+        }
+        if (
+          dragData?.dropElement &&
+          this._dropElementContainsAnyTab(dragData.dropElement, [
+            ...this._getMovingSet(draggedTab, state),
+          ])
+        ) {
+          dragData.dropElement = null;
+        }
+        if (draggedTab.container == tabContainer) {
+          state.placement = this._previewDropPlacement(event, draggedTab, state);
+        }
         return state;
       }
 
@@ -733,21 +867,42 @@ function createTreeTabsController(window) {
       let changed = false;
       try {
         if (state?.multiselect || draggedTab?.multiselected) {
-          // Rebuild links from the final strip order after all selected tabs
-          // move.
-          const moved = [
-            ...new Set(
-              (state?.movingTabs || [])
-                .flatMap(item => (item?.tabs?.length ? item.tabs : [item]))
-                .map(tab => tab?.splitview?.tabs?.[0] || tab)
-            ),
-          ]
-            .filter(tab => tab?.isConnected && !tab.closing && !tab.pinned)
-            .sort((a, b) => a._tPos - b._tPos);
-          for (const tab of moved) {
-            const placement = this._resolvePlacement(tab, null, null);
-            if (placement) {
-              changed = this._applyPlacement(tab, placement) || changed;
+          if (event && state?.multiselectRoots?.length) {
+            const placement = this._resolvePlacement(draggedTab, event, state);
+            if (placement && !placement.preserveExisting) {
+              let currentInsertAfter = placement.insertAfter;
+              for (const root of state.multiselectRoots) {
+                if (!root?.isConnected || root.closing || root.pinned) {
+                  continue;
+                }
+                const stepPlacement = {
+                  parent: placement.parent,
+                  insertAfter: currentInsertAfter,
+                };
+                if (this._applyPlacement(root, stepPlacement)) {
+                  changed = true;
+                  this._syncSubtreeStripPosition(root);
+                  currentInsertAfter = root;
+                }
+              }
+            }
+          } else {
+            // Rebuild links from the final strip order after external or
+            // gesture-less multiselect moves.
+            const moved = [
+              ...new Set(
+                (state?.movingTabs || [])
+                  .flatMap(item => (item?.tabs?.length ? item.tabs : [item]))
+                  .map(tab => tab?.splitview?.tabs?.[0] || tab)
+              ),
+            ]
+              .filter(tab => tab?.isConnected && !tab.closing && !tab.pinned)
+              .sort((a, b) => a._tPos - b._tPos);
+            for (const tab of moved) {
+              const placement = this._resolvePlacement(tab, null, null);
+              if (placement && !placement.preserveExisting) {
+                changed = this._applyPlacement(tab, placement) || changed;
+              }
             }
           }
         } else {
@@ -3834,7 +3989,11 @@ function createTreeTabsController(window) {
         TreeTabsDnD._isEnabled(this._tabContainer) &&
         draggedTab?.container == this._tabContainer &&
         !draggedTab.pinned &&
-        !draggedTab.multiselected &&
+        !(
+          draggedTab.multiselected &&
+          draggedTab._moveTogetherSelectedTabsData &&
+          !draggedTab._moveTogetherSelectedTabsData.finished
+        ) &&
         !draggedTab._dragData?.fromTabList &&
         this._tabContainer.tabDragAndDrop.getDropEffectForTabDrag(event) ==
           "move"
@@ -3842,10 +4001,9 @@ function createTreeTabsController(window) {
         // The native dragover hook updates the outline after resolving its gap.
         return;
       }
-      const parent =
-        draggedTab && !draggedTab.multiselected
-          ? TreeTabsDnD._previewDropParent(event, draggedTab)
-          : null;
+      const parent = draggedTab
+        ? TreeTabsDnD._previewDropParent(event, draggedTab)
+        : null;
       const nativeTarget =
         !draggedTab && event.dataTransfer?.types?.length
           ? this._tabContainer.tabDragAndDrop?._getDragTarget?.(event, {
