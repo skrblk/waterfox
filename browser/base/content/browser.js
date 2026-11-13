@@ -3675,12 +3675,25 @@ function CanCloseWindow() {
       continue;
     }
 
+    const tab = gBrowser.getTabForBrowser(browser);
+    if (
+      tab &&
+      gBrowser.LinkedTabs.getEntries(tab).some(
+        entry =>
+          entry.documentGlobal != window &&
+          !entry.documentGlobal.closed &&
+          !entry.closing
+      )
+    ) {
+      continue;
+    }
+
     let { permitUnload } = browser.permitUnload();
     if (!permitUnload) {
       return false;
     }
   }
-  return true;
+  return gBrowser.LinkedTabs.beforeWindowClose(window);
 }
 
 function WindowIsClosing(event) {

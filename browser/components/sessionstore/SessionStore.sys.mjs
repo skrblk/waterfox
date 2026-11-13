@@ -184,6 +184,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   DevToolsShim: "chrome://devtools-startup/content/DevToolsShim.sys.mjs",
   E10SUtils: "resource://gre/modules/E10SUtils.sys.mjs",
   HomePage: "resource:///modules/HomePage.sys.mjs",
+  LinkedTabs: "resource:///modules/LinkedTabs.sys.mjs",
   JsonSchema: "resource://gre/modules/JsonSchema.sys.mjs",
   PrivacyFilter: "resource://gre/modules/sessionstore/PrivacyFilter.sys.mjs",
   sessionStoreLogger: "resource:///modules/sessionstore/SessionLogger.sys.mjs",
@@ -330,13 +331,18 @@ export var SessionStore = {
     return SessionStoreInternal.getTabState(aTab);
   },
 
-  setTabState: function ss_setTabState(aTab, aState) {
-    SessionStoreInternal.setTabState(aTab, aState);
+  setTabState: function ss_setTabState(aTab, aState, aOptions = {}) {
+    SessionStoreInternal.setTabState(aTab, aState, aOptions);
   },
 
   // Return whether a tab is restoring.
   isTabRestoring(aTab) {
     return TAB_STATE_FOR_BROWSER.has(aTab.linkedBrowser);
+  },
+
+  restoreLinkedTabContent(tab) {
+    tab.documentGlobal.gBrowser._insertBrowser(tab);
+    SessionStoreInternal.maybeRestoreTabContent(tab);
   },
 
   getInternalObjectState(obj) {
@@ -2491,6 +2497,9 @@ var SessionStoreInternal = {
       let tabMap = this._collectWindowData(aWindow);
 
       for (let [tab, tabData] of tabMap) {
+        if (lazy.LinkedTabs.isAlias(tab) || lazy.LinkedTabs.getClosingState(tab)) {
+          continue;
+        }
         let permanentKey = tab.linkedBrowser.permanentKey;
         this._tabClosingByWindowMap.set(permanentKey, tabData);
       }
@@ -3554,6 +3563,10 @@ var SessionStoreInternal = {
 
     // Remember the closed tab to properly handle any last updates included in
     // the final "update" message sent by the frame script's unload handler.
+    if (lazy.LinkedTabs.isAlias(aTab)) {
+      delete tabData.permanentKey;
+      return;
+    }
     this._closingTabMap.set(permanentKey, {
       winData,
       closedTabs,
@@ -4098,7 +4111,7 @@ var SessionStoreInternal = {
     return JSON.stringify(tabState);
   },
 
-  setTabState(aTab, aState) {
+  setTabState(aTab, aState, aOptions = {}) {
     // Remove the tab state from the cache.
     // Note that we cannot simply replace the contents of the cache
     // as |aState| can be an incomplete state that will be completed
@@ -4140,7 +4153,7 @@ var SessionStoreInternal = {
       this._windows[window.__SSi].tabs,
       aTab._tPos
     );
-    this.restoreTab(aTab, tabState);
+    this.restoreTab(aTab, tabState, aOptions);
 
     // Notify of changes to closed objects.
     this._notifyOfClosedObjectsChange();
@@ -4209,8 +4222,9 @@ var SessionStoreInternal = {
       );
     }
 
-    const contentBrowser = aTab.linkedBrowser;
+    const contentBrowser = lazy.LinkedTabs.getContentBrowser(aTab);
     let tabState = lazy.TabState.collect(aTab, TAB_CUSTOM_VALUES.get(aTab));
+    lazy.LinkedTabs.stripLinkState(tabState);
     let policyIndex = Math.max(0, Math.min(tabState.entries.length - 1,
       (tabState.index || tabState.entries.length) - 1 + aDelta));
     if (Services.prefs.getBoolPref("browser.sessionhistory.preserve_entries") &&
@@ -4243,7 +4257,7 @@ var SessionStoreInternal = {
     // Start the throbber to pretend we're doing something while actually
     // waiting for data from the frame script. This throbber is disabled
     // if the URI is a local about: URI.
-    let uriObj = aTab.linkedBrowser.currentURI;
+    let uriObj = contentBrowser.currentURI;
     if (!uriObj || (uriObj && !uriObj.schemeIs("about"))) {
       newTab.setAttribute("busy", "true");
     }
@@ -6566,6 +6580,8 @@ var SessionStoreInternal = {
       return;
     }
 
+    const linkedAlias = lazy.LinkedTabs.prepareRestore(tab, tabData);
+
     let loadArguments = options.loadArguments;
     let window = tab.documentGlobal;
     let tabbrowser = window.gBrowser;
@@ -6623,7 +6639,7 @@ var SessionStoreInternal = {
     // Save the index in case we updated it above.
     tabData.index = activeIndex + 1;
 
-    tab.setAttribute("pending", "true");
+    tab.toggleAttribute("pending", !linkedAlias);
 
     // If we're restoring this tab, it certainly shouldn't be in
     // the ignored set anymore.
@@ -6641,17 +6657,18 @@ var SessionStoreInternal = {
     }
 
     // Update the persistent tab state cache with |tabData| information.
+    const contentData = linkedAlias ? { entries: [], index: 1 } : tabData;
     lazy.TabStateCache.update(browser.permanentKey, {
       // NOTE: Copy the entries array shallowly, so as to not screw with the
       // original tabData's history when getting history updates.
       history: {
-        entries: [...tabData.entries],
-        index: tabData.index,
-        historyTree: tabData.historyTree || null,
+        entries: [...contentData.entries],
+        index: contentData.index,
+        historyTree: contentData.historyTree || null,
       },
-      scroll: tabData.scroll || null,
-      storage: tabData.storage || null,
-      formdata: tabData.formdata || null,
+      scroll: contentData.scroll || null,
+      storage: contentData.storage || null,
+      formdata: contentData.formdata || null,
       disallow: tabData.disallow || null,
       userContextId: tabData.userContextId || 0,
 
@@ -6672,7 +6689,9 @@ var SessionStoreInternal = {
       lazy.TabAttributes.set(tab, tabData.attributes);
     }
 
-    if (isBrowserInserted) {
+    if (linkedAlias) {
+      TAB_LAZY_STATES.delete(tab);
+    } else if (isBrowserInserted) {
       // Start a new epoch to discard all frame script messages relating to a
       // previous epoch. All async messages that are still on their way to chrome
       // will be ignored and don't override any tab data set when restoring.
@@ -6746,7 +6765,7 @@ var SessionStoreInternal = {
       tabbrowser.showTab(tab);
     }
 
-    if (!!tabData.muted != browser.audioMuted) {
+    if (!linkedAlias && !!tabData.muted != browser.audioMuted) {
       tab.toggleMuteAudio(tabData.muteReason);
     }
 
@@ -6764,6 +6783,14 @@ var SessionStoreInternal = {
 
     // Decrease the busy state counter after we're done.
     this._setWindowStateReady(window);
+    if (linkedAlias) {
+      tab.dispatchEvent(new window.Event("SSTabRestoring", { bubbles: true }));
+      this._sendTabRestoredNotification(tab, isRemotenessUpdate);
+      lazy.LinkedTabs.refresh(tab);
+      if (tab.selected) {
+        lazy.LinkedTabs.activate(tab);
+      }
+    }
   },
 
   /**

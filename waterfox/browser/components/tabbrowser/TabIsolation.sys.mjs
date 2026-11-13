@@ -7,9 +7,11 @@ ChromeUtils.defineESModuleGetters(lazy, {
   ContextualIdentityService:
     "resource://gre/modules/ContextualIdentityService.sys.mjs",
   E10SUtils: "resource://gre/modules/E10SUtils.sys.mjs",
+  LinkedTabs: "resource:///modules/LinkedTabs.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   PrivateTab: "resource:///modules/PrivateTab.sys.mjs",
   SessionStore: "resource:///modules/sessionstore/SessionStore.sys.mjs",
+  TabAttributes: "resource:///modules/sessionstore/TabAttributes.sys.mjs",
   TabStateFlusher: "resource:///modules/sessionstore/TabStateFlusher.sys.mjs",
   TreeTabsService: "resource:///modules/TreeTabsService.sys.mjs",
   TreeTabsStore: "resource:///modules/TreeTabsStore.sys.mjs",
@@ -91,6 +93,10 @@ export const TabIsolation = {
 
   leaveIsolation(roots) {
     return this._changeContext(roots, true);
+  },
+
+  changeLinkedPrivacy(tab, privateTab) {
+    return this._changeContext([tab], false, { privateTab });
   },
 
   async contextForPrivacy(tab, privateTab) {
@@ -247,7 +253,23 @@ export const TabIsolation = {
     return childrenMap;
   },
 
-  async _changeContext(roots, leave) {
+  _getBranchChildren(tab, offlineByWindow = null, ignoreTabs = null) {
+    if (lazy.TreeTabsService.enabled) {
+      return lazy.TreeTabsService.getChildren(tab);
+    }
+    const win = tab?.documentGlobal;
+    if (!win) {
+      return [];
+    }
+    let childrenMap = offlineByWindow?.get(win);
+    if (!childrenMap) {
+      childrenMap = this._getOfflineChildrenMap(win, ignoreTabs);
+      offlineByWindow?.set(win, childrenMap);
+    }
+    return childrenMap.get(tab) || [];
+  },
+
+  async _changeContext(roots, leave, { privateTab } = {}) {
     roots = [...new Set(roots)].filter(tab => tab?.isConnected && !tab.closing);
     const tree = lazy.TreeTabsService;
     roots = roots.filter(
@@ -257,14 +279,14 @@ export const TabIsolation = {
       roots = roots.filter(tab => this.isIsolated(tab));
     }
     const window = roots[0]?.documentGlobal;
-    if (!window || this._changingWindows.has(window)) {
+    if (!window) {
       return new Map();
     }
-    if (roots.some(tab => tab.documentGlobal != window)) {
-      throw new Error("A branch operation must use tabs from one window");
-    }
-    const browser = window.gBrowser;
+    const linked = lazy.LinkedTabs;
+    const privacyChange = typeof privateTab == "boolean";
     const offlineByWindow = new Map();
+    // An isolation branch includes every entry of its linked pages and the
+    // descendants of those entries. Overlapping branches share one partition.
     const branches = [];
     for (const root of roots) {
       const entries = new Set();
@@ -275,9 +297,12 @@ export const TabIsolation = {
           continue;
         }
         entries.add(tab);
-        queue.push(
-          ...this._getBranchChildren(tab, offlineByWindow).toReversed()
-        );
+        queue.push(...linked.getEntries(tab));
+        if (!privacyChange) {
+          queue.push(
+            ...this._getBranchChildren(tab, offlineByWindow).toReversed()
+          );
+        }
       }
       for (let i = branches.length - 1; i >= 0; i--) {
         if (branches[i].some(tab => entries.has(tab))) {
@@ -286,10 +311,17 @@ export const TabIsolation = {
           }
         }
       }
-      branches.push({ root, tabs: [...entries] });
+      branches.push([...entries]);
     }
-    const tabs = branches.flatMap(branch => branch.tabs);
+    const tabs = branches.flat();
     const tabSet = new Set(tabs);
+    const tabWindows = new Map(tabs.map(tab => [tab, tab.documentGlobal]));
+    const windows = new Set(tabWindows.values());
+    if ([...windows].some(win => this._changingWindows.has(win))) {
+      return new Map();
+    }
+    const owners = new Map(tabs.map(tab => [tab, linked.getOwner(tab)]));
+    const liveOwners = [...new Set(owners.values())];
     const replacements = new Map();
     const unchanged = () => {
       const currentOffline = tree.enabled ? null : new Map();
@@ -300,21 +332,28 @@ export const TabIsolation = {
         tab =>
           tab.isConnected &&
           !tab.closing &&
-          tab.documentGlobal == window &&
-          this._getBranchChildren(tab, currentOffline, replacementSet).every(
-            child => tabSet.has(child)
-          )
+          tab.documentGlobal == tabWindows.get(tab) &&
+          linked.getOwner(tab) == owners.get(tab) &&
+          linked.getEntries(tab).every(entry => tabSet.has(entry)) &&
+          (privacyChange ||
+            this._getBranchChildren(tab, currentOffline, replacementSet).every(
+              child => tabSet.has(child)
+            ))
       );
     };
-    this._changingWindows.add(window);
+    for (const win of windows) {
+      this._changingWindows.add(win);
+    }
     const cancelHistoryWaits = [];
     let removingOriginals = false;
     try {
-      if (await browser.runBeforeUnloadForTabs(tabs)) {
+      // Include all entries, even across windows: the linked-page unload guard
+      // prompts only its owner when the entire family is being replaced.
+      if (await window.gBrowser.runBeforeUnloadForTabs(tabs)) {
         return replacements;
       }
       await Promise.all(
-        tabs.map(tab => lazy.TabStateFlusher.flush(tab.linkedBrowser))
+        liveOwners.map(tab => lazy.TabStateFlusher.flush(tab.linkedBrowser))
       );
       if (!unchanged()) {
         return replacements;
@@ -327,15 +366,17 @@ export const TabIsolation = {
           tab => !tree.getAncestors(tab).some(parent => tabSet.has(parent))
         )
         .map(tab => tree.snapshotSubtree(tab));
-      const selected = browser.selectedTab;
+      const selected = new Map(
+        [...windows].map(win => [win, win.gBrowser.selectedTab])
+      );
       const contexts = new Map();
       const historiesReady = [];
       for (const branch of branches) {
         const privacyPartitions = new Map();
         let group;
-        for (const tab of branch.tabs) {
+        for (const tab of branch) {
           const isPrivate = lazy.PrivateTab.isPrivate(tab);
-          if (!leave && !privacyPartitions.has(isPrivate)) {
+          if (!leave && !privacyChange && !privacyPartitions.has(isPrivate)) {
             const identity =
               await lazy.ContextualIdentityService.createTabIsolation(
                 tab.userContextId,
@@ -349,10 +390,19 @@ export const TabIsolation = {
             privacyPartitions.set(isPrivate, identity);
           }
           const context = this.getContext(tab);
-          const savedSource = states.get(tab).extData?.[SOURCE_CONTEXT_KEY];
-          let target = leave
-            ? Number(savedSource ?? context?.originContextId ?? 0)
-            : privacyPartitions.get(isPrivate).userContextId;
+          const owner = owners.get(tab);
+          const savedSource = states.get(owner).extData?.[SOURCE_CONTEXT_KEY];
+          let target;
+          if (privacyChange) {
+            target =
+              contexts.get(owner) ??
+              (await this.contextForPrivacy(owner, privateTab));
+            contexts.set(owner, target);
+          } else {
+            target = leave
+              ? Number(savedSource ?? context?.originContextId ?? 0)
+              : privacyPartitions.get(isPrivate).userContextId;
+          }
           if (
             leave &&
             target &&
@@ -364,6 +414,7 @@ export const TabIsolation = {
         }
       }
       for (const tab of tabs) {
+        const browser = tabWindows.get(tab).gBrowser;
         const replacement = browser.addTrustedTab(null, {
           userContextId: contexts.get(tab),
           tabIndex: tab._tPos + 1,
@@ -384,6 +435,7 @@ export const TabIsolation = {
           tab.linkedBrowser.browsingContext?.originAttributes
             .privateBrowsingId || 0
         );
+        linked.stripLinkState(state);
         state.extData ||= {};
         if (!tree.enabled && states.get(tab)?.extData) {
           for (const [key, value] of Object.entries(states.get(tab).extData)) {
@@ -392,10 +444,36 @@ export const TabIsolation = {
             }
           }
         }
-        if (leave) {
+        if (privacyChange) {
+          if (privateTab) {
+            state.isPrivate = true;
+          } else {
+            delete state.isPrivate;
+          }
+          const targetContext = this.getContext(replacement);
+          if (targetContext) {
+            state.extData[SOURCE_CONTEXT_KEY] = String(
+              targetContext.originContextId
+            );
+          } else {
+            delete state.extData[SOURCE_CONTEXT_KEY];
+          }
+        } else if (leave) {
           delete state.extData[SOURCE_CONTEXT_KEY];
         } else {
           state.extData[SOURCE_CONTEXT_KEY] = String(tab.userContextId);
+        }
+        if (owners.get(tab) != tab) {
+          // An alias has no page of its own. Restoring its owner's history here
+          // would fork the live page before the family is rebound at commit.
+          lazy.TabAttributes.set(replacement, state.attributes);
+          for (const [key, value] of Object.entries(state.extData)) {
+            lazy.SessionStore.setCustomTabValue(replacement, key, value);
+          }
+          if (state.hidden) {
+            browser.hideTab(replacement);
+          }
+          continue;
         }
         historiesReady.push(
           new Promise((resolve, reject) => {
@@ -422,8 +500,10 @@ export const TabIsolation = {
           "The branch changed while isolation was being prepared"
         );
       }
+      linked.replaceEntries(replacements);
       removingOriginals = true;
       for (const tab of tabs.toReversed()) {
+        const browser = tabWindows.get(tab).gBrowser;
         if (tab.splitview) {
           tab.splitview.addTabs([replacements.get(tab)], {
             indexOfReplacedTab: tab.splitview.tabs.indexOf(tab),
@@ -437,7 +517,9 @@ export const TabIsolation = {
         });
       }
       if (tree.enabled) {
-        const tabMap = new Map(browser.tabs.map(tab => [tab, tab]));
+        const tabMap = new Map(
+          [...windows].flatMap(win => win.gBrowser.tabs.map(tab => [tab, tab]))
+        );
         for (const [tab, replacement] of replacements) {
           tabMap.set(tab, replacement);
         }
@@ -458,11 +540,13 @@ export const TabIsolation = {
           }
         }
       }
-      lazy.TreeTabsStore[
-        tree.enabled ? "completeExternalRestore" : "deferExternalRestore"
-      ](window);
-      if (replacements.has(selected)) {
-        browser.selectedTab = replacements.get(selected);
+      for (const [win, selectedTab] of selected) {
+        lazy.TreeTabsStore[
+          tree.enabled ? "completeExternalRestore" : "deferExternalRestore"
+        ](win);
+        if (replacements.has(selectedTab)) {
+          win.gBrowser.selectedTab = replacements.get(selectedTab);
+        }
       }
       return replacements;
     } catch (error) {
@@ -473,7 +557,7 @@ export const TabIsolation = {
             continue;
           }
           tree.detachTab(replacement);
-          browser.removeTab(replacement, {
+          replacement.documentGlobal.gBrowser.removeTab(replacement, {
             animate: false,
             skipPermitUnload: true,
             skipSessionStore: true,
@@ -485,7 +569,9 @@ export const TabIsolation = {
       for (const cancel of cancelHistoryWaits) {
         cancel();
       }
-      this._changingWindows.delete(window);
+      for (const win of windows) {
+        this._changingWindows.delete(win);
+      }
     }
   },
 };

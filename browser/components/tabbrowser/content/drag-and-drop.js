@@ -1301,7 +1301,8 @@
         let dtTab = dataTransferOrderedTabs[i];
         dt.mozSetDataAt(TAB_DROP_TYPE, dtTab, i);
         if (isTab(dtTab)) {
-          let dtBrowser = dtTab.linkedBrowser;
+          let dtBrowser =
+            gBrowser.getTabContentBrowser?.(dtTab) || dtTab.linkedBrowser;
 
           // We must not set text/x-moz-url or text/plain data here,
           // otherwise trying to detach the tab by dropping it on the desktop
@@ -1345,9 +1346,10 @@
       if (isSplitViewWrapper(tab)) {
         splitViewTab = tab.tabs.find(t => t.selected);
       }
-      let browser = splitViewTab
-        ? splitViewTab.linkedBrowser
-        : isTab(tab) && tab.linkedBrowser;
+      let thumbTab = splitViewTab || (isTab(tab) ? tab : null);
+      let browser = thumbTab
+        ? gBrowser.getTabContentBrowser?.(thumbTab) || thumbTab.linkedBrowser
+        : false;
       if (isTabGroupLabel(tab)) {
         toDrag = tab;
       } else if (gMultiProcessBrowser) {

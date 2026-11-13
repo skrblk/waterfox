@@ -27,6 +27,24 @@ The tab-group menu provides two independent group properties:
   admits unmatched destinations; and empty lists place every new tab outside the
   group.
 
+## Hard-linked tabs
+
+**Copy as Linked Tab** creates another tab entry backed by the same live page
+(`BrowsingContext`, JavaScript heap, form state, and navigation history) without
+duplicating the document. Selecting a linked entry moves the live page into that
+slot; if another entry is simultaneously visible (such as in a split view or
+second window), the inactive slot shows an explanatory placeholder with a **Show
+Page Here** button.
+
+Selecting two or more compatible tabs and choosing **Link Selected Tabs to This
+Page** consolidates the other selected tabs onto the right-clicked tab's live
+document while keeping each entry's strip position, group, split view, tree
+relationships, sticky state, and custom title. **Break Link (Keep Separate
+Copy)** detaches selected entries into independent tabs restored from the shared
+session state while keeping the surviving owner's live document running. Closing
+one linked entry keeps the page alive (or hands off saved session state when
+unloaded) as long as another entry remains.
+
 ## Move to an existing window
 
 The tab context menu's **Move Tab** submenu lists the open browser windows with

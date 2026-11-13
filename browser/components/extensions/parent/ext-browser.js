@@ -12,6 +12,7 @@ ChromeUtils.defineESModuleGetters(this, {
   AboutReaderParent: "resource:///actors/AboutReaderParent.sys.mjs",
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+  LinkedTabs: "resource:///modules/LinkedTabs.sys.mjs",
 });
 
 var { ExtensionError } = ExtensionUtils;
@@ -22,6 +23,10 @@ const READER_MODE_PREFIX = "about:reader";
 
 let tabTracker;
 let windowTracker;
+
+global.getContentTabForTab = nativeTab => LinkedTabs.getOwner(nativeTab);
+global.getContentBrowserForTab = nativeTab =>
+  LinkedTabs.getContentBrowser(nativeTab);
 
 function isPrivateTab(nativeTab) {
   return PrivateBrowsingUtils.isBrowserPrivate(nativeTab.linkedBrowser);
@@ -807,11 +812,11 @@ class Tab extends TabBase {
   }
 
   get browser() {
-    return this.nativeTab.linkedBrowser;
+    return getContentBrowserForTab(this.nativeTab);
   }
 
   get discarded() {
-    return !this.nativeTab.linkedPanel;
+    return !getContentTabForTab(this.nativeTab).linkedPanel;
   }
 
   get frameLoader() {
@@ -825,7 +830,8 @@ class Tab extends TabBase {
   }
 
   get sharingState() {
-    return this.window.gBrowser.getTabSharingState(this.nativeTab);
+    const tab = getContentTabForTab(this.nativeTab);
+    return tab.documentGlobal.gBrowser.getTabSharingState(tab);
   }
 
   get cookieStoreId() {
@@ -903,7 +909,7 @@ class Tab extends TabBase {
   }
 
   get isArticle() {
-    return this.nativeTab.linkedBrowser.isArticle;
+    return this.browser.isArticle;
   }
 
   get isInReaderMode() {
