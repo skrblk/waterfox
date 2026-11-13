@@ -6,6 +6,7 @@ Creating or removing a native colored group retains the tabs' existing tree
 parents. A child can belong to a different colored group from its parent without
 becoming a top-level tab. Group membership and tree nesting remain distinct.
 
+
 ## Move to an existing window
 
 The tab context menu's **Move Tab** submenu lists the open browser windows with
@@ -30,8 +31,10 @@ prompts can temporarily display their origin in place of a custom name.
 
 In vertical tree tabs, **Stick Tab to Edges** keeps the tab visible when its
 ordinary position scrolls above or below the viewport. Several sticky tabs stack
-at the corresponding edge. This preserves their positions and relationships in
-the tree; it does not pin or reorder them. **Unstick Tab from Edges** restores
+at the corresponding edge, reserve scroll padding so scrolled-to rows are not
+hidden behind the stack, and display a distinct accent border and indicator on
+manually stuck tabs. This preserves their positions and relationships in the
+tree; it does not pin or reorder them. **Unstick Tab from Edges** restores
 ordinary scrolling.
 
 Collapsed descendants stay hidden. Native pinned tabs use the pinned area.

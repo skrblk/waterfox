@@ -326,3 +326,91 @@ add_task(async function test_sticky_groups_split_views_and_small_viewports() {
     }
   }
 });
+
+add_task(
+  async function test_sticky_visual_distinction_edge_state_and_scroll_padding() {
+    await enableTreeTabs();
+    Services.prefs.setIntPref(PREF_TREE_AUTO_ATTACH, 0);
+    const service = gBrowser.TreeTabsService;
+    const tabs = Array.from({ length: 36 }, () =>
+      gBrowser.addTrustedTab("about:blank", { skipAnimation: true })
+    );
+    const scroller = gBrowser.tabContainer.arrowScrollbox.scrollbox;
+    const topSticky = tabs[2];
+    const ordinary = tabs[4];
+    const activeAutoSticky = tabs[18];
+    const bottomSticky = tabs[33];
+    await SpecialPowers.pushPrefEnv({
+      set: [["browser.tabs.verticalTabs.tree.sticky.activeTab", true]],
+    });
+    try {
+      gBrowser.selectedTab = activeAutoSticky;
+      service.setSticky(topSticky, true);
+      service.setSticky(bottomSticky, true);
+      await stickyRepaint();
+
+      ok(
+        topSticky.hasAttribute("data-tree-user-sticky"),
+        "Manually stuck tab carries the user-sticky visual attribute"
+      );
+      ok(
+        !ordinary.hasAttribute("data-tree-user-sticky"),
+        "Ordinary tab does not carry the user-sticky visual attribute"
+      );
+      ok(
+        !activeAutoSticky.hasAttribute("data-tree-user-sticky"),
+        "Automatically stuck active tab is visually distinct from manual user-sticky tabs"
+      );
+      const stickyBg = getComputedStyle(
+        topSticky.querySelector(".tab-background")
+      );
+      const ordinaryBg = getComputedStyle(
+        ordinary.querySelector(".tab-background")
+      );
+      ok(
+        parseFloat(stickyBg.borderLeftWidth) >= 2 &&
+          stickyBg.borderLeftColor != ordinaryBg.borderLeftColor,
+        "User-sticky tab renders a distinct accent border compared to ordinary tabs"
+      );
+
+      scroller.scrollTo({
+        top: scroller.scrollTopMax / 2,
+        behavior: "instant",
+      });
+      await stickyRepaint();
+      is(
+        topSticky.getAttribute("data-tree-stuck"),
+        "top",
+        "Scrolled-past upper sticky row reports top stuck state"
+      );
+      is(
+        bottomSticky.getAttribute("data-tree-stuck"),
+        "bottom",
+        "Scrolled-above lower sticky row reports bottom stuck state"
+      );
+      const scrollerStyle = getComputedStyle(scroller);
+      ok(
+        parseFloat(scrollerStyle.scrollPaddingTop) > 0 &&
+          parseFloat(scrollerStyle.scrollPaddingBottom) > 0,
+        "Scroll container reserves top and bottom scroll-padding for sticky stacks"
+      );
+
+      scroller.scrollTo({ top: 0, behavior: "instant" });
+      await stickyRepaint();
+      ok(
+        !topSticky.hasAttribute("data-tree-stuck"),
+        "Sticky row at its natural position clears stuck shadow state"
+      );
+      is(
+        bottomSticky.getAttribute("data-tree-stuck"),
+        "bottom",
+        "Bottom sticky row remains stuck while scrolled to the top"
+      );
+    } finally {
+      await SpecialPowers.popPrefEnv();
+      for (const tab of tabs.toReversed()) {
+        if (tab.isConnected) BrowserTestUtils.removeTab(tab);
+      }
+    }
+  }
+);
