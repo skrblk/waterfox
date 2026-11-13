@@ -38,7 +38,39 @@
   top: var(--tree-sticky-top);
   bottom: var(--tree-sticky-bottom);
   z-index: 5 !important;
-  background-color: var(--toolbar-bgcolor);
+  background-color: var(--sidebar-background-color, var(--toolbar-bgcolor));
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"] :is(.tabbrowser-tab, tab-split-view-wrapper)[data-tree-stuck="top"]:not([dragtarget]) {
+  box-shadow: 0 3px 8px color-mix(in srgb, black 22%, transparent);
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"] :is(.tabbrowser-tab, tab-split-view-wrapper)[data-tree-stuck="bottom"]:not([dragtarget]) {
+  box-shadow: 0 -3px 8px color-mix(in srgb, black 22%, transparent);
+}
+
+/* User-chosen sticky tabs get a distinct accent border, subtle surface tint,
+   and compact pin badge even when the strip is not currently scrolled. */
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"] .tabbrowser-tab[data-tree-user-sticky] > .tab-stack > .tab-background {
+  border: 1px solid color-mix(in srgb, var(--focus-outline-color, AccentColor) 42%, transparent) !important;
+  border-inline-start: 3px solid color-mix(in srgb, var(--focus-outline-color, AccentColor) 80%, transparent) !important;
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"] .tabbrowser-tab[data-tree-user-sticky]:not([selected]):not([multiselected]) > .tab-stack > .tab-background {
+  background-color: color-mix(in srgb, var(--focus-outline-color, AccentColor) 10%, transparent);
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"][expanded] .tabbrowser-tab[data-tree-user-sticky] .tab-content::after {
+  content: url("chrome://browser/skin/pin-12.svg");
+  display: inline-block;
+  inline-size: 11px;
+  block-size: 11px;
+  margin-inline-start: var(--space-xxsmall);
+  flex-shrink: 0;
+  -moz-context-properties: fill, fill-opacity;
+  fill: currentColor;
+  fill-opacity: 0.72;
+  pointer-events: none;
 }
 
 /* Disclosure control */
