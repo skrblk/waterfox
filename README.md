@@ -15,6 +15,8 @@ release. [Releases](https://github.com/skrblk/waterfox/releases) of this fork ar
 named after the upstream release they are built on plus a letter, and carry the
 changes as a patch series.
 
+- **Startup release notes follow upstream Waterfox versions.** The changelog
+  opens when the profile first advances to a newer upstream Waterfox release.
 - **Disk-full cookie writes preserve the database.** Waterfox retries saving
   cookies when space returns. A startup schema upgrade can retry on reopening.
 - **Creating a colored group preserves nesting.** Native group membership no

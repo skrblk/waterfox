@@ -6,12 +6,12 @@
 
 pref(
   "startup.homepage_override_url",
-  "https://www.waterfox.com/releases/%DISPLAY_VERSION%/?update"
+  "https://www.waterfox.com/releases/%WATERFOX_UPSTREAM_VERSION%/?update"
 );
 pref("startup.homepage_welcome_url", "about:welcome");
 pref(
   "startup.homepage_welcome_url.additional",
-  "https://www.waterfox.com/releases/%DISPLAY_VERSION%/?new"
+  "https://www.waterfox.com/releases/%WATERFOX_UPSTREAM_VERSION%/?new"
 );
 // Interval: Time between checks for a new version (in seconds)
 pref("app.update.interval", 43200); // 12 hours

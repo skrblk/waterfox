@@ -119,3 +119,56 @@ add_task(async function test_once() {
 
   await checkArgs("once cleared yet again", "about:home");
 });
+
+add_task(async function test_waterfox_release_notes() {
+  const { AppConstants } = ChromeUtils.importESModule(
+    "resource://gre/modules/AppConstants.sys.mjs"
+  );
+  if (AppConstants.MOZ_APP_NAME != "waterfox") {
+    return;
+  }
+
+  const milestone = "browser.startup.homepage_override.mstone";
+  const buildID = "browser.startup.homepage_override.buildID";
+  const waterfoxVersion = "browser.startup.homepage_override.waterfoxVersion";
+  const releaseNotes = "startup.homepage_override_url";
+  const release = AppConstants.WATERFOX_UPSTREAM_VERSION;
+  const expected = `https://www.waterfox.com/releases/${release}/?update`;
+  const defaultURL = Services.prefs
+    .getDefaultBranch("")
+    .getStringPref(releaseNotes);
+
+  await checkArgs(
+    "first run with a patched fork of the same release",
+    "about:blank",
+    {
+      "browser.startup.page": 0,
+      [milestone]: Services.appinfo.platformVersion,
+      [buildID]: "0",
+      [waterfoxVersion]: "",
+      [releaseNotes]: defaultURL,
+    }
+  );
+  Assert.equal(Services.prefs.getCharPref(waterfoxVersion), release);
+
+  await checkArgs("another build of the same release", "about:blank", {
+    [buildID]: "1",
+  });
+
+  await checkArgs("new Waterfox release on the same Gecko build", expected, {
+    [waterfoxVersion]: "1.0.0",
+  });
+  await checkArgs("release notes open once", "about:blank");
+
+  await checkArgs("returning to an older release", "about:blank", {
+    [waterfoxVersion]: "999.0.0",
+    [buildID]: "2",
+  });
+  Assert.equal(Services.prefs.getCharPref(waterfoxVersion), "999.0.0");
+
+  await checkArgs("a custom post-update page", "about:welcome", {
+    [waterfoxVersion]: release,
+    [buildID]: "3",
+    [releaseNotes]: "about:welcome",
+  });
+});
