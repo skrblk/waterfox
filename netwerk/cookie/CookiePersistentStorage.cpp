@@ -357,9 +357,11 @@ UpdateOAsWithPartitionHostSQLFunction::OnFunctionCall(
  ******************************************************************************/
 class DBListenerErrorHandler : public mozIStorageStatementCallback {
  protected:
-  explicit DBListenerErrorHandler(CookiePersistentStorage* dbState)
-      : mStorage(dbState) {}
+  explicit DBListenerErrorHandler(CookiePersistentStorage* dbState,
+                                  bool aReconciliation = false)
+      : mStorage(dbState), mReconciliation(aReconciliation) {}
   RefPtr<CookiePersistentStorage> mStorage;
+  const bool mReconciliation;
   virtual const char* GetOpType() = 0;
 
  public:
@@ -378,7 +380,7 @@ class DBListenerErrorHandler : public mozIStorageStatementCallback {
            result, GetOpType(), message.get()));
     }
 
-    mStorage->HandleDBWriteError(diskFull);
+    mStorage->HandleDBWriteError(diskFull, mReconciliation);
 
     return NS_OK;
   }
@@ -398,8 +400,9 @@ class FlushCookieDBListener final : public DBListenerErrorHandler {
  public:
   NS_DECL_ISUPPORTS
 
-  explicit FlushCookieDBListener(CookiePersistentStorage* dbState)
-      : DBListenerErrorHandler(dbState) {}
+  explicit FlushCookieDBListener(CookiePersistentStorage* dbState,
+                                 bool aReconciliation = false)
+      : DBListenerErrorHandler(dbState, aReconciliation) {}
   NS_IMETHOD HandleResult(mozIStorageResultSet* /*aResultSet*/) override {
     MOZ_ASSERT_UNREACHABLE(
         "Unexpected call to "
@@ -407,7 +410,7 @@ class FlushCookieDBListener final : public DBListenerErrorHandler {
     return NS_OK;
   }
   NS_IMETHOD HandleCompletion(uint16_t aReason) override {
-    mStorage->OnWriteBatchCompleted(aReason);
+    mStorage->OnWriteBatchCompleted(aReason, mReconciliation);
     return NS_OK;
   }
 };
@@ -552,6 +555,10 @@ void CookiePersistentStorage::NotifyChangedInternal(
 void CookiePersistentStorage::RemoveAllInternal() {
   // clear the cookie file
   if (mDBConn) {
+    if (mWriteQueue->NeedsReconciliation()) {
+      mWriteQueue->FlushNow();
+      return;
+    }
     mWriteQueue->Clear();
 
     nsCOMPtr<mozIStorageAsyncStatement> stmt;
@@ -565,12 +572,13 @@ void CookiePersistentStorage::RemoveAllInternal() {
       COOKIE_LOGSTRING(LogLevel::Debug,
                        ("RemoveAll(): could not prepare DELETE, rv 0x%" PRIx32,
                         static_cast<uint32_t>(rv)));
-      HandleDBWriteError(rv == NS_ERROR_FILE_NO_DEVICE_SPACE);
+      HandleDBWriteError(rv == NS_ERROR_FILE_NO_DEVICE_SPACE, false);
     }
   }
 }
 
-void CookiePersistentStorage::HandleDBWriteError(bool aDiskFull) {
+void CookiePersistentStorage::HandleDBWriteError(bool aDiskFull,
+                                                 bool aReconciliation) {
   if (!mDBConn) {
     return;
   }
@@ -580,11 +588,17 @@ void CookiePersistentStorage::HandleDBWriteError(bool aDiskFull) {
       ("HandleDBWriteError(): CookieStorage %p has mCorruptFlag %u", this,
        static_cast<unsigned>(static_cast<CorruptFlag>(mCorruptFlag))));
 
-  mWriteQueue->Clear();
+  // In-flight incremental writes can fail against the stale database after
+  // an earlier batch ran out of space. Reconcile from memory before treating
+  // a subsequent error as corruption.
+  if (mCorruptFlag == OK &&
+      (aDiskFull || (mWriteQueue->NeedsReconciliation() && !aReconciliation))) {
+    mWriteQueue->RequestReconciliation();
+    return;
+  }
 
-  // On disk full, keep the last committed database and use memory for the
-  // rest of the session. A failed rebuild still goes through its cleanup path.
-  if (mCorruptFlag == OK && !aDiskFull) {
+  mWriteQueue->Clear();
+  if (mCorruptFlag == OK) {
     mCorruptFlag = CLOSING_FOR_REBUILD;
   }
 
@@ -641,6 +655,7 @@ void CookiePersistentStorage::Close() {
   // The statements are still alive here, and AsyncClose() below is queued after
   // whatever the flush dispatches, so this stays off the main thread.
   mWriteQueue->FlushNow();
+  mWriteQueue->Clear();
 
   // Cleanup cached statements before we can close anything.
   CleanupCachedStatements();
@@ -693,7 +708,7 @@ void CookiePersistentStorage::StaleCookies(
 bool CookiePersistentStorage::ExecuteWriteBatch(
     const nsTArray<RefPtr<Cookie>>& aRemovals,
     const nsTArray<RefPtr<Cookie>>& aInsertions,
-    const nsTArray<RefPtr<Cookie>>& aUpdates) {
+    const nsTArray<RefPtr<Cookie>>& aUpdates, bool aReconciliation) {
   MOZ_ASSERT(NS_IsMainThread());
 
   if (!mDBConn) {
@@ -706,7 +721,21 @@ bool CookiePersistentStorage::ExecuteWriteBatch(
   // as a removal followed by an insertion of the very same row.
   nsTArray<RefPtr<mozIStorageBaseStatement>> statements;
 
-  if (!aRemovals.IsEmpty()) {
+  nsTArray<RefPtr<Cookie>> snapshot;
+  if (aReconciliation) {
+    nsCOMPtr<mozIStorageAsyncStatement> clearStmt;
+    nsresult rv = mDBConn->CreateAsyncStatement("DELETE FROM moz_cookies"_ns,
+                                                getter_AddRefs(clearStmt));
+    NS_ENSURE_SUCCESS(rv, false);
+    statements.AppendElement(clearStmt);
+    for (const auto& entry : mHostTable) {
+      for (const auto& cookie : entry.GetCookies()) {
+        if (!cookie->IsSession()) {
+          snapshot.AppendElement(cookie);
+        }
+      }
+    }
+  } else if (!aRemovals.IsEmpty()) {
     nsCOMPtr<mozIStorageBindingParamsArray> paramsArray;
     mStmtDelete->NewBindingParamsArray(getter_AddRefs(paramsArray));
 
@@ -720,11 +749,12 @@ bool CookiePersistentStorage::ExecuteWriteBatch(
     statements.AppendElement(mStmtDelete);
   }
 
-  if (!aInsertions.IsEmpty()) {
+  const auto& insertions = aReconciliation ? snapshot : aInsertions;
+  if (!insertions.IsEmpty()) {
     nsCOMPtr<mozIStorageBindingParamsArray> paramsArray;
     mStmtInsert->NewBindingParamsArray(getter_AddRefs(paramsArray));
 
-    for (const RefPtr<Cookie>& cookie : aInsertions) {
+    for (const RefPtr<Cookie>& cookie : insertions) {
       BindCookieForInsert(paramsArray, cookie);
     }
 
@@ -734,7 +764,7 @@ bool CookiePersistentStorage::ExecuteWriteBatch(
     statements.AppendElement(mStmtInsert);
   }
 
-  if (!aUpdates.IsEmpty()) {
+  if (!aReconciliation && !aUpdates.IsEmpty()) {
     nsCOMPtr<mozIStorageBindingParamsArray> paramsArray;
     mStmtUpdate->NewBindingParamsArray(getter_AddRefs(paramsArray));
 
@@ -753,12 +783,17 @@ bool CookiePersistentStorage::ExecuteWriteBatch(
   }
 
   nsCOMPtr<mozIStoragePendingStatement> handle;
+  nsCOMPtr<mozIStorageStatementCallback> listener = mFlushListener;
+  if (aReconciliation) {
+    listener = new FlushCookieDBListener(this, true);
+  }
   nsresult rv =
-      mDBConn->ExecuteAsync(statements, mFlushListener, getter_AddRefs(handle));
+      mDBConn->ExecuteAsync(statements, listener, getter_AddRefs(handle));
   return !NS_WARN_IF(NS_FAILED(rv));
 }
 
-void CookiePersistentStorage::OnWriteBatchCompleted(uint16_t aReason) {
+void CookiePersistentStorage::OnWriteBatchCompleted(uint16_t aReason,
+                                                    bool aReconciliation) {
   MOZ_ASSERT(NS_IsMainThread());
 
   // If we were rebuilding the db and we succeeded, make our mCorruptFlag say
@@ -770,7 +805,9 @@ void CookiePersistentStorage::OnWriteBatchCompleted(uint16_t aReason) {
     mCorruptFlag = OK;
   }
 
-  mWriteQueue->OnFlushCompleted();
+  mWriteQueue->OnFlushCompleted(
+      aReconciliation &&
+      aReason == mozIStorageStatementCallback::REASON_FINISHED);
 
   // This notification is just for testing. It means "every change made so far
   // is on disk", so it must not fire for a failed batch, nor while more
@@ -966,37 +1003,43 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
   }
 
   auto guard = MakeScopeExit([&] { mSyncConn = nullptr; });
+  rv = InitSchemaAndRead(aRecreateDB);
+  if (rv == NS_ERROR_FILE_NO_DEVICE_SPACE) {
+    return RESULT_FAILURE;
+  }
+  return NS_SUCCEEDED(rv) ? RESULT_OK : RESULT_RETRY;
+}
 
+nsresult CookiePersistentStorage::InitSchemaAndRead(bool aRecreateDB) {
   bool tableExists = false;
-  mSyncConn->TableExists("moz_cookies"_ns, &tableExists);
+  nsresult rv = mSyncConn->TableExists("moz_cookies"_ns, &tableExists);
+  NS_ENSURE_SUCCESS(rv, rv);
   if (!tableExists) {
     rv = CreateTable();
-    NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+    NS_ENSURE_SUCCESS(rv, rv);
 
   } else {
     // table already exists; check the schema version before reading
     int32_t dbSchemaVersion;
     rv = mSyncConn->GetSchemaVersion(&dbSchemaVersion);
-    NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+    NS_ENSURE_SUCCESS(rv, rv);
 
     // Start a transaction for the whole migration block.
-    mozStorageTransaction transaction(mSyncConn, true);
-
-    // XXX Handle the error, bug 1696130.
-    (void)NS_WARN_IF(NS_FAILED(transaction.Start()));
+    mozStorageTransaction transaction(mSyncConn, false);
+    rv = transaction.Start();
+    NS_ENSURE_SUCCESS(rv, rv);
 
     switch (dbSchemaVersion) {
       // Upgrading.
       // Every time you increment the database schema, you need to implement
       // the upgrading code from the previous version to the new one. If
-      // migration fails for any reason, it's a bug -- so we return RESULT_RETRY
-      // such that the original database will be saved, in the hopes that we
-      // might one day see it and fix it.
+      // migration fails, return its error so the caller can distinguish
+      // out-of-space from errors that require rebuilding the database.
       case 1: {
         // Add the lastAccessed column to the table.
         rv = mSyncConn->ExecuteSimpleSQL(nsLiteralCString(
             "ALTER TABLE moz_cookies ADD lastAccessed INTEGER"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
       }
         // Fall through to the next upgrade.
         [[fallthrough]];
@@ -1005,7 +1048,7 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
         // Add the baseDomain column and index to the table.
         rv = mSyncConn->ExecuteSimpleSQL(
             "ALTER TABLE moz_cookies ADD baseDomain TEXT"_ns);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Compute the baseDomains for the table. This must be done eagerly
         // otherwise we won't be able to synchronously read in individual
@@ -1015,21 +1058,21 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
         nsCOMPtr<mozIStorageStatement> select;
         rv = mSyncConn->CreateStatement("SELECT id, host FROM moz_cookies"_ns,
                                         getter_AddRefs(select));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         nsCOMPtr<mozIStorageStatement> update;
         rv = mSyncConn->CreateStatement(
             nsLiteralCString("UPDATE moz_cookies SET baseDomain = "
                              ":baseDomain WHERE id = :id"),
             getter_AddRefs(update));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         nsCString baseDomain;
         nsCString host;
         bool hasResult;
         while (true) {
           rv = select->ExecuteStep(&hasResult);
-          NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+          NS_ENSURE_SUCCESS(rv, rv);
 
           if (!hasResult) {
             break;
@@ -1040,7 +1083,7 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
 
           rv = CookieCommons::GetBaseDomainFromHost(mTLDService, host,
                                                     baseDomain);
-          NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+          NS_ENSURE_SUCCESS(rv, rv);
 
           mozStorageStatementScoper scoper(update);
 
@@ -1050,13 +1093,13 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
           MOZ_ASSERT(NS_SUCCEEDED(rv));
 
           rv = update->ExecuteStep(&hasResult);
-          NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+          NS_ENSURE_SUCCESS(rv, rv);
         }
 
         // Create an index on baseDomain.
         rv = mSyncConn->ExecuteSimpleSQL(nsLiteralCString(
             "CREATE INDEX moz_basedomain ON moz_cookies (baseDomain)"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
       }
         // Fall through to the next upgrade.
         [[fallthrough]];
@@ -1083,18 +1126,18 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
                 "SELECT id, name, host, path FROM moz_cookies "
                 "ORDER BY name ASC, host ASC, path ASC, expiry ASC"),
             getter_AddRefs(select));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         nsCOMPtr<mozIStorageStatement> deleteExpired;
         rv = mSyncConn->CreateStatement(
             "DELETE FROM moz_cookies WHERE id = :id"_ns,
             getter_AddRefs(deleteExpired));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Read the first row.
         bool hasResult;
         rv = select->ExecuteStep(&hasResult);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         if (hasResult) {
           nsCString name1;
@@ -1111,7 +1154,7 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
           while (true) {
             // Read the second row.
             rv = select->ExecuteStep(&hasResult);
-            NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+            NS_ENSURE_SUCCESS(rv, rv);
 
             if (!hasResult) {
               break;
@@ -1131,7 +1174,7 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
               MOZ_ASSERT(NS_SUCCEEDED(rv));
 
               rv = deleteExpired->ExecuteStep(&hasResult);
-              NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+              NS_ENSURE_SUCCESS(rv, rv);
             }
 
             // Make the second row the first for the next iteration.
@@ -1145,19 +1188,19 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
         // Add the creationTime column to the table.
         rv = mSyncConn->ExecuteSimpleSQL(nsLiteralCString(
             "ALTER TABLE moz_cookies ADD creationTime INTEGER"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Copy the id of each row into the new creationTime column.
         rv = mSyncConn->ExecuteSimpleSQL(
             nsLiteralCString("UPDATE moz_cookies SET creationTime = "
                              "(SELECT id WHERE id = moz_cookies.id)"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Create a unique index on (name, host, path) to allow fast lookup.
         rv = mSyncConn->ExecuteSimpleSQL(
             nsLiteralCString("CREATE UNIQUE INDEX moz_uniqueid "
                              "ON moz_cookies (name, host, path)"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
       }
         // Fall through to the next upgrade.
         [[fallthrough]];
@@ -1177,15 +1220,15 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
         // Rename existing table
         rv = mSyncConn->ExecuteSimpleSQL(nsLiteralCString(
             "ALTER TABLE moz_cookies RENAME TO moz_cookies_old"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Drop existing index (CreateTable will create new one for new table)
         rv = mSyncConn->ExecuteSimpleSQL("DROP INDEX moz_basedomain"_ns);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Create new table (with new fields and new unique constraint)
         rv = CreateTableForSchemaVersion5();
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Copy data from old table, using appId/inBrowser=0 for existing rows
         rv = mSyncConn->ExecuteSimpleSQL(nsLiteralCString(
@@ -1196,11 +1239,11 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
             "SELECT baseDomain, 0, 0, name, value, host, path, expiry,"
             " lastAccessed, creationTime, isSecure, isHttpOnly "
             "FROM moz_cookies_old"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Drop old table
         rv = mSyncConn->ExecuteSimpleSQL("DROP TABLE moz_cookies_old"_ns);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         COOKIE_LOGSTRING(LogLevel::Debug,
                          ("Upgraded database to schema version 5"));
@@ -1226,28 +1269,28 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
         // Rename existing table.
         rv = mSyncConn->ExecuteSimpleSQL(nsLiteralCString(
             "ALTER TABLE moz_cookies RENAME TO moz_cookies_old"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Drop existing index (CreateTable will create new one for new table).
         rv = mSyncConn->ExecuteSimpleSQL("DROP INDEX moz_basedomain"_ns);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Create new table with new fields and new unique constraint.
         rv = CreateTableForSchemaVersion6();
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Copy data from old table without the two deprecated columns appId and
         // inBrowserElement.
         nsCOMPtr<mozIStorageFunction> convertToOriginAttrs(
             new ConvertAppIdToOriginAttrsSQLFunction());
-        NS_ENSURE_TRUE(convertToOriginAttrs, RESULT_RETRY);
+        NS_ENSURE_TRUE(convertToOriginAttrs, NS_ERROR_FAILURE);
 
         constexpr auto convertToOriginAttrsName =
             "CONVERT_TO_ORIGIN_ATTRIBUTES"_ns;
 
         rv = mSyncConn->CreateFunction(convertToOriginAttrsName, 2,
                                        convertToOriginAttrs);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         rv = mSyncConn->ExecuteSimpleSQL(nsLiteralCString(
             "INSERT INTO moz_cookies "
@@ -1258,14 +1301,14 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
             " name, value, host, path, expiry, lastAccessed, creationTime, "
             " isSecure, isHttpOnly "
             "FROM moz_cookies_old"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         rv = mSyncConn->RemoveFunction(convertToOriginAttrsName);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Drop old table
         rv = mSyncConn->ExecuteSimpleSQL("DROP TABLE moz_cookies_old"_ns);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         COOKIE_LOGSTRING(LogLevel::Debug,
                          ("Upgraded database to schema version 6"));
@@ -1283,42 +1326,42 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
         // longer used in the latest schema.
         rv = mSyncConn->ExecuteSimpleSQL(nsLiteralCString(
             "ALTER TABLE moz_cookies ADD appId INTEGER DEFAULT 0;"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         rv = mSyncConn->ExecuteSimpleSQL(nsLiteralCString(
             "ALTER TABLE moz_cookies ADD inBrowserElement INTEGER DEFAULT 0;"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Compute and populate the values of appId and inBrwoserElement from
         // originAttributes.
         nsCOMPtr<mozIStorageFunction> setAppId(
             new SetAppIdFromOriginAttributesSQLFunction());
-        NS_ENSURE_TRUE(setAppId, RESULT_RETRY);
+        NS_ENSURE_TRUE(setAppId, NS_ERROR_FAILURE);
 
         constexpr auto setAppIdName = "SET_APP_ID"_ns;
 
         rv = mSyncConn->CreateFunction(setAppIdName, 1, setAppId);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         nsCOMPtr<mozIStorageFunction> setInBrowser(
             new SetInBrowserFromOriginAttributesSQLFunction());
-        NS_ENSURE_TRUE(setInBrowser, RESULT_RETRY);
+        NS_ENSURE_TRUE(setInBrowser, NS_ERROR_FAILURE);
 
         constexpr auto setInBrowserName = "SET_IN_BROWSER"_ns;
 
         rv = mSyncConn->CreateFunction(setInBrowserName, 1, setInBrowser);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         rv = mSyncConn->ExecuteSimpleSQL(nsLiteralCString(
             "UPDATE moz_cookies SET appId = SET_APP_ID(originAttributes), "
             "inBrowserElement = SET_IN_BROWSER(originAttributes);"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         rv = mSyncConn->RemoveFunction(setAppIdName);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         rv = mSyncConn->RemoveFunction(setInBrowserName);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         COOKIE_LOGSTRING(LogLevel::Debug,
                          ("Upgraded database to schema version 7"));
@@ -1334,7 +1377,7 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
 
         // Drop existing index
         rv = mSyncConn->ExecuteSimpleSQL("DROP INDEX moz_basedomain"_ns);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Create a new_moz_cookies table without the appId field.
         rv = mSyncConn->ExecuteSimpleSQL(
@@ -1355,7 +1398,7 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
                              "CONSTRAINT moz_uniqueid UNIQUE (name, host, "
                              "path, originAttributes)"
                              ")"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Move the data over.
         rv = mSyncConn->ExecuteSimpleSQL(
@@ -1388,22 +1431,22 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
                              "isHttpOnly, "
                              "inBrowserElement "
                              "FROM moz_cookies;"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Drop the old table
         rv = mSyncConn->ExecuteSimpleSQL("DROP TABLE moz_cookies;"_ns);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Rename new_moz_cookies to moz_cookies.
         rv = mSyncConn->ExecuteSimpleSQL(nsLiteralCString(
             "ALTER TABLE new_moz_cookies RENAME TO moz_cookies;"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Recreate our index.
         rv = mSyncConn->ExecuteSimpleSQL(
             nsLiteralCString("CREATE INDEX moz_basedomain ON moz_cookies "
                              "(baseDomain, originAttributes)"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         COOKIE_LOGSTRING(LogLevel::Debug,
                          ("Upgraded database to schema version 8"));
@@ -1414,7 +1457,7 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
         // Add the sameSite column to the table.
         rv = mSyncConn->ExecuteSimpleSQL(
             "ALTER TABLE moz_cookies ADD sameSite INTEGER"_ns);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         COOKIE_LOGSTRING(LogLevel::Debug,
                          ("Upgraded database to schema version 9"));
@@ -1425,12 +1468,12 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
         // Add the rawSameSite column to the table.
         rv = mSyncConn->ExecuteSimpleSQL(nsLiteralCString(
             "ALTER TABLE moz_cookies ADD rawSameSite INTEGER"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Copy the current sameSite value into rawSameSite.
         rv = mSyncConn->ExecuteSimpleSQL(
             "UPDATE moz_cookies SET rawSameSite = sameSite"_ns);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         COOKIE_LOGSTRING(LogLevel::Debug,
                          ("Upgraded database to schema version 10"));
@@ -1441,7 +1484,7 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
         // Rename existing table
         rv = mSyncConn->ExecuteSimpleSQL(nsLiteralCString(
             "ALTER TABLE moz_cookies RENAME TO moz_cookies_old"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Create a new moz_cookies table without the baseDomain field.
         rv = mSyncConn->ExecuteSimpleSQL(
@@ -1463,7 +1506,7 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
                              "CONSTRAINT moz_uniqueid UNIQUE (name, host, "
                              "path, originAttributes)"
                              ")"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Move the data over.
         rv = mSyncConn->ExecuteSimpleSQL(
@@ -1499,17 +1542,17 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
                              "rawSameSite "
                              "FROM moz_cookies_old "
                              "WHERE baseDomain NOTNULL;"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Drop the old table
         rv = mSyncConn->ExecuteSimpleSQL("DROP TABLE moz_cookies_old;"_ns);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // Drop the moz_basedomain index from the database (if it hasn't been
         // removed already by removing the table).
         rv = mSyncConn->ExecuteSimpleSQL(
             "DROP INDEX IF EXISTS moz_basedomain;"_ns);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         COOKIE_LOGSTRING(LogLevel::Debug,
                          ("Upgraded database to schema version 11"));
@@ -1520,7 +1563,7 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
         // Add the schemeMap column to the table.
         rv = mSyncConn->ExecuteSimpleSQL(nsLiteralCString(
             "ALTER TABLE moz_cookies ADD schemeMap INTEGER DEFAULT 0;"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         COOKIE_LOGSTRING(LogLevel::Debug,
                          ("Upgraded database to schema version 12"));
@@ -1532,7 +1575,7 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
         rv = mSyncConn->ExecuteSimpleSQL(
             nsLiteralCString("ALTER TABLE moz_cookies ADD "
                              "isPartitionedAttributeSet INTEGER DEFAULT 0;"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         COOKIE_LOGSTRING(LogLevel::Debug,
                          ("Upgraded database to schema version 13"));
@@ -1544,7 +1587,7 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
         rv = mSyncConn->ExecuteSimpleSQL(
             nsLiteralCString("UPDATE moz_cookies SET expiry = unixepoch() + "
                              "34560000 WHERE expiry > unixepoch() + 34560000"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         [[fallthrough]];
       }
@@ -1556,7 +1599,7 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
                              ":unsetValue WHERE sameSite = :laxValue AND "
                              "rawSameSite = :noneValue"),
             getter_AddRefs(update));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         mozStorageStatementScoper scoper(update);
 
@@ -1572,11 +1615,11 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
 
         bool hasResult;
         rv = update->ExecuteStep(&hasResult);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         rv = mSyncConn->ExecuteSimpleSQL(nsLiteralCString(
             "ALTER TABLE moz_cookies DROP COLUMN rawSameSite;"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         [[fallthrough]];
       }
@@ -1584,7 +1627,7 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
       case 15: {
         rv = mSyncConn->ExecuteSimpleSQL(
             nsLiteralCString("UPDATE moz_cookies SET expiry = expiry * 1000;"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         [[fallthrough]];
       }
@@ -1593,17 +1636,17 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
         // Add the updateTime column to the table.
         rv = mSyncConn->ExecuteSimpleSQL(
             nsLiteralCString("ALTER TABLE moz_cookies ADD updateTime INTEGER"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // OK so... this is tricky because we have to guess the creationTime
         rv = mSyncConn->ExecuteSimpleSQL(nsLiteralCString(
             "UPDATE moz_cookies SET updateTime = CAST(strftime('%s','now') AS "
             "INTEGER) * 1000000"));
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         // No more upgrades. Update the schema version.
         rv = mSyncConn->SetSchemaVersion(COOKIES_SCHEMA_VERSION);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         [[fallthrough]];
       }
@@ -1620,7 +1663,7 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
         // re-set the schema version in the db, in case the checks succeed (if
         // they don't, we're dropping the table anyway).
         rv = mSyncConn->SetSchemaVersion(COOKIES_SCHEMA_VERSION);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
       }
         // fall through to downgrade check
         [[fallthrough]];
@@ -1658,17 +1701,19 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
 
         // our columns aren't there - drop the table!
         rv = mSyncConn->ExecuteSimpleSQL("DROP TABLE moz_cookies"_ns);
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
 
         rv = CreateTable();
-        NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+        NS_ENSURE_SUCCESS(rv, rv);
       } break;
     }
+    rv = transaction.Commit();
+    NS_ENSURE_SUCCESS(rv, rv);
   }
 
   // if we deleted a corrupt db, don't attempt to import - return now
   if (aRecreateDB) {
-    return RESULT_OK;
+    return NS_OK;
   }
 
   if (StaticPrefs::network_cookie_CHIPS_enabled() &&
@@ -1682,7 +1727,7 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::TryInitDB(
     return Read();
   }
 
-  return RESULT_OK;
+  return NS_OK;
 }
 
 void CookiePersistentStorage::MoveUnpartitionedChipsCookies() {
@@ -1849,7 +1894,7 @@ void CookiePersistentStorage::HandleDBClosed() {
   }
 }
 
-CookiePersistentStorage::OpenDBResult CookiePersistentStorage::Read() {
+nsresult CookiePersistentStorage::Read() {
   MOZ_ASSERT(NS_GetCurrentThread() == mThread);
 
   // Read in the data synchronously.
@@ -1874,7 +1919,7 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::Read() {
                                                   "FROM moz_cookies"),
                                  getter_AddRefs(stmt));
 
-  NS_ENSURE_SUCCESS(rv, RESULT_RETRY);
+  NS_ENSURE_SUCCESS(rv, rv);
 
   if (NS_WARN_IF(!mReadArray.IsEmpty())) {
     mReadArray.Clear();
@@ -1892,7 +1937,7 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::Read() {
     rv = stmt->ExecuteStep(&hasResult);
     if (NS_WARN_IF(NS_FAILED(rv))) {
       mReadArray.Clear();
-      return RESULT_RETRY;
+      return rv;
     }
 
     if (!hasResult) {
@@ -1974,7 +2019,7 @@ CookiePersistentStorage::OpenDBResult CookiePersistentStorage::Read() {
   COOKIE_LOGSTRING(LogLevel::Debug,
                    ("Read(): %zu cookies read", mReadArray.Length()));
 
-  return RESULT_OK;
+  return NS_OK;
 }
 
 // Extract data from a single result row and create an Cookie.

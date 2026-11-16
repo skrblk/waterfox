@@ -30,7 +30,7 @@ class CookieDBWriteQueue;
 class CookiePersistentStorage final : public CookieStorage,
                                       public nsIAsyncShutdownBlocker {
  public:
-  // Result codes for TryInitDB() and Read().
+  // Result codes for TryInitDB().
   enum OpenDBResult { RESULT_OK, RESULT_RETRY, RESULT_FAILURE };
 
   NS_DECL_ISUPPORTS_INHERITED
@@ -38,7 +38,7 @@ class CookiePersistentStorage final : public CookieStorage,
 
   static already_AddRefed<CookiePersistentStorage> Create();
 
-  void HandleDBWriteError(bool aDiskFull);
+  void HandleDBWriteError(bool aDiskFull, bool aReconciliation);
 
   void StaleCookies(const nsTArray<RefPtr<Cookie>>& aCookieList,
                     int64_t aCurrentTimeInUsec) override;
@@ -64,7 +64,7 @@ class CookiePersistentStorage final : public CookieStorage,
     REBUILDING            // close complete, rebuilding database from memory
   };
 
-  void OnWriteBatchCompleted(uint16_t aReason);
+  void OnWriteBatchCompleted(uint16_t aReason, bool aReconciliation);
 
  protected:
   const char* NotificationTopic() const override { return "cookie-changed"; }
@@ -91,13 +91,15 @@ class CookiePersistentStorage final : public CookieStorage,
   // OnWriteBatchCompleted() will eventually run.
   bool ExecuteWriteBatch(const nsTArray<RefPtr<Cookie>>& aRemovals,
                          const nsTArray<RefPtr<Cookie>>& aInsertions,
-                         const nsTArray<RefPtr<Cookie>>& aUpdates);
+                         const nsTArray<RefPtr<Cookie>>& aUpdates,
+                         bool aReconciliation);
 
   void InitDBConn();
   nsresult InitDBConnInternal();
 
   OpenDBResult TryInitDB(bool aRecreateDB);
-  OpenDBResult Read();
+  nsresult InitSchemaAndRead(bool aRecreateDB);
+  nsresult Read();
   void MoveUnpartitionedChipsCookies();
 
   void RecordValidationTelemetry();
