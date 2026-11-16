@@ -132,6 +132,25 @@ const OVERRIDE_NONE = 0;
 const OVERRIDE_NEW_PROFILE = 1;
 const OVERRIDE_NEW_MSTONE = 2;
 const OVERRIDE_NEW_BUILD_ID = 3;
+
+const WATERFOX_RELEASE_PREF = "browser.startup.homepage_override.waterfoxVersion";
+
+function recordWaterfoxRelease(override, oldMilestone) {
+  const current = AppConstants.WATERFOX_UPSTREAM_VERSION;
+  const previous = Services.prefs.getCharPref(WATERFOX_RELEASE_PREF, "");
+  if (previous && Services.vc.compare(current, previous) <= 0) {
+    return false;
+  }
+
+  Services.prefs.setCharPref(WATERFOX_RELEASE_PREF, current);
+  // Profiles without a recorded Waterfox version only have the Gecko milestone.
+  return (
+    !!previous ||
+    (override == OVERRIDE_NEW_MSTONE &&
+      Services.vc.compare(Services.appinfo.platformVersion, oldMilestone) > 0)
+  );
+}
+
 /**
  * Determines whether a home page override is needed.
  *
@@ -805,6 +824,7 @@ nsBrowserContentHandler.prototype = {
     var overridePage = "";
     var additionalPage = "";
     var willRestoreSession = false;
+    let showWaterfoxReleaseNotes = true;
     try {
       // Read the old value of homepage_override.mstone before
       // needHomepageOverride updates it, so that we can later add it to the
@@ -820,6 +840,12 @@ nsBrowserContentHandler.prototype = {
         "unknown"
       );
       override = needHomepageOverride();
+      if (AppConstants.MOZ_APP_NAME == "waterfox" && old_mstone != "ignore") {
+        showWaterfoxReleaseNotes = recordWaterfoxRelease(override, old_mstone);
+        if (showWaterfoxReleaseNotes && override == OVERRIDE_NONE) {
+          override = OVERRIDE_NEW_BUILD_ID;
+        }
+      }
       // An object to measure the progress of handleUpdateSuccess
       let progress = {
         updateFetched: false,
@@ -1044,6 +1070,14 @@ nsBrowserContentHandler.prototype = {
         }
       }
     } catch (ex) {}
+
+    if (
+      !showWaterfoxReleaseNotes &&
+      override != OVERRIDE_NEW_PROFILE &&
+      overridePage?.startsWith("https://www.waterfox.com/releases/")
+    ) {
+      overridePage = "";
+    }
 
     // formatURLPref might return "about:blank" if getting the pref fails
     if (overridePage == "about:blank") {
