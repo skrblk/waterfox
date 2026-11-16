@@ -39,13 +39,17 @@ class CookieDBWriteQueue final {
   void Update(Cookie* aCookie);
   void Remove(Cookie* aCookie);
 
-  bool IsIdle() const { return mPending.IsEmpty() && mFlushesInFlight == 0; }
+  bool IsIdle() const {
+    return !mNeedsReconciliation && mPending.IsEmpty() && mFlushesInFlight == 0;
+  }
+  bool NeedsReconciliation() const { return mNeedsReconciliation; }
 
   void Clear();
+  void RequestReconciliation();
 
   void FlushNow();
 
-  void OnFlushCompleted();
+  void OnFlushCompleted(bool aReconciled);
 
  private:
   FRIEND_TEST(TestCookieDBWriteQueue, Coalesce);
@@ -74,6 +78,7 @@ class CookieDBWriteQueue final {
 
   nsTHashMap<nsCStringHashKey, PendingOp> mPending;
   nsCOMPtr<nsITimer> mTimer;
+  bool mNeedsReconciliation = false;
   // Usually at most one: only the timer waits for the batch in flight.
   // FlushNow() dispatches unconditionally, because at shutdown a deferred
   // flush would come after the connection is already closing.
