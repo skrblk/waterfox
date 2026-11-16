@@ -351,7 +351,9 @@ nsresult AsyncExecuteStatements::notifyComplete() {
         mState = ERROR;
         // We cannot hold the DB mutex while calling notifyError.
         SQLiteMutexAutoUnlock unlockedScope(mDBMutex);
-        (void)notifyError(mozIStorageError::ERROR,
+        (void)notifyError(rv == NS_ERROR_FILE_NO_DEVICE_SPACE
+                              ? mozIStorageError::FULL
+                              : mozIStorageError::ERROR,
                           "Transaction failed to commit");
       }
     } else {
