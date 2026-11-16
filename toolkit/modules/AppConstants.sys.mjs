@@ -168,6 +168,12 @@ export var AppConstants = Object.freeze({
   MOZ_APP_DISPLAYNAME_DO_NOT_USE: "@MOZ_APP_DISPLAYNAME@",
   MOZ_APP_VERSION: "@MOZ_APP_VERSION@",
   MOZ_APP_VERSION_DISPLAY: "@MOZ_APP_VERSION_DISPLAY@",
+  get WATERFOX_UPSTREAM_VERSION() {
+    return this.MOZ_APP_VERSION_DISPLAY.replace(
+      /^(\d+\.\d+\.\d+)\.[a-z]+$/,
+      "$1"
+    );
+  },
   MOZ_BUILDID: "@MOZ_BUILDID@",
   MOZ_BUILD_APP: "@MOZ_BUILD_APP@",
   MOZ_MACBUNDLE_ID: "@MOZ_MACBUNDLE_ID@",
