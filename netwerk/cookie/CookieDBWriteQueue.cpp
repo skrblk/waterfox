@@ -113,8 +113,15 @@ void CookieDBWriteQueue::Remove(Cookie* aCookie) {
 }
 
 void CookieDBWriteQueue::Clear() {
+  mNeedsReconciliation = false;
   mPending.Clear();
   CancelTimer();
+}
+
+void CookieDBWriteQueue::RequestReconciliation() {
+  mNeedsReconciliation = true;
+  CancelTimer();
+  MaybeScheduleFlush();
 }
 
 void CookieDBWriteQueue::FlushNow() {
@@ -122,18 +129,25 @@ void CookieDBWriteQueue::FlushNow() {
   Flush();
 }
 
-void CookieDBWriteQueue::OnFlushCompleted() {
+void CookieDBWriteQueue::OnFlushCompleted(bool aReconciled) {
   MOZ_ASSERT(mFlushesInFlight > 0);
   --mFlushesInFlight;
 
+  if (aReconciled) {
+    mNeedsReconciliation = false;
+  }
   MaybeScheduleFlush();
 }
 
 void CookieDBWriteQueue::MaybeScheduleFlush() {
-  if (mPending.IsEmpty() || mTimer || mFlushesInFlight > 0) {
+  if (IsIdle() || mTimer || mFlushesInFlight > 0) {
     return;
   }
 
+  constexpr uint32_t kDiskFullRetryMs = 5000;
+  auto delay = mNeedsReconciliation
+                   ? kDiskFullRetryMs
+                   : StaticPrefs::network_cookie_db_flushIntervalMs();
   NS_NewTimerWithFuncCallback(
       getter_AddRefs(mTimer),
       [](nsITimer*, void* aClosure) {
@@ -141,8 +155,7 @@ void CookieDBWriteQueue::MaybeScheduleFlush() {
         self->mTimer = nullptr;
         self->Flush();
       },
-      this, StaticPrefs::network_cookie_db_flushIntervalMs(),
-      nsITimer::TYPE_ONE_SHOT, "CookieDBWriteQueue::Flush"_ns);
+      this, delay, nsITimer::TYPE_ONE_SHOT, "CookieDBWriteQueue::Flush"_ns);
 }
 
 void CookieDBWriteQueue::CancelTimer() {
@@ -153,7 +166,7 @@ void CookieDBWriteQueue::CancelTimer() {
 }
 
 void CookieDBWriteQueue::Flush() {
-  if (mPending.IsEmpty()) {
+  if (mPending.IsEmpty() && !mNeedsReconciliation) {
     return;
   }
 
@@ -184,7 +197,8 @@ void CookieDBWriteQueue::Flush() {
     }
   }
 
-  if (mStorage->ExecuteWriteBatch(removals, insertions, updates)) {
+  if (mStorage->ExecuteWriteBatch(removals, insertions, updates,
+                                  mNeedsReconciliation)) {
     ++mFlushesInFlight;
   } else {
     // Dispatching only fails when the connection or the statements are gone,
