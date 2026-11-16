@@ -364,21 +364,21 @@ class DBListenerErrorHandler : public mozIStorageStatementCallback {
 
  public:
   NS_IMETHOD HandleError(mozIStorageError* aError) override {
-    if (MOZ_LOG_TEST(gCookieLog, LogLevel::Warning)) {
-      int32_t result = -1;
-      aError->GetResult(&result);
+    int32_t result = -1;
+    aError->GetResult(&result);
+    const bool diskFull = result == mozIStorageError::FULL;
 
+    if (MOZ_LOG_TEST(gCookieLog, LogLevel::Warning)) {
       nsAutoCString message;
       aError->GetMessage(message);
       COOKIE_LOGSTRING(
           LogLevel::Warning,
           ("DBListenerErrorHandler::HandleError(): Error %d occurred while "
-           "performing operation '%s' with message '%s'; rebuilding database.",
+           "performing operation '%s' with message '%s'",
            result, GetOpType(), message.get()));
     }
 
-    // Rebuild the database.
-    mStorage->HandleCorruptDB();
+    mStorage->HandleDBWriteError(diskFull);
 
     return NS_OK;
   }
@@ -562,52 +562,35 @@ void CookiePersistentStorage::RemoveAllInternal() {
       rv = stmt->ExecuteAsync(mRemoveListener, getter_AddRefs(handle));
       MOZ_ASSERT(NS_SUCCEEDED(rv));
     } else {
-      // Recreate the database.
       COOKIE_LOGSTRING(LogLevel::Debug,
-                       ("RemoveAll(): corruption detected with rv 0x%" PRIx32,
+                       ("RemoveAll(): could not prepare DELETE, rv 0x%" PRIx32,
                         static_cast<uint32_t>(rv)));
-      HandleCorruptDB();
+      HandleDBWriteError(rv == NS_ERROR_FILE_NO_DEVICE_SPACE);
     }
   }
 }
 
-void CookiePersistentStorage::HandleCorruptDB() {
+void CookiePersistentStorage::HandleDBWriteError(bool aDiskFull) {
+  if (!mDBConn) {
+    return;
+  }
+
   COOKIE_LOGSTRING(
       LogLevel::Debug,
-      ("HandleCorruptDB(): CookieStorage %p has mCorruptFlag %u", this,
+      ("HandleDBWriteError(): CookieStorage %p has mCorruptFlag %u", this,
        static_cast<unsigned>(static_cast<CorruptFlag>(mCorruptFlag))));
 
   mWriteQueue->Clear();
 
-  // Mark the database corrupt, so the close listener can begin reconstructing
-  // it.
-  switch (mCorruptFlag) {
-    case OK: {
-      // Move to 'closing' state.
-      mCorruptFlag = CLOSING_FOR_REBUILD;
-
-      CleanupCachedStatements();
-      mDBConn->AsyncClose(mCloseListener);
-      CleanupDBConnection();
-      break;
-    }
-    case CLOSING_FOR_REBUILD: {
-      // We had an error while waiting for close completion. That's OK, just
-      // ignore it -- we're rebuilding anyway.
-      return;
-    }
-    case REBUILDING: {
-      // We had an error while rebuilding the DB. Game over. Close the database
-      // and let the close handler do nothing; then we'll move it out of the
-      // way.
-      CleanupCachedStatements();
-      if (mDBConn) {
-        mDBConn->AsyncClose(mCloseListener);
-      }
-      CleanupDBConnection();
-      break;
-    }
+  // On disk full, keep the last committed database and use memory for the
+  // rest of the session. A failed rebuild still goes through its cleanup path.
+  if (mCorruptFlag == OK && !aDiskFull) {
+    mCorruptFlag = CLOSING_FOR_REBUILD;
   }
+
+  CleanupCachedStatements();
+  mDBConn->AsyncClose(mCloseListener);
+  CleanupDBConnection();
 }
 
 void CookiePersistentStorage::RemoveCookieFromDB(Cookie* aCookie) {

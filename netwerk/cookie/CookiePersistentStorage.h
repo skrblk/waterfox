@@ -38,7 +38,7 @@ class CookiePersistentStorage final : public CookieStorage,
 
   static already_AddRefed<CookiePersistentStorage> Create();
 
-  void HandleCorruptDB();
+  void HandleDBWriteError(bool aDiskFull);
 
   void StaleCookies(const nsTArray<RefPtr<Cookie>>& aCookieList,
                     int64_t aCurrentTimeInUsec) override;
