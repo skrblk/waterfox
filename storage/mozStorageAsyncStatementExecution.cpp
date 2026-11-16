@@ -349,6 +349,11 @@ nsresult AsyncExecuteStatements::notifyComplete() {
                                                            mNativeConnection);
       if (NS_FAILED(rv)) {
         mState = ERROR;
+        if (mConnection->transactionInProgress(lockedScope,
+                                               mNativeConnection)) {
+          (void)mConnection->rollbackTransactionInternal(lockedScope,
+                                                         mNativeConnection);
+        }
         // We cannot hold the DB mutex while calling notifyError.
         SQLiteMutexAutoUnlock unlockedScope(mDBMutex);
         (void)notifyError(rv == NS_ERROR_FILE_NO_DEVICE_SPACE
@@ -519,16 +524,19 @@ AsyncExecuteStatements::Run() {
   if (statementsNeedTransaction()) {
     SQLiteMutexAutoLock lockedScope(mDBMutex);
     if (!mConnection->transactionInProgress(lockedScope, mNativeConnection)) {
-      if (NS_SUCCEEDED(mConnection->beginTransactionInternal(
-              lockedScope, mNativeConnection,
-              mozIStorageConnection::TRANSACTION_IMMEDIATE))) {
-        mHasTransaction = true;
+      nsresult rv = mConnection->beginTransactionInternal(
+          lockedScope, mNativeConnection,
+          mozIStorageConnection::TRANSACTION_IMMEDIATE);
+      if (NS_FAILED(rv)) {
+        mState = ERROR;
+        SQLiteMutexAutoUnlock unlockedScope(mDBMutex);
+        (void)notifyError(rv == NS_ERROR_FILE_NO_DEVICE_SPACE
+                              ? mozIStorageError::FULL
+                              : mozIStorageError::ERROR,
+                          "Transaction failed to begin");
+        return notifyComplete();
       }
-#ifdef DEBUG
-      else {
-        NS_WARNING("Unable to create a transaction for async execution.");
-      }
-#endif
+      mHasTransaction = true;
     }
   }
 
