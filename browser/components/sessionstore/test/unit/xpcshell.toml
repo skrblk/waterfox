@@ -25,6 +25,8 @@ skip-if = [
   "condprof", # Bug 1769154
 ]
 
+["test_recovery_tab_records.js"]
+
 ["test_session_schema.js"]
 support-files = [
   "data/sessionstore_complete.json",
@@ -41,3 +43,5 @@ skip-if = [
 ]
 
 ["test_startup_session_async.js"]
+
+["test_tab_state_cache.js"]
