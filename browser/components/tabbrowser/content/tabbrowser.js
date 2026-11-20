@@ -3850,6 +3850,9 @@
      *   for technical reasons, such as when an already existing group
      *   switches windows).
      *   Causes the group create UI to be displayed and telemetry events to be fired.
+     * @param {boolean} [options.noncontiguous]
+     *   Keep members in their current positions. Defaults to true for groups
+     *   created through the group editor.
      * @param {string} [options.telemetryUserCreateSource]
      *   The means by which the tab group was created.
      *   @see TabMetrics.METRIC_SOURCE for possible values.
@@ -3865,7 +3868,7 @@
         isAdoptingGroup = false,
         isUserTriggered = false,
         telemetryUserCreateSource = "unknown",
-        noncontiguous = false,
+        noncontiguous = isUserTriggered,
         collapsed = false,
         strict = false,
         allowlist = [],
@@ -3904,8 +3907,7 @@
         isAdoptingGroup,
         { noncontiguous: noncontiguous || isUserTriggered, strict, allowlist, blocklist }
       );
-      // The creation panel can choose scattered membership before any tabs
-      // are gathered. Committing its default choice retains native behavior.
+      // Wait for the creation panel to commit before gathering any tabs.
       group._pendingContiguousCreation = isUserTriggered && !noncontiguous;
       this.tabContainer.insertBefore(
         group,
