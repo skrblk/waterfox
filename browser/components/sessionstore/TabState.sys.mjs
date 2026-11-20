@@ -8,6 +8,9 @@ ChromeUtils.defineESModuleGetters(lazy, {
   HistoryTree: "resource://gre/modules/sessionstore/HistoryTree.sys.mjs",
   LinkedTabs: "resource:///modules/LinkedTabs.sys.mjs",
   PrivacyFilter: "resource://gre/modules/sessionstore/PrivacyFilter.sys.mjs",
+  PrivacyLevel: "resource://gre/modules/sessionstore/PrivacyLevel.sys.mjs",
+  SessionTabRecords:
+    "resource:///modules/sessionstore/SessionTabRecords.sys.mjs",
   TabAttributes: "resource:///modules/sessionstore/TabAttributes.sys.mjs",
   TabStateCache: "resource:///modules/sessionstore/TabStateCache.sys.mjs",
   sessionStoreLogger: "resource:///modules/sessionstore/SessionLogger.sys.mjs",
@@ -17,6 +20,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
  * Module that contains tab state collection methods.
  */
 class _TabState {
+  #diskRevisions = new WeakMap();
+
   /**
    * Processes a data update sent by the content script.
    */
@@ -121,7 +126,27 @@ class _TabState {
 
     // Copy data from the tab state cache only if the tab has fully finished
     // restoring. We don't want to overwrite data contained in __SS_data.
-    this.copyFromCache(browser.permanentKey, tabData, options);
+    const pendingSnapshot =
+      !options.includePrivateData &&
+      (tab.hasAttribute("pending") || !tab.linkedPanel) &&
+      lazy.TabStateCache.get(browser.permanentKey);
+    if (pendingSnapshot) {
+      // A discarded tab can be collected many times between content updates.
+      // Filter its content once for the current privacy level. Chrome properties
+      // such as its name, group and position are still collected for each save.
+      const privacyLevel = lazy.PrivacyLevel.privacyLevel;
+      let revision = this.#diskRevisions.get(pendingSnapshot);
+      if (!revision || revision.privacyLevel !== privacyLevel) {
+        const content = {};
+        this.copyFromCache(browser.permanentKey, content, options);
+        revision = { privacyLevel, content };
+        this.#diskRevisions.set(pendingSnapshot, revision);
+      }
+      Object.assign(tabData, revision.content);
+      lazy.SessionTabRecords.markUnloaded(tabData, revision);
+    } else {
+      this.copyFromCache(browser.permanentKey, tabData, options);
+    }
 
     // After copyFromCache() was called we check for properties that are kept
     // in the cache only while the tab is pending or restoring. Once that
@@ -219,10 +244,6 @@ class _TabState {
       }
 
       if (key === "history") {
-        // Make a shallow copy of the entries array. We (currently) don't update
-        // entries in place, so we don't have to worry about performing a deep
-        // copy.
-        tabData.entries = [...value.entries];
         tabData.historyTree = value.historyTree || null;
 
         if (value.hasOwnProperty("index")) {

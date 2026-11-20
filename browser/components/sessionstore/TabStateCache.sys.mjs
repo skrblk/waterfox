@@ -67,17 +67,16 @@ var TabStateCacheInternal = {
    *        The actual changed values per domain.
    */
   updatePartialStorageChange(data, change) {
-    if (!data.storage) {
-      data.storage = {};
-    }
-
-    let storage = data.storage;
+    let storage = (data.storage = { ...data.storage });
     for (let domain of Object.keys(change)) {
       if (!change[domain]) {
         // We were sent null in place of the change object, which means
         // we should delete session storage entirely for this domain.
         delete storage[domain];
       } else {
+        if (storage[domain]) {
+          storage[domain] = { ...storage[domain] };
+        }
         for (let key of Object.keys(change[domain])) {
           let value = change[domain][key];
           if (value === null) {
@@ -110,16 +109,14 @@ var TabStateCacheInternal = {
   updatePartialHistoryChange(data, change) {
     const kLastIndex = Number.MAX_SAFE_INTEGER - 1;
 
-    if (!data.history) {
-      data.history = { entries: [] };
-    }
-
-    let history = data.history;
+    let history = (data.history = { entries: [], ...data.history });
     for (let key of Object.keys(change)) {
       if (key == "entries") {
         if (change.fromIdx != kLastIndex) {
           let start = change.fromIdx + 1;
-          history.entries.splice(start, Infinity, ...change.entries);
+          history.entries = history.entries
+            .slice(0, start)
+            .concat(change.entries);
         }
       } else if (key != "fromIdx") {
         history[key] = change[key];
@@ -136,7 +133,8 @@ var TabStateCacheInternal = {
    *        The new data to be stored for the given permanent key.
    */
   update(permanentKey, newData) {
-    let data = this._data.get(permanentKey) || {};
+    // A recovery write may still be using the preceding snapshot.
+    let data = { ...this._data.get(permanentKey) };
 
     for (let key of Object.keys(newData)) {
       if (key == "storagechange") {

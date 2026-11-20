@@ -15,6 +15,11 @@ release. [Releases](https://github.com/skrblk/waterfox/releases) of this fork ar
 named after the upstream release they are built on plus a letter, and carry the
 changes as a patch series.
 
+- **Recovery saves reuse closed and unloaded tabs’ data.** Waterfox saves their
+  navigation history, form data, scroll position and session storage in separate
+  compressed files. Later recovery saves reuse those files while the contents
+  stay the same. Unloaded tabs keep their place, and closed tabs remain available
+  through Undo Close Tab. A clean shutdown writes a self-contained session.
 - **Startup release notes follow upstream Waterfox versions.** The changelog
   opens when the profile first advances to a newer upstream Waterfox release.
 - **Disk-full cookie writes preserve the database.** Waterfox retries saving
