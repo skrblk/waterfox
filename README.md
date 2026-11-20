@@ -19,14 +19,14 @@ changes as a patch series.
   opens when the profile first advances to a newer upstream Waterfox release.
 - **Disk-full cookie writes preserve the database.** Waterfox retries saving
   cookies when space returns. A startup schema upgrade can retry on reopening.
-- **Creating a colored group preserves nesting.** Native group membership no
+- **Creating a tab group preserves nesting.** Native group membership no
   longer removes a tab's tree parent. Nested relationships also survive
   ungrouping and session restoration.
-- **Colored groups support scattered positions and destination rules.** Groups
-  can keep tabs in their existing strip and tree positions without gathering
-  them physically. Strict groups keep newly opened tabs outside unless admitted
-  by optional URL allowlist and blocklist patterns, while keeping in-tab
-  navigations inside the group.
+- **Tab groups keep their members in place by default.** Creating
+  a group in the tab strip keeps its tabs in place by default. Clear **Keep
+  members in their own positions** to gather them together. Strict groups keep
+  newly opened tabs outside unless admitted by optional URL allowlist and
+  blocklist patterns, while keeping in-tab navigations inside the group.
 - **Tabs can be hard-linked to one live page.** Copy a tab as a linked entry,
   consolidate selected tabs onto one live document, or break a link into an
   independent copy while keeping separate strip, group, split-view, and tree

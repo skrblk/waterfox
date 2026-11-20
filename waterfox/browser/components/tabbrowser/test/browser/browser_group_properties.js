@@ -128,21 +128,27 @@ add_task(async function test_strict_group_initial_destination_and_navigation() {
   }
 });
 
-add_task(async function test_group_properties_panel_and_deferred_creation() {
+add_task(async function test_group_properties_panel_and_default_creation() {
   const original = new Set(gBrowser.tabs);
   try {
-    const tabs = groupPropertyTabs(3);
-    const group = gBrowser.addTabGroup([tabs[0], tabs[2]], {
-      insertBefore: tabs[0], isUserTriggered: true,
-    });
+    const tabs = groupPropertyTabs(5);
+    gBrowser.selectedTabs = [tabs[0], tabs[2]];
+    const menu = await openTabContextMenu(tabs[0]);
+    const newGroup = menu.querySelector("#context_moveTabToNewGroup");
+    const command = newGroup.hidden
+      ? menu.querySelector("#context_moveTabToGroupNewGroup")
+      : newGroup;
+    command.click();
+    menu.hidePopup();
     await TestUtils.waitForCondition(() => gBrowser.tabGroupMenu.panel.state == "open");
-    groupPropertyOrder(tabs, tabs, "Creation allows choosing properties before gathering");
+    const group = tabs[0].group;
+    is(tabs[2].group, group, "Both selected tabs join the group");
+    is(tabs[1].group, null, "The intervening tab stays outside the group");
+    groupPropertyOrder(tabs, tabs, "Opening the group editor preserves tab order");
     const control = document.getElementById("group-properties-scattered");
     await TestUtils.waitForCondition(() => !!control.label);
     ok(control.label.includes("positions"), "The property has a visible localized label");
-    ok(!control.checked, "Default property remains contiguous");
-    control.checked = true;
-    control.dispatchEvent(new Event("change", { bubbles: true }));
+    ok(control.checked, "Keep members in their own positions starts checked");
     const strict = document.getElementById("group-properties-strict");
     strict.checked = true;
     strict.dispatchEvent(new Event("change", { bubbles: true }));
@@ -154,10 +160,16 @@ add_task(async function test_group_properties_panel_and_deferred_creation() {
     document.getElementById("group-properties-apply").click();
     is(group.allowlist.length, 2, "Invalid rule preserves prior policy");
     ok(!document.getElementById("group-properties-error").hidden, "Invalid input has visible feedback");
-    gBrowser.tabGroupMenu.close();
+    document.getElementById("tab-group-editor-button-create").click();
     await TestUtils.waitForCondition(() => gBrowser.tabGroupMenu.panel.state == "closed");
     ok(group.noncontiguous && group.strict, "Properties remain enabled after committing creation");
-    groupPropertyOrder(tabs, tabs, "Choosing scattered creation never gathers members");
+    groupPropertyOrder(tabs, tabs, "Accepting the default leaves members in place");
+
+    const addMenu = await openTabContextMenu(tabs[4]);
+    addMenu.querySelector(`#context_moveTabToGroup [tab-group-id="${group.id}"]`).click();
+    addMenu.hidePopup();
+    is(tabs[4].group, group, "The existing group accepts the new member");
+    groupPropertyOrder(tabs, tabs, "Adding to the group leaves every tab in place");
   } finally {
     await cleanupGroupProperties(original);
   }
@@ -250,18 +262,77 @@ add_task(async function test_scattered_split_group_move_close_and_pin() {
   }
 });
 
-add_task(async function test_default_creation_still_gathers_on_commit() {
+add_task(async function test_opt_out_gathers_group_members() {
+  const original = new Set(gBrowser.tabs);
+  try {
+    const tabs = groupPropertyTabs(5);
+    const group = gBrowser.addTabGroup([tabs[0], tabs[2]], { insertBefore: tabs[0], isUserTriggered: true });
+    await TestUtils.waitForCondition(() => gBrowser.tabGroupMenu.panel.state == "open");
+    const control = document.getElementById("group-properties-scattered");
+    control.click();
+    groupPropertyOrder(tabs, tabs, "The editor waits for confirmation before gathering members");
+    document.getElementById("tab-group-editor-button-create").click();
+    await TestUtils.waitForCondition(() => gBrowser.tabGroupMenu.panel.state == "closed");
+    ok(!group.noncontiguous && !group.strict, "Unchecking the position option creates a contiguous group");
+    group.addTabs([tabs[4]]);
+    groupPropertyOrder(tabs, [tabs[0], tabs[2], tabs[4], tabs[1], tabs[3]],
+      "Both initial and subsequently added members gather under the header");
+    gBrowser.tabGroupMenu.openEditModal(group);
+    await TestUtils.waitForCondition(() => gBrowser.tabGroupMenu.panel.state == "open");
+    ok(!control.checked, "Reopening the group editor shows the saved opt-out");
+  } finally {
+    await cleanupGroupProperties(original);
+  }
+});
+
+add_task(async function test_cancel_contiguous_creation_keeps_tab_order() {
   const original = new Set(gBrowser.tabs);
   try {
     const tabs = groupPropertyTabs(3);
-    const group = gBrowser.addTabGroup([tabs[0], tabs[2]], { insertBefore: tabs[0], isUserTriggered: true });
+    const group = gBrowser.addTabGroup([tabs[0], tabs[2]], {
+      insertBefore: tabs[0], isUserTriggered: true, noncontiguous: false,
+    });
     await TestUtils.waitForCondition(() => gBrowser.tabGroupMenu.panel.state == "open");
-    gBrowser.tabGroupMenu.close();
-    await TestUtils.waitForCondition(() => gBrowser.tabGroupMenu.panel.state == "closed");
-    ok(!group.noncontiguous && !group.strict, "New group defaults stay unchanged");
-    groupPropertyOrder(tabs, [tabs[0], tabs[2], tabs[1]], "Default committed group gathers tabs");
+    const control = document.getElementById("group-properties-scattered");
+    ok(!control.checked, "An explicit contiguous request opens unchecked");
+    control.click();
+    await control.updateComplete;
+    control.click();
+    document.getElementById("tab-group-editor-button-cancel").click();
+    await TestUtils.waitForCondition(() => !group.isConnected);
+    groupPropertyOrder(tabs, tabs, "Canceling creation keeps the original tab order");
+    ok(tabs.every(tab => !tab.group), "Canceling removes the draft group");
   } finally {
     await cleanupGroupProperties(original);
+  }
+});
+
+add_task(async function test_contiguous_and_legacy_group_restore() {
+  const { SessionStore } = ChromeUtils.importESModule("resource:///modules/sessionstore/SessionStore.sys.mjs");
+  const win = await BrowserTestUtils.openNewBrowserWindow();
+  try {
+    const groups = [
+      { id: "saved-contiguous", noncontiguous: false },
+      { id: "legacy-contiguous" },
+    ];
+    const state = {
+      selected: 1,
+      groups: groups.map(group => ({ name: group.id, color: "blue", collapsed: false, ...group })),
+      tabs: groups.flatMap(group => [0, 1].map(index => ({
+        entries: [{ url: `about:blank#${group.id}-${index}` }], index: 1, groupId: group.id,
+      }))),
+    };
+    const restored = BrowserTestUtils.waitForEvent(win, "SSWindowRestored");
+    SessionStore.setWindowState(win, JSON.stringify({ windows: [state] }), true);
+    await restored;
+    for (const { id } of groups) {
+      const group = win.gBrowser.getTabGroupById(id);
+      ok(!group.noncontiguous, `${id} restores contiguous membership`);
+      is(group.tabs.length, 2, `${id} restores both members`);
+      ok(group.tabs.every(tab => tab.parentElement == group), `${id} retains its native group container`);
+    }
+  } finally {
+    await BrowserTestUtils.closeWindow(win);
   }
 });
 
