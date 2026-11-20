@@ -416,8 +416,9 @@
       this.#panel = this.querySelector("panel");
       this.#nameField = this.querySelector("#tab-group-name");
       this.querySelector("#group-properties-scattered").addEventListener("change", event => {
-        if (this.activeGroup) {
-          this.activeGroup._pendingContiguousCreation = false;
+        if (this.createMode && this.activeGroup) {
+          this.activeGroup._pendingContiguousCreation = !event.target.checked;
+        } else if (this.activeGroup) {
           this.activeGroup.noncontiguous = event.target.checked;
         }
       });

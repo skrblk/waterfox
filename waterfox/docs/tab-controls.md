@@ -16,14 +16,15 @@ to top level.
 
 The tab-group menu provides two independent group properties:
 
-- **Keep tabs in their current positions** (`group.noncontiguous`) tracks logical
-  membership under one group header and color without gathering members into a
-  contiguous block. Interleaved non-member tabs keep their strip and tree
-  positions across grouping, collapse/expand, group close, undo-close, window
-  adoption, and session restoration. Dropping tabs onto a scattered group's
-  header adds them in place. Extracting a middle tab from a contiguous group
-  into a scattered group converts the former group to scattered mode rather than
-  reordering remaining tabs.
+- **Keep members in their own positions** (`group.noncontiguous`) is checked
+  when creating a group in the tab strip. Tabs added to the group stay in place
+  and share its header and color. Clear the checkbox to gather them together.
+  Existing groups reopen with their saved setting. Interleaved non-member tabs
+  keep their strip and tree positions across grouping, collapse/expand, group
+  close, undo-close, window adoption, and session restoration. Dropping tabs
+  onto a scattered group's header adds them in place. Extracting a middle tab
+  from a contiguous group into a scattered group converts the former group to
+  scattered mode so its remaining tabs keep their positions.
 - **Keep newly opened tabs outside this group** (`group.strict`) evaluates only
   newly opened related tabs against optional **Allowed URLs** and **Blocked
   URLs** (`TabGroupPolicy.sys.mjs`). Navigations inside an existing member stay
