@@ -15,6 +15,12 @@ release. [Releases](https://github.com/skrblk/waterfox/releases) of this fork ar
 named after the upstream release they are built on plus a letter, and carry the
 changes as a patch series.
 
+- **Tree-tab strip updates run in a single pass and coalesce bulk operations.**
+  Full strip projection computes tree levels, descendant counts, and subtree
+  sound indicators in one linear pass, skips redundant DOM and CSS writes on
+  unchanged rows, avoids full repaints when vertical scroll height changes
+  without a sidebar width change, and coalesces multi-tab closes and moves into
+  a single render pass.
 - **Closed tree-tab tracking avoids full closed-tab state clones.** Closing a
   tree branch collects live tab states directly instead of JSON round-tripping
   them, and pruning closed tree sets reads lightweight closed-tab metadata
