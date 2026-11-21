@@ -481,7 +481,9 @@ export const TreeTabsStore = {
       const siblingIndex = siblings.indexOf(tab);
       let state = null;
       try {
-        state = JSON.parse(lazy.SessionStore.getTabState(tab));
+        state = lazy.SessionStore.collectTabStateObject
+          ? lazy.SessionStore.collectTabStateObject(tab)
+          : JSON.parse(lazy.SessionStore.getTabState(tab));
       } catch {}
       return {
         guid: this._getTabGuid(tab, { create: true }),
@@ -516,7 +518,9 @@ export const TreeTabsStore = {
   _getClosedTabsByGuid(window) {
     let closedTabs = [];
     try {
-      closedTabs = lazy.SessionStore.getClosedTabDataForWindow(window);
+      closedTabs = lazy.SessionStore.getClosedTabSummariesForWindow
+        ? lazy.SessionStore.getClosedTabSummariesForWindow(window)
+        : lazy.SessionStore.getClosedTabDataForWindow(window);
     } catch {}
     const closedByGuid = new Map();
     for (const closed of closedTabs) {
@@ -593,13 +597,19 @@ export const TreeTabsStore = {
   },
 
   _getClosedTreeSetUndoData() {
-    const closedTabs = lazy.SessionStore.getClosedTabDataFromClosedWindows();
+    const closedTabs = lazy.SessionStore.getClosedTabSummariesFromClosedWindows
+      ? lazy.SessionStore.getClosedTabSummariesFromClosedWindows()
+      : lazy.SessionStore.getClosedTabDataFromClosedWindows();
     const restoringSetIds = new Set();
     for (const isPrivate of [false, true]) {
       for (const window of lazy.SessionStore.getWindows({
         private: isPrivate,
       })) {
-        closedTabs.push(...lazy.SessionStore.getClosedTabDataForWindow(window));
+        closedTabs.push(
+          ...(lazy.SessionStore.getClosedTabSummariesForWindow
+            ? lazy.SessionStore.getClosedTabSummariesForWindow(window)
+            : lazy.SessionStore.getClosedTabDataForWindow(window))
+        );
         for (const tab of this._getWindowTabs(window)) {
           if (this._isTabRestorePending(tab)) {
             restoringSetIds.add(this._readTabJSON(tab, CLOSED_TREE_SET_ID_KEY));
@@ -1225,7 +1235,12 @@ export const TreeTabsStore = {
         skipAnimation: true,
       });
       if (this._pendingClosedTreeRestores.get(window) === restore) {
-        lazy.SessionStore.setTabState(tab, entry.state);
+        lazy.SessionStore.setTabState(tab, {
+          ...entry.state,
+          ...(entry.state.extData
+            ? { extData: { ...entry.state.extData } }
+            : {}),
+        });
       }
     }
     return tab;
