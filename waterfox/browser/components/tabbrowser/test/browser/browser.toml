@@ -63,6 +63,8 @@ tags = "vertical-tabs"
 
 ["browser_tree_tabs_bookmarks.js"]
 
+["browser_tree_tabs_closed_set_perf.js"]
+
 ["browser_tree_tabs_collapse.js"]
 
 ["browser_tree_tabs_context_menu.js"]

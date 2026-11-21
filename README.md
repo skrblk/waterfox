@@ -15,6 +15,10 @@ release. [Releases](https://github.com/skrblk/waterfox/releases) of this fork ar
 named after the upstream release they are built on plus a letter, and carry the
 changes as a patch series.
 
+- **Closed tree-tab tracking avoids full closed-tab state clones.** Closing a
+  tree branch collects live tab states directly instead of JSON round-tripping
+  them, and pruning closed tree sets reads lightweight closed-tab metadata
+  summaries instead of deep-cloning every closed tab's history and icons.
 - **Recovery checkpoints compact saved groups, icons, and repeated policies.**
   Closing unloaded tabs and saving tab groups release stale closing markers so
   their histories move out of the hot recovery checkpoint immediately. Large tab
