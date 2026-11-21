@@ -15,6 +15,12 @@ release. [Releases](https://github.com/skrblk/waterfox/releases) of this fork ar
 named after the upstream release they are built on plus a letter, and carry the
 changes as a patch series.
 
+- **Recovery checkpoints compact saved groups, icons, and repeated policies.**
+  Closing unloaded tabs and saving tab groups release stale closing markers so
+  their histories move out of the hot recovery checkpoint immediately. Large tab
+  icons, repeated serialized security policies, and principals are deduplicated
+  on disk and shared in memory, and restarts reuse existing record files without
+  rewriting them.
 - **Recovery saves reuse closed and unloaded tabs’ data.** Waterfox saves their
   navigation history, form data, scroll position and session storage in separate
   compressed files. Later recovery saves reuse those files while the contents
