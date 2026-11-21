@@ -39,6 +39,42 @@ const PREF_EXPAND_NATIVE_GROUP =
 const TAB_DROP_TYPE = "application/x-moz-tabbrowser-tab";
 const RESTORE_RETRY_TIMEOUT_MS = 10000;
 
+function setAttrIfChanged(element, name, value) {
+  if (!element) {
+    return;
+  }
+  if (value == null) {
+    if (element.hasAttribute(name)) {
+      element.removeAttribute(name);
+    }
+    return;
+  }
+  const next = String(value);
+  if (element.getAttribute(name) !== next) {
+    element.setAttribute(name, next);
+  }
+}
+
+function toggleAttrIfChanged(element, name, force) {
+  if (!element) {
+    return;
+  }
+  const want = Boolean(force);
+  if (element.hasAttribute(name) !== want) {
+    element.toggleAttribute(name, want);
+  }
+}
+
+function setStylePropIfChanged(element, name, value) {
+  if (!element) {
+    return;
+  }
+  const next = String(value);
+  if (element.style.getPropertyValue(name) !== next) {
+    element.style.setProperty(name, next);
+  }
+}
+
 const TREE_CONTEXT_MENU = {
   separator: "context_treeTabCommandsSeparator",
   items: [
@@ -1220,6 +1256,9 @@ function createTreeTabsController(window) {
     _stickyFrame: null,
     _stickyEdgeFrame: null,
     _stickyOverflow: false,
+    _lastObservedBoxWidth: null,
+    _tabContentCache: new WeakMap(),
+    _tabDisclosureCache: new WeakMap(),
 
     init() {
       if (this._initialized) {
@@ -1302,8 +1341,17 @@ function createTreeTabsController(window) {
 
       if (this._verticalTabsBox) {
         this._resizeObserver = new window.ResizeObserver(() => {
-          if (this._isEnabled()) {
+          if (!this._isEnabled()) {
+            return;
+          }
+          const width = Math.round(
+            this._verticalTabsBox?.getBoundingClientRect().width || 0
+          );
+          if (width !== this._lastObservedBoxWidth) {
+            this._lastObservedBoxWidth = width;
             this._updateAllTabs();
+          } else {
+            this._scheduleStickyTabs();
           }
         });
         this._resizeObserver.observe(this._verticalTabsBox);
@@ -2660,24 +2708,27 @@ function createTreeTabsController(window) {
 
     // A parent advertises the audio state of its subtree, so a collapsed
     // tree still shows that something inside it is playing or muted.
-    _updateTabSoundIndicator(
-      tab,
-      descendants = lazy.TreeTabsService.getDescendants(tab)
-    ) {
+    _updateTabSoundIndicator(tab, descendants = null, soundState = null) {
       let hasSound = false;
       let hasMuted = false;
-      for (const descendant of descendants) {
-        if (descendant.hasAttribute("muted")) {
-          hasMuted = true;
-        } else if (descendant.hasAttribute("soundplaying")) {
-          hasSound = true;
-        }
-        if (hasSound && hasMuted) {
-          break;
+      if (soundState) {
+        hasSound = soundState.hasSound;
+        hasMuted = soundState.hasMuted;
+      } else {
+        descendants ??= lazy.TreeTabsService.getDescendants(tab);
+        for (const descendant of descendants) {
+          if (descendant.hasAttribute("muted")) {
+            hasMuted = true;
+          } else if (descendant.hasAttribute("soundplaying")) {
+            hasSound = true;
+          }
+          if (hasSound && hasMuted) {
+            break;
+          }
         }
       }
-      tab.toggleAttribute("data-tree-has-sound-member", hasSound);
-      tab.toggleAttribute("data-tree-has-muted-member", hasMuted);
+      toggleAttrIfChanged(tab, "data-tree-has-sound-member", hasSound);
+      toggleAttrIfChanged(tab, "data-tree-has-muted-member", hasMuted);
     },
 
     // An extension changed openerTabId on an existing tab; mirror the new
@@ -3348,7 +3399,10 @@ function createTreeTabsController(window) {
       const tabsToClose = this._getTreeContextTabs(roots, {
         descendantsOnly,
       }).filter(tab => tab && !tab.closing);
-      this._withClosedTreeSet(tabsToClose, () => {
+      const hasBeforeUnload = tabsToClose.some(tab =>
+        window.gBrowser._hasBeforeUnload?.(tab)
+      );
+      const closeRoots = () => {
         for (const root of roots) {
           if (descendantsOnly) {
             lazy.TreeTabsService.closeDescendants(root);
@@ -3356,7 +3410,17 @@ function createTreeTabsController(window) {
             lazy.TreeTabsService.closeTree(root);
           }
         }
-        this._removeTreeTabs(tabsToClose);
+      };
+      this._withClosedTreeSet(tabsToClose, () => {
+        if (hasBeforeUnload) {
+          this._withFinalTreeRender(closeRoots);
+          this._removeTreeTabs(tabsToClose);
+          return;
+        }
+        this._withFinalTreeRender(() => {
+          closeRoots();
+          this._removeTreeTabs(tabsToClose);
+        });
       });
     },
 
@@ -3543,6 +3607,150 @@ function createTreeTabsController(window) {
       return false;
     },
 
+    _getTabContent(tab) {
+      let content = this._tabContentCache.get(tab);
+      if (!content?.isConnected) {
+        content = tab.querySelector(".tab-content");
+        if (content) {
+          this._tabContentCache.set(tab, content);
+        }
+      }
+      return content;
+    },
+
+    _getTabDisclosure(tab) {
+      let disclosure = this._tabDisclosureCache.get(tab);
+      if (!disclosure?.isConnected) {
+        disclosure = tab.querySelector(".tab-tree-disclosure");
+        if (disclosure) {
+          this._tabDisclosureCache.set(tab, disclosure);
+        }
+      }
+      return disclosure;
+    },
+
+    _buildTreeRenderSnapshot(tabs) {
+      const service = lazy.TreeTabsService;
+      const parentByTab = new Map();
+      const childrenByTab = new Map();
+      const levelByTab = new Map();
+      const collapsedByTab = new Map();
+      const descendantCountByTab = new Map();
+      const soundByTab = new Map();
+
+      for (const tab of tabs) {
+        parentByTab.set(tab, service.getParent(tab));
+        childrenByTab.set(tab, service.getChildren(tab));
+        collapsedByTab.set(tab, service.isCollapsed(tab));
+      }
+
+      const resolveLevel = tab => {
+        if (levelByTab.has(tab)) {
+          return levelByTab.get(tab);
+        }
+        const chain = [];
+        const seen = new Set();
+        let cursor = tab;
+        let baseLevel = 0;
+        while (cursor && !seen.has(cursor)) {
+          if (levelByTab.has(cursor)) {
+            baseLevel = levelByTab.get(cursor);
+            break;
+          }
+          seen.add(cursor);
+          chain.push(cursor);
+          const parent = parentByTab.has(cursor)
+            ? parentByTab.get(cursor)
+            : service.getParent(cursor);
+          if (!parent) {
+            baseLevel = 0;
+            break;
+          }
+          cursor = parent;
+        }
+        for (let i = chain.length - 1; i >= 0; i--) {
+          baseLevel = i === chain.length - 1 && !parentByTab.get(chain[i])
+            ? 0
+            : baseLevel + 1;
+          levelByTab.set(chain[i], baseLevel);
+        }
+        return levelByTab.get(tab) ?? 0;
+      };
+
+      const computingSubtree = new Set();
+      const resolveSubtree = tab => {
+        if (descendantCountByTab.has(tab)) {
+          return;
+        }
+        if (computingSubtree.has(tab)) {
+          descendantCountByTab.set(tab, 0);
+          soundByTab.set(tab, { hasSound: false, hasMuted: false });
+          return;
+        }
+        computingSubtree.add(tab);
+        const children = childrenByTab.get(tab) || service.getChildren(tab);
+        let count = 0;
+        let hasSound = false;
+        let hasMuted = false;
+        for (const child of children) {
+          resolveSubtree(child);
+          count += 1 + (descendantCountByTab.get(child) || 0);
+          if (child.hasAttribute("muted")) {
+            hasMuted = true;
+          } else if (child.hasAttribute("soundplaying")) {
+            hasSound = true;
+          }
+          const childSound = soundByTab.get(child);
+          if (childSound?.hasMuted) {
+            hasMuted = true;
+          }
+          if (childSound?.hasSound) {
+            hasSound = true;
+          }
+        }
+        computingSubtree.delete(tab);
+        descendantCountByTab.set(tab, count);
+        soundByTab.set(tab, { hasSound, hasMuted });
+      };
+
+      for (const tab of tabs) {
+        resolveLevel(tab);
+        resolveSubtree(tab);
+      }
+
+      const getDescendants = root => {
+        const descendants = [];
+        const stack = [...(childrenByTab.get(root) || [])].reverse();
+        const visited = new Set([root]);
+        while (stack.length) {
+          const current = stack.pop();
+          if (!current || visited.has(current)) {
+            continue;
+          }
+          visited.add(current);
+          descendants.push(current);
+          const children =
+            childrenByTab.get(current) || service.getChildren(current);
+          for (let i = children.length - 1; i >= 0; i--) {
+            stack.push(children[i]);
+          }
+        }
+        return descendants;
+      };
+
+      return {
+        enabled: this._isEnabled(),
+        verticalMode: Boolean(this._tabContainer?.verticalMode),
+        parentByTab,
+        childrenByTab,
+        levelByTab,
+        collapsedByTab,
+        descendantCountByTab,
+        soundByTab,
+        getDescendants,
+      };
+    },
+
     _updateAllTabs() {
       if (this._deferTreeRender()) {
         return;
@@ -3551,17 +3759,21 @@ function createTreeTabsController(window) {
       const indentPx = Services.prefs.getIntPref(PREF_INDENT_PX, 16);
       // Feed the per level indent into the stylesheet variable so the pref
       // drives the visual step, not just the depth clamp below.
-      this._verticalTabsBox?.style.setProperty(
+      setStylePropIfChanged(
+        this._verticalTabsBox,
         "--tree-indent-unit",
         `${indentPx}px`
       );
       const containerWidth =
         this._verticalTabsBox?.getBoundingClientRect().width || 250;
+      this._lastObservedBoxWidth = Math.round(containerWidth);
       const minTabContentWidth = 120;
       const maxIndent = Math.max(0, containerWidth - minTabContentWidth);
       const maxVisualLevel = Math.floor(maxIndent / indentPx);
-      for (const tab of window.gBrowser.tabs) {
-        this._updateTab(tab, indentPx, maxVisualLevel);
+      const tabs = window.gBrowser.tabs;
+      const snapshot = this._buildTreeRenderSnapshot(tabs);
+      for (const tab of tabs) {
+        this._updateTab(tab, indentPx, maxVisualLevel, snapshot);
       }
       this._updateHiddenTabs();
     },
@@ -3574,12 +3786,14 @@ function createTreeTabsController(window) {
       this._tabContainer?._invalidateCachedVisibleTabs?.();
     },
 
-    _updateTab(tab, indentPx, maxVisualLevel) {
+    _updateTab(tab, indentPx, maxVisualLevel, snapshot = null) {
       if (!tab || this._deferTreeRender()) {
         return;
       }
 
-      const level = lazy.TreeTabsService.getLevel(tab);
+      const level = snapshot
+        ? (snapshot.levelByTab.get(tab) ?? 0)
+        : lazy.TreeTabsService.getLevel(tab);
       const maxLevel =
         maxVisualLevel ??
         Math.floor(
@@ -3589,62 +3803,73 @@ function createTreeTabsController(window) {
           ) / (indentPx ?? Services.prefs.getIntPref(PREF_INDENT_PX, 16))
         );
       const clampedLevel = Math.min(level, maxLevel);
-      tab.dataset.treeLevel = String(level);
-      tab.style.setProperty("--tree-level", clampedLevel);
+      setAttrIfChanged(tab, "data-tree-level", level);
+      setStylePropIfChanged(tab, "--tree-level", clampedLevel);
 
       // The pair's wrapper takes the indent of its tree-bearing first pane;
       // the panes themselves stay flush inside it.
       const wrapper = tab.splitview;
       if (wrapper && wrapper.tabs?.[0] == tab) {
-        wrapper.dataset.treeLevel = String(level);
-        wrapper.style.setProperty("--tree-level", clampedLevel);
+        setAttrIfChanged(wrapper, "data-tree-level", level);
+        setStylePropIfChanged(wrapper, "--tree-level", clampedLevel);
       }
 
-      const parent = lazy.TreeTabsService.getParent(tab);
-      if (parent?.linkedPanel) {
-        tab.dataset.treeParent = parent.linkedPanel;
+      const parent = snapshot
+        ? snapshot.parentByTab.get(tab)
+        : lazy.TreeTabsService.getParent(tab);
+      setAttrIfChanged(tab, "data-tree-parent", parent?.linkedPanel || null);
+
+      const children = snapshot
+        ? snapshot.childrenByTab.get(tab) || []
+        : lazy.TreeTabsService.getChildren(tab);
+      setAttrIfChanged(
+        tab,
+        "data-tree-has-children",
+        children.length ? "true" : null
+      );
+
+      const collapsed = snapshot
+        ? Boolean(snapshot.collapsedByTab.get(tab))
+        : lazy.TreeTabsService.isCollapsed(tab);
+      let descendants = null;
+      if (snapshot) {
+        this._updateTabSoundIndicator(tab, null, snapshot.soundByTab.get(tab));
       } else {
-        tab.removeAttribute("data-tree-parent");
+        descendants = lazy.TreeTabsService.getDescendants(tab);
+        this._updateTabSoundIndicator(tab, descendants);
       }
+      this._updateTabDisclosure(tab, !!children.length, collapsed, snapshot);
 
-      const children = lazy.TreeTabsService.getChildren(tab);
-      if (children.length) {
-        tab.dataset.treeHasChildren = "true";
-      } else {
-        tab.removeAttribute("data-tree-has-children");
-      }
-
-      const descendants = lazy.TreeTabsService.getDescendants(tab);
-      this._updateTabSoundIndicator(tab, descendants);
-      const collapsed = lazy.TreeTabsService.isCollapsed(tab);
-      this._updateTabDisclosure(tab, !!children.length, collapsed);
-
-      const tabContent = tab.querySelector(".tab-content");
+      const tabContent = this._getTabContent(tab);
       if (collapsed) {
-        tab.dataset.treeCollapsed = "true";
-        tabContent?.setAttribute(
-          "data-tree-counter",
-          String(descendants.length)
-        );
+        const descendantCount = snapshot
+          ? snapshot.descendantCountByTab.get(tab) ?? 0
+          : descendants.length;
+        setAttrIfChanged(tab, "data-tree-collapsed", "true");
+        setAttrIfChanged(tabContent, "data-tree-counter", descendantCount);
       } else {
-        tab.removeAttribute("data-tree-collapsed");
-        tabContent?.removeAttribute("data-tree-counter");
+        setAttrIfChanged(tab, "data-tree-collapsed", null);
+        setAttrIfChanged(tabContent, "data-tree-counter", null);
       }
-      this._updateUserStickyTab(tab);
-      this._updateTabTooltip(tab, descendants, level);
+      this._updateUserStickyTab(tab, snapshot);
+      if (collapsed && !descendants && snapshot) {
+        descendants = snapshot.getDescendants(tab);
+      }
+      this._updateTabTooltip(tab, descendants, level, collapsed, snapshot);
     },
 
-    _updateUserStickyTab(tab) {
+    _updateUserStickyTab(tab, snapshot = null) {
       if (!tab) {
         return;
       }
       const enabled = !!(
-        this._isEnabled() &&
-        this._tabContainer?.verticalMode &&
+        (snapshot ? snapshot.enabled : this._isEnabled()) &&
+        (snapshot ? snapshot.verticalMode : this._tabContainer?.verticalMode) &&
         !tab.pinned &&
         !tab.closing
       );
-      tab.toggleAttribute(
+      toggleAttrIfChanged(
+        tab,
         "data-tree-user-sticky",
         enabled && lazy.TreeTabsService.isSticky(tab)
       );
@@ -3652,26 +3877,27 @@ function createTreeTabsController(window) {
         const wrapperSticky =
           enabled &&
           tab.splitview.tabs.some(pane => lazy.TreeTabsService.isSticky(pane));
-        tab.splitview.toggleAttribute("data-tree-user-sticky", wrapperSticky);
+        toggleAttrIfChanged(tab.splitview, "data-tree-user-sticky", wrapperSticky);
       }
     },
 
-    _updateTabDisclosure(tab, hasChildren, collapsed) {
-      const available =
-        hasChildren && !tab.pinned && this._tabContainer?.verticalMode;
-      if (available) {
-        tab.setAttribute("aria-expanded", String(!collapsed));
-      } else {
-        tab.removeAttribute("aria-expanded");
-      }
-      const disclosure = tab.querySelector(".tab-tree-disclosure");
+    _updateTabDisclosure(tab, hasChildren, collapsed, snapshot = null) {
+      const verticalMode = snapshot
+        ? snapshot.verticalMode
+        : this._tabContainer?.verticalMode;
+      const available = hasChildren && !tab.pinned && verticalMode;
+      setAttrIfChanged(tab, "aria-expanded", available ? !collapsed : null);
+      const disclosure = this._getTabDisclosure(tab);
       if (!disclosure) {
         return;
       }
-      disclosure.hidden = !available;
+      const wantHidden = !available;
+      if (disclosure.hidden !== wantHidden) {
+        disclosure.hidden = wantHidden;
+      }
       if (!available) {
-        disclosure.removeAttribute("aria-expanded");
-        disclosure.removeAttribute("aria-label");
+        setAttrIfChanged(disclosure, "aria-expanded", null);
+        setAttrIfChanged(disclosure, "aria-label", null);
       } else if (
         disclosure.getAttribute("aria-expanded") != String(!collapsed)
       ) {
@@ -3682,12 +3908,13 @@ function createTreeTabsController(window) {
 
     _updateTabDisclosureLabel(
       tab,
-      disclosure = tab.querySelector(".tab-tree-disclosure")
+      disclosure = this._getTabDisclosure(tab)
     ) {
       if (!disclosure || disclosure.hidden) {
         return;
       }
-      disclosure.setAttribute(
+      setAttrIfChanged(
+        disclosure,
         "aria-label",
         lazy.l10n.formatValueSync(
           disclosure.getAttribute("aria-expanded") == "false"
@@ -3698,7 +3925,13 @@ function createTreeTabsController(window) {
       );
     },
 
-    _updateTabTooltip(tab, descendants, level) {
+    _updateTabTooltip(
+      tab,
+      descendants = null,
+      level = undefined,
+      collapsed = undefined,
+      snapshot = null
+    ) {
       if (this._deferTreeRender()) {
         return;
       }
@@ -3706,26 +3939,43 @@ function createTreeTabsController(window) {
       let tooltip;
       if (logicalTab != tab) {
         tooltip = logicalTab?._treeDescendantsTooltip;
-      } else if (lazy.TreeTabsService.isCollapsed(tab)) {
-        descendants ??= lazy.TreeTabsService.getDescendants(tab);
-        level ??= lazy.TreeTabsService.getLevel(tab);
-        tooltip = descendants
-          .map(descendant => {
-            const relativeLevel =
-              lazy.TreeTabsService.getLevel(descendant) - level;
-            return `${"  ".repeat(relativeLevel)}${descendant.label}`;
-          })
-          .join("\n");
+      } else {
+        const isCollapsed =
+          collapsed !== undefined
+            ? collapsed
+            : lazy.TreeTabsService.isCollapsed(tab);
+        if (isCollapsed) {
+          descendants ??= snapshot
+            ? snapshot.getDescendants(tab)
+            : lazy.TreeTabsService.getDescendants(tab);
+          level ??= snapshot
+            ? (snapshot.levelByTab.get(tab) ?? 0)
+            : lazy.TreeTabsService.getLevel(tab);
+          tooltip = descendants
+            .map(descendant => {
+              const descendantLevel = snapshot
+                ? (snapshot.levelByTab.get(descendant) ??
+                  lazy.TreeTabsService.getLevel(descendant))
+                : lazy.TreeTabsService.getLevel(descendant);
+              const relativeLevel = descendantLevel - level;
+              return `${"  ".repeat(relativeLevel)}${descendant.label}`;
+            })
+            .join("\n");
+        }
       }
       for (const pane of logicalTab == tab
         ? this._getTreeNodeTabs(tab)
         : [tab]) {
         if (tooltip !== undefined) {
-          pane._treeDescendantsTooltip = tooltip;
-          pane.dataset.treeDescendantsTooltip = "true";
+          if (pane._treeDescendantsTooltip !== tooltip) {
+            pane._treeDescendantsTooltip = tooltip;
+          }
+          setAttrIfChanged(pane, "data-tree-descendants-tooltip", "true");
         } else {
-          delete pane._treeDescendantsTooltip;
-          pane.removeAttribute("data-tree-descendants-tooltip");
+          if ("_treeDescendantsTooltip" in pane) {
+            delete pane._treeDescendantsTooltip;
+          }
+          setAttrIfChanged(pane, "data-tree-descendants-tooltip", null);
         }
       }
     },
@@ -4560,5 +4810,17 @@ export const TreeTabsUI = {
     }
     controller.destroy();
     this._controllers.delete(window);
+  },
+
+  withFinalTreeRender(window, callback) {
+    const controller = this._controllers.get(window);
+    if (!controller) {
+      return callback();
+    }
+    let result;
+    controller._withFinalTreeRender(() => {
+      result = callback();
+    });
+    return result;
   },
 };

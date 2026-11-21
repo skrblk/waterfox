@@ -215,6 +215,7 @@
         TaskbarTabs: "resource:///modules/taskbartabs/TaskbarTabs.sys.mjs",
         TreeTabsService: "resource:///modules/TreeTabsService.sys.mjs",
         TreeTabsStore: "resource:///modules/TreeTabsStore.sys.mjs",
+        TreeTabsUI: "resource:///modules/TreeTabsUI.sys.mjs",
         UrlbarUtils: "moz-src:///browser/components/urlbar/UrlbarUtils.sys.mjs",
         UrlbarProviderOpenTabs:
           "moz-src:///browser/components/urlbar/UrlbarProviderOpenTabs.sys.mjs",
@@ -5614,15 +5615,22 @@
       // Doing this first would cause content process main threads to be busy and delay
       // beforeunload responses, which would be user-visible.
       if (!skipRemoves) {
-        for (let tab of tabsWithoutBeforeUnload) {
-          this.removeTab(tab, {
-            animate,
-            prewarmed: true,
-            skipPermitUnload,
-            skipSessionStore,
-            isUserTriggered,
-            telemetrySource,
-          });
+        const removeBatch = () => {
+          for (let tab of tabsWithoutBeforeUnload) {
+            this.removeTab(tab, {
+              animate,
+              prewarmed: true,
+              skipPermitUnload,
+              skipSessionStore,
+              isUserTriggered,
+              telemetrySource,
+            });
+          }
+        };
+        if (this.TreeTabsService.enabled && tabsWithoutBeforeUnload.length > 1) {
+          this.TreeTabsUI.withFinalTreeRender(window, removeBatch);
+        } else {
+          removeBatch();
         }
       }
 
@@ -5955,35 +5963,48 @@
         }
       }
 
-      if (
-        !this._beginRemoveTab(aTab, {
-          closingTabs: closeSet,
-          closeWindowFastpath: true,
-          skipPermitUnload,
-          closeWindowWithLastTab,
-          prewarmed,
-          skipSessionStore,
-          isUserTriggered,
-          telemetrySource,
-        })
-      ) {
-        Glean.browserTabclose.timeAnim.cancel(aTab._closeTimeAnimTimerId);
-        Glean.browserTabclose.timeNoAnim.cancel(aTab._closeTimeNoAnimTimerId);
-        aTab._closeTimeAnimTimerId = null;
-        aTab._closeTimeNoAnimTimerId = null;
-        if (startedClosedTreeSet) {
-          this.TreeTabsStore.cancelClosedTreeSet(window);
+      const runCloseAndNotify = () => {
+        if (
+          !this._beginRemoveTab(aTab, {
+            closingTabs: closeSet,
+            closeWindowFastpath: true,
+            skipPermitUnload,
+            closeWindowWithLastTab,
+            prewarmed,
+            skipSessionStore,
+            isUserTriggered,
+            telemetrySource,
+          })
+        ) {
+          Glean.browserTabclose.timeAnim.cancel(aTab._closeTimeAnimTimerId);
+          Glean.browserTabclose.timeNoAnim.cancel(aTab._closeTimeNoAnimTimerId);
+          aTab._closeTimeAnimTimerId = null;
+          aTab._closeTimeNoAnimTimerId = null;
+          if (startedClosedTreeSet) {
+            this.TreeTabsStore.cancelClosedTreeSet(window);
+          }
+          return false;
         }
-        return;
-      }
 
-      if (treeTabs.enabled) {
-        treeTabs.onTabClosed(aTab, {
-          isUserTriggered: treeCloseIsUserTriggered,
-        });
-        if (startedClosedTreeSet) {
-          this.TreeTabsStore.finishClosedTreeSet(window);
+        if (treeTabs.enabled) {
+          treeTabs.onTabClosed(aTab, {
+            isUserTriggered: treeCloseIsUserTriggered,
+          });
+          if (startedClosedTreeSet) {
+            this.TreeTabsStore.finishClosedTreeSet(window);
+          }
         }
+        return true;
+      };
+
+      const canCoalesceTreeRender =
+        treeTabs.enabled &&
+        (skipPermitUnload || prewarmed || !this._hasBeforeUnload(aTab));
+      const beganRemove = canCoalesceTreeRender
+        ? this.TreeTabsUI.withFinalTreeRender(window, runCloseAndNotify)
+        : runCloseAndNotify();
+      if (!beganRemove) {
+        return;
       }
 
       let lockTabSizing =
@@ -7798,19 +7819,26 @@
       moveBefore = false,
       metricsContext
     ) {
-      this.#moveTabNextTo(
-        elements[0],
-        targetElement,
-        moveBefore,
-        metricsContext
-      );
-      for (let i = 1; i < elements.length; i++) {
+      const moveAll = () => {
         this.#moveTabNextTo(
-          elements[i],
-          elements[i - 1],
-          false,
+          elements[0],
+          targetElement,
+          moveBefore,
           metricsContext
         );
+        for (let i = 1; i < elements.length; i++) {
+          this.#moveTabNextTo(
+            elements[i],
+            elements[i - 1],
+            false,
+            metricsContext
+          );
+        }
+      };
+      if (this.TreeTabsService.enabled && elements.length > 1) {
+        this.TreeTabsUI.withFinalTreeRender(window, moveAll);
+      } else {
+        moveAll();
       }
     }
 
