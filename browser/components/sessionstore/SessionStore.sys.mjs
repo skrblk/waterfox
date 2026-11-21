@@ -815,6 +815,14 @@ export var SessionStore = {
     return SessionStoreInternal.getCurrentEpoch(browser.permanentKey);
   },
 
+  isClosingTab(permanentKey) {
+    return Boolean(
+      permanentKey &&
+        typeof permanentKey == "object" &&
+        SessionStoreInternal._closingTabMap.has(permanentKey)
+    );
+  },
+
   /**
    * Determines whether the passed version number is compatible with
    * the current version number of the SessionStore.
@@ -1854,6 +1862,11 @@ var SessionStoreInternal = {
       // Update the closed tab's state. This will be reflected in its
       // window's list of closed tabs as that refers to the same object.
       lazy.TabState.copyFromCache(permanentKey, closedTab.tabData.state);
+      if (closedTab.extraTabDatas) {
+        for (let extra of closedTab.extraTabDatas) {
+          lazy.TabState.copyFromCache(permanentKey, extra.state);
+        }
+      }
     }
   },
 
@@ -1863,7 +1876,7 @@ var SessionStoreInternal = {
       this._closingTabMap.has(permanentKey) &&
       !this._crashedBrowsers.has(permanentKey)
     ) {
-      let { winData, closedTabs, tabData } =
+      let { winData, closedTabs, tabData, extraTabDatas } =
         this._closingTabMap.get(permanentKey);
 
       // We expect no further updates.
@@ -1871,6 +1884,11 @@ var SessionStoreInternal = {
 
       // The tab state no longer needs this reference.
       delete tabData.permanentKey;
+      if (extraTabDatas) {
+        for (let extra of extraTabDatas) {
+          delete extra.permanentKey;
+        }
+      }
 
       // Determine whether the tab state is worth saving.
       let shouldSave = this._shouldSaveTabState(tabData.state);
@@ -3563,8 +3581,30 @@ var SessionStoreInternal = {
 
     // Remember the closed tab to properly handle any last updates included in
     // the final "update" message sent by the frame script's unload handler.
-    if (lazy.LinkedTabs.isAlias(aTab)) {
+    // Lazy or pending browsers have no live content frame script and will never
+    // emit a final unload update, so finalize them immediately.
+    if (
+      lazy.LinkedTabs.isAlias(aTab) ||
+      !aTab.linkedBrowser.isConnected ||
+      aTab.hasAttribute("pending") ||
+      !aTab.linkedPanel
+    ) {
       delete tabData.permanentKey;
+      return;
+    }
+    const existingClosing = this._closingTabMap.get(permanentKey);
+    if (existingClosing) {
+      // Saving and closing a tab group records the tab into savedGroups first
+      // and then closes the tab; retain the earlier tabData so both clear
+      // permanentKey when the final update completes.
+      const extraTabDatas = existingClosing.extraTabDatas || [];
+      extraTabDatas.push(existingClosing.tabData);
+      this._closingTabMap.set(permanentKey, {
+        winData,
+        closedTabs,
+        tabData,
+        extraTabDatas,
+      });
       return;
     }
     this._closingTabMap.set(permanentKey, {
