@@ -331,6 +331,10 @@ export var SessionStore = {
     return SessionStoreInternal.getTabState(aTab);
   },
 
+  collectTabStateObject(aTab) {
+    return SessionStoreInternal.collectTabStateObject(aTab);
+  },
+
   setTabState: function ss_setTabState(aTab, aState, aOptions = {}) {
     SessionStoreInternal.setTabState(aTab, aState, aOptions);
   },
@@ -429,6 +433,10 @@ export var SessionStore = {
     return SessionStoreInternal.getClosedTabDataForWindow(aWindow);
   },
 
+  getClosedTabSummariesForWindow(aWindow) {
+    return SessionStoreInternal.getClosedTabSummariesForWindow(aWindow);
+  },
+
   /**
    * Get the closed tab data associated with all matching windows
    *
@@ -458,6 +466,10 @@ export var SessionStore = {
     function ss_getClosedTabDataFromClosedWindows() {
       return SessionStoreInternal.getClosedTabDataFromClosedWindows();
     },
+
+  getClosedTabSummariesFromClosedWindows() {
+    return SessionStoreInternal.getClosedTabSummariesFromClosedWindows();
+  },
 
   /**
    * Get the closed tab group data associated with all matching windows
@@ -4136,6 +4148,10 @@ var SessionStoreInternal = {
   },
 
   getTabState: function ssi_getTabState(aTab) {
+    return JSON.stringify(this.collectTabStateObject(aTab));
+  },
+
+  collectTabStateObject(aTab) {
     if (!aTab || !aTab.documentGlobal) {
       throw Components.Exception("Need a valid tab", Cr.NS_ERROR_INVALID_ARG);
     }
@@ -4146,9 +4162,11 @@ var SessionStoreInternal = {
       );
     }
 
-    let tabState = lazy.TabState.collect(aTab, TAB_CUSTOM_VALUES.get(aTab));
-
-    return JSON.stringify(tabState);
+    const customValues = TAB_CUSTOM_VALUES.get(aTab);
+    return lazy.TabState.collect(
+      aTab,
+      customValues ? { ...customValues } : undefined
+    );
   },
 
   setTabState(aTab, aState, aOptions = {}) {
@@ -4519,6 +4537,51 @@ var SessionStoreInternal = {
       aWindow,
       this._getStateForClosedTabsAndClosedGroupTabs
     );
+  },
+
+  _summarizeClosedTabs(closedTabs, sourceClosedId = undefined) {
+    return closedTabs.map(tabData => {
+      const summary = {
+        closedId: tabData.closedId,
+        state: tabData.state?.extData
+          ? { extData: { ...tabData.state.extData } }
+          : null,
+      };
+      if (sourceClosedId !== undefined) {
+        summary.sourceClosedId = sourceClosedId;
+      }
+      return summary;
+    });
+  },
+
+  getClosedTabSummariesForWindow(aWindow) {
+    let winData;
+    if ("__SSi" in aWindow) {
+      winData = this._windows[aWindow.__SSi];
+    }
+    if (!winData && !DyingWindowCache.has(aWindow)) {
+      throw Components.Exception(
+        "Window is not tracked",
+        Cr.NS_ERROR_INVALID_ARG
+      );
+    }
+    winData ??= DyingWindowCache.get(aWindow);
+    return this._summarizeClosedTabs(
+      this._getStateForClosedTabsAndClosedGroupTabs(winData)
+    );
+  },
+
+  getClosedTabSummariesFromClosedWindows() {
+    const summaries = [];
+    for (let winData of this._closedWindows) {
+      summaries.push(
+        ...this._summarizeClosedTabs(
+          this._getStateForClosedTabsAndClosedGroupTabs(winData),
+          winData.closedId
+        )
+      );
+    }
+    return summaries;
   },
 
   getClosedTabData: function ssi_getClosedTabData(aOptions) {
