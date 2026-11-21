@@ -170,3 +170,212 @@ add_task(async function test_write_failures_and_cleanup() {
   Assert.ok(!(await IOUtils.exists(Paths.tabRecords)));
   await SessionWriter.wipe();
 });
+
+add_task(async function test_stale_permanent_keys_and_favicons_compact() {
+  await resetWriter();
+  const iconA = "data:image/png;base64," + "A".repeat(4096);
+  const iconB = "data:image/png;base64," + "B".repeat(4096);
+  const iconC = "data:image/png;base64," + "C".repeat(4096);
+  const input = {
+    version: ["sessionrestore", 1],
+    windows: [
+      {
+        tabs: [],
+        _closedTabs: [
+          {
+            permanentKey: {},
+            image: iconA,
+            title: "Closed unloaded",
+            state: {
+              entries: [{ url: "https://example.com/closed", title: "Closed" }],
+              index: 1,
+              formdata: { id: { draft: "closed-zombie-draft" } },
+              image: iconA,
+            },
+          },
+          {
+            image: iconC,
+            title: "Wrapper-only icon",
+            state: {
+              entries: [{ url: "https://example.com/wrap", title: "Wrap" }],
+              index: 1,
+              formdata: { id: { draft: "wrap-draft" } },
+            },
+          },
+        ],
+      },
+    ],
+    savedGroups: [
+      {
+        id: "group-1",
+        name: "Saved group",
+        color: "blue",
+        saved: true,
+        closedAt: 1700000000000,
+        tabs: [
+          {
+            permanentKey: {},
+            image: iconB,
+            title: "Grouped tab",
+            state: {
+              entries: [
+                { url: "https://example.com/grouped", title: "Grouped" },
+              ],
+              index: 1,
+              storage: { "https://example.com": { key: "grouped-value" } },
+              image: iconB,
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  await SessionWriter.write(input);
+  const rawCheckpointText = await IOUtils.readUTF8(Paths.recovery, {
+    decompress: true,
+  });
+  const checkpoint = JSON.parse(rawCheckpointText);
+
+  Assert.ok(
+    checkpoint.windows[0]._closedTabs[0].state._recoveryTabRecord,
+    "Closed tab with deserialized permanentKey {} must compact to a tab record"
+  );
+  Assert.ok(
+    !Object.hasOwn(checkpoint.windows[0]._closedTabs[0], "permanentKey"),
+    "Stale permanentKey {} is omitted from the checkpoint wrapper"
+  );
+  Assert.ok(
+    checkpoint.savedGroups[0].tabs[0].state._recoveryTabRecord,
+    "Saved group tab with deserialized permanentKey {} must compact to a tab record"
+  );
+  Assert.ok(
+    !Object.hasOwn(checkpoint.savedGroups[0].tabs[0], "permanentKey"),
+    "Stale permanentKey {} is omitted from the saved group tab wrapper"
+  );
+  Assert.ok(
+    !rawCheckpointText.includes("A".repeat(256)) &&
+      !rawCheckpointText.includes("B".repeat(256)) &&
+      !rawCheckpointText.includes("C".repeat(256)),
+    "Large data: favicons on both state and wrapper are offloaded from the hot checkpoint"
+  );
+
+  const expected = structuredClone(input);
+  delete expected.windows[0]._closedTabs[0].permanentKey;
+  delete expected.savedGroups[0].tabs[0].permanentKey;
+  Assert.deepEqual((await SessionFile.read()).parsed, expected);
+});
+
+add_task(async function test_restart_writer_reuses_existing_disk_records() {
+  await resetWriter();
+  const state = closedState("persisted across restart");
+  await SessionWriter.write(state);
+  const path = await recordPath();
+  await IOUtils.setModificationTime(path, 1000000);
+
+  // Re-initialize SessionWriter with a fresh SessionTabRecordWriter instance
+  // to simulate the first recovery checkpoint after a browser restart.
+  SessionWriter.init("recovery", false, Paths, {
+    maxUpgradeBackups: 3,
+    maxSerializeBack: -1,
+    maxSerializeForward: -1,
+  });
+  await SessionWriter.write(state);
+  Assert.equal(
+    (await IOUtils.stat(path)).lastModified,
+    1000000,
+    "Fresh writer after restart must reuse existing non-empty SHA-256 record files without rewriting"
+  );
+
+  // A truncated/corrupt leftover file on disk must not be trusted on init.
+  await IOUtils.write(path, new Uint8Array([1, 2, 3, 4]));
+  SessionWriter.init("recovery", false, Paths, {
+    maxUpgradeBackups: 3,
+    maxSerializeBack: -1,
+    maxSerializeForward: -1,
+  });
+  await SessionWriter.write(state);
+  Assert.greater(
+    (await IOUtils.stat(path)).size,
+    12,
+    "Truncated record file must be rewritten on next checkpoint"
+  );
+  Assert.deepEqual((await SessionFile.read()).parsed, state);
+});
+
+add_task(async function test_repeated_policies_and_principals_deduplicated() {
+  await resetWriter();
+  const longPolicy = "CSP_" + "P".repeat(16384);
+  const longPrincipal = "PRIN_" + "Q".repeat(512);
+  const makeEntries = prefix =>
+    Array.from({ length: 16 }, (_, idx) => ({
+      url: `https://example.org/${prefix}/${idx}`,
+      title: `${prefix} ${idx}`,
+      policyContainer: longPolicy,
+      triggeringPrincipal_base64: longPrincipal,
+      principalToInherit_base64: longPrincipal,
+      children: [
+        {
+          url: `https://example.org/${prefix}/${idx}/frame`,
+          policyContainer: longPolicy,
+          triggeringPrincipal_base64: longPrincipal,
+        },
+      ],
+    }));
+
+  const state = {
+    version: ["sessionrestore", 1],
+    windows: [
+      {
+        tabs: [
+          {
+            entries: makeEntries("hot-loaded"),
+            index: 16,
+          },
+        ],
+        _closedTabs: [
+          {
+            state: {
+              entries: makeEntries("cold-closed"),
+              index: 16,
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  await SessionWriter.write(state);
+  Assert.strictEqual(
+    state.windows[0].tabs[0].entries[0].policyContainer,
+    longPolicy,
+    "Live SessionStore input entries are never mutated into integer indices"
+  );
+  const rawCheckpointText = await IOUtils.readUTF8(Paths.recovery, {
+    decompress: true,
+  });
+  const recPath = await recordPath();
+  const rawRecordText = await IOUtils.readUTF8(recPath, { decompress: true });
+
+  // Without deduplication, 32 occurrences (16 top + 16 child frames) of a 16 KB
+  // policy exceed 520 KB per container; deduplicated, it appears once (~17 KB).
+  Assert.less(
+    rawCheckpointText.length,
+    45000,
+    "Hot checkpoint deduplicates repeated policyContainer and principal strings across inline entries and child frames"
+  );
+  Assert.less(
+    rawRecordText.length,
+    45000,
+    "Cold tab record deduplicates repeated policyContainer and principal strings across entries and child frames"
+  );
+
+  const restored = (await SessionFile.read()).parsed;
+  Assert.deepEqual(restored, state);
+  const hotEntries = restored.windows[0].tabs[0].entries;
+  Assert.strictEqual(
+    hotEntries[0].policyContainer,
+    longPolicy,
+    "Restored policyContainer matches byte-for-byte"
+  );
+});

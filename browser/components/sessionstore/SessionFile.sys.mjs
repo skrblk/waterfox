@@ -240,7 +240,8 @@ var SessionFileInternal = {
           );
           parsed = expanded.state;
           incomplete = expanded.incomplete;
-          source = JSON.stringify(parsed);
+        } else {
+          lazy.SessionTabRecords.internStateStrings(parsed);
         }
 
         if (parsed._cachedObjs) {
@@ -284,9 +285,16 @@ var SessionFileInternal = {
           });
           continue;
         }
+        let cachedSource = compact ? null : source;
         const candidate = {
           origin: key,
-          source,
+          get source() {
+            cachedSource ??= JSON.stringify(parsed);
+            return cachedSource;
+          },
+          set source(value) {
+            cachedSource = value;
+          },
           parsed,
           useOldExtension,
         };
@@ -300,7 +308,7 @@ var SessionFileInternal = {
         }
         result = candidate;
         if (compact && key == "clean" && !this._initialized) {
-          this._compactCleanSource = source;
+          this._compactCleanSource = candidate.source;
         }
         Glean.sessionRestore.backupCanBeLoadedSessionFile.record({
           can_load: "true",

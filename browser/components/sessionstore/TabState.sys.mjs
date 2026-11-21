@@ -126,24 +126,25 @@ class _TabState {
 
     // Copy data from the tab state cache only if the tab has fully finished
     // restoring. We don't want to overwrite data contained in __SS_data.
-    const pendingSnapshot =
+    const cachedSnapshot =
       !options.includePrivateData &&
-      (tab.hasAttribute("pending") || !tab.linkedPanel) &&
       lazy.TabStateCache.get(browser.permanentKey);
-    if (pendingSnapshot) {
-      // A discarded tab can be collected many times between content updates.
-      // Filter its content once for the current privacy level. Chrome properties
-      // such as its name, group and position are still collected for each save.
+    if (cachedSnapshot) {
+      // Filter cached history, formdata and sessionStorage once per snapshot
+      // and privacy level. Chrome properties such as title, group, position and
+      // loaded-tab icons are still collected fresh on each save.
       const privacyLevel = lazy.PrivacyLevel.privacyLevel;
-      let revision = this.#diskRevisions.get(pendingSnapshot);
+      let revision = this.#diskRevisions.get(cachedSnapshot);
       if (!revision || revision.privacyLevel !== privacyLevel) {
         const content = {};
         this.copyFromCache(browser.permanentKey, content, options);
         revision = { privacyLevel, content };
-        this.#diskRevisions.set(pendingSnapshot, revision);
+        this.#diskRevisions.set(cachedSnapshot, revision);
       }
       Object.assign(tabData, revision.content);
-      lazy.SessionTabRecords.markUnloaded(tabData, revision);
+      if (tab.hasAttribute("pending") || !tab.linkedPanel) {
+        lazy.SessionTabRecords.markUnloaded(tabData, revision);
+      }
     } else {
       this.copyFromCache(browser.permanentKey, tabData, options);
     }
