@@ -21,6 +21,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
   sessionStoreLogger: "resource:///modules/sessionstore/SessionLogger.sys.mjs",
   RunState: "resource:///modules/sessionstore/RunState.sys.mjs",
   SessionStore: "resource:///modules/sessionstore/SessionStore.sys.mjs",
+  SessionTabRecords:
+    "resource:///modules/sessionstore/SessionTabRecords.sys.mjs",
   SessionWriter: "resource:///modules/sessionstore/SessionWriter.sys.mjs",
 });
 
@@ -36,7 +38,16 @@ export var SessionFile = {
    * Read the contents of the session file, asynchronously.
    */
   read() {
-    return SessionFileInternal.read();
+    const promise = lazy.SessionWriter.withIOLock(() =>
+      SessionFileInternal.read()
+    );
+    SessionFileInternal._pendingRead = promise;
+    promise.finally(() => {
+      if (SessionFileInternal._pendingRead === promise) {
+        SessionFileInternal._pendingRead = null;
+      }
+    });
+    return promise;
   },
   /**
    * Write the contents of the session file, asynchronously.
@@ -82,6 +93,13 @@ var SessionFileInternal = {
 
     // The directory containing all sessionstore backups.
     backups: PathUtils.join(profileDir, "sessionstore-backups"),
+
+    // Immutable payloads referenced by the two runtime recovery files.
+    tabRecords: PathUtils.join(
+      profileDir,
+      "sessionstore-backups",
+      "tab-records"
+    ),
 
     // The path to the latest version of the sessionstore written
     // during runtime. Generally, this file contains more
@@ -181,6 +199,17 @@ var SessionFileInternal = {
   // disk. It will be available _after_ a session file read() is done.
   _readOrigin: null,
 
+  _compactCleanSource: null,
+
+  // Promise for an in-flight read(), awaited by getWriter() if a write/wipe
+  // races startup deserialization of a large session.
+  _pendingRead: null,
+
+  // Set of tab-record / blob filenames already verified by SHA-256 during the
+  // startup read(), passed to SessionWriter.init() to avoid re-reading them on
+  // the first periodic save.
+  _verifiedTabRecords: null,
+
   // `true` if the old, uncompressed, file format was used to read from disk, as
   // a fallback mechanism.
   _usingOldExtension: false,
@@ -197,6 +226,7 @@ var SessionFileInternal = {
 
   async _readInternal(useOldExtension) {
     let result;
+    let partial;
     let noFilesFound = true;
     this._usingOldExtension = useOldExtension;
 
@@ -219,6 +249,20 @@ var SessionFileInternal = {
         }
         let source = await IOUtils.readUTF8(path, options);
         let parsed = JSON.parse(source);
+        let incomplete = false;
+        let verifiedFiles = null;
+        const compact = lazy.SessionTabRecords.isCheckpoint(parsed);
+        if (compact) {
+          const expanded = await lazy.SessionTabRecords.expand(
+            parsed,
+            this.Paths.tabRecords
+          );
+          parsed = expanded.state;
+          incomplete = expanded.incomplete;
+          verifiedFiles = expanded.verifiedFiles || null;
+        } else {
+          lazy.SessionTabRecords.internStateStrings(parsed);
+        }
 
         if (parsed._cachedObjs) {
           try {
@@ -261,12 +305,42 @@ var SessionFileInternal = {
           });
           continue;
         }
-        result = {
+        let cachedSource = compact ? null : source;
+        const candidate = {
           origin: key,
-          source,
+          get source() {
+            cachedSource ??= JSON.stringify(parsed);
+            return cachedSource;
+          },
+          set source(value) {
+            cachedSource = value;
+          },
           parsed,
           useOldExtension,
+          verifiedFiles:
+            key == "recovery" || key == "recoveryBackup" ? verifiedFiles : null,
         };
+        if (incomplete) {
+          corrupted = true;
+          partial ??= candidate;
+          lazy.sessionStoreLogger.warn(
+            `Incomplete tab records in ${key}, trying another session file`
+          );
+          continue;
+        }
+        result = candidate;
+        if (compact && key == "clean" && !this._initialized) {
+          try {
+            this._compactCleanSource = candidate.source;
+          } catch (error) {
+            if (
+              error.name !== "InternalError" ||
+              error.message !== "allocation size overflow"
+            ) {
+              throw error;
+            }
+          }
+        }
         Glean.sessionRestore.backupCanBeLoadedSessionFile.record({
           can_load: "true",
           path_key: key,
@@ -348,24 +422,33 @@ var SessionFileInternal = {
         }
       }
     }
-    return { result, noFilesFound };
+    return { result, partial, noFilesFound };
   },
 
   // Find the correct session file and read it.
   async read() {
+    this._compactCleanSource = null;
+    this._verifiedTabRecords = null;
     // Load session files with lz4 compression.
-    let { result, noFilesFound } = await this._readInternal(false);
+    let { result, partial, noFilesFound } = await this._readInternal(false);
     if (!result) {
       // No result? Probably because of migration, let's
       // load uncompressed session files.
       let r = await this._readInternal(true);
       result = r.result;
+      partial ??= r.partial;
     }
 
     // All files are corrupted if files found but none could deliver a result.
     let allCorrupt = !noFilesFound && !result;
     Glean.sessionRestore.allFilesCorrupt[allCorrupt ? "true" : "false"].add();
 
+    if (!result && partial) {
+      result = partial;
+      lazy.sessionStoreLogger.warn(
+        "Restoring the available tab data from an incomplete session checkpoint"
+      );
+    }
     if (!result) {
       // If everything fails, start with an empty session.
       lazy.sessionStoreLogger.warn(
@@ -378,7 +461,11 @@ var SessionFileInternal = {
         useOldExtension: false,
       };
     }
-    this._readOrigin = result.origin;
+    // Never rotate an incomplete file over a previous recovery generation.
+    this._readOrigin = result === partial ? "empty" : result.origin;
+    this._usingOldExtension = result.useOldExtension;
+    this._verifiedTabRecords =
+      result === partial ? null : result.verifiedFiles || null;
 
     result.noFilesFound = noFilesFound;
 
@@ -386,12 +473,18 @@ var SessionFileInternal = {
   },
 
   // Initialize SessionWriter and return it as a resolved promise.
-  getWriter() {
+  async getWriter() {
     if (!this._initialized) {
+      if (!this._readOrigin && this._pendingRead) {
+        try {
+          await this._pendingRead;
+        } catch {}
+        if (this._initialized) {
+          return lazy.SessionWriter;
+        }
+      }
       if (!this._readOrigin) {
-        return Promise.reject(
-          "SessionFileInternal.getWriter() called too early! Please read the session file from disk first."
-        );
+        throw "SessionFileInternal.getWriter() called too early! Please read the session file from disk first.";
       }
 
       this._initialized = true;
@@ -412,11 +505,15 @@ var SessionFileInternal = {
             PREF_MAX_SERIALIZE_FWD,
             -1
           ),
-        }
+        },
+        this._compactCleanSource,
+        this._verifiedTabRecords
       );
+      this._compactCleanSource = null;
+      this._verifiedTabRecords = null;
     }
 
-    return Promise.resolve(lazy.SessionWriter);
+    return lazy.SessionWriter;
   },
 
   write(aData) {
@@ -515,5 +612,6 @@ var SessionFileInternal = {
     // After a wipe, we need to make sure to re-initialize upon the next read(),
     // because the state variables as sent to the writer have changed.
     this._initialized = false;
+    this._verifiedTabRecords = null;
   },
 };

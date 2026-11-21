@@ -6,7 +6,11 @@ const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
   HistoryTree: "resource://gre/modules/sessionstore/HistoryTree.sys.mjs",
+  LinkedTabs: "resource:///modules/LinkedTabs.sys.mjs",
   PrivacyFilter: "resource://gre/modules/sessionstore/PrivacyFilter.sys.mjs",
+  PrivacyLevel: "resource://gre/modules/sessionstore/PrivacyLevel.sys.mjs",
+  SessionTabRecords:
+    "resource:///modules/sessionstore/SessionTabRecords.sys.mjs",
   TabAttributes: "resource:///modules/sessionstore/TabAttributes.sys.mjs",
   TabStateCache: "resource:///modules/sessionstore/TabStateCache.sys.mjs",
   sessionStoreLogger: "resource:///modules/sessionstore/SessionLogger.sys.mjs",
@@ -16,6 +20,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
  * Module that contains tab state collection methods.
  */
 class _TabState {
+  #diskRevisions = new WeakMap();
+
   /**
    * Processes a data update sent by the content script.
    */
@@ -68,8 +74,12 @@ class _TabState {
    * @returns {TabStateData} An object with the basic data for this tab.
    */
   #collectBaseTabData(tab, options) {
+    const closingState = lazy.LinkedTabs.getClosingState(tab);
+    if (closingState) {
+      return structuredClone(closingState);
+    }
     let tabData = { entries: [], lastAccessed: tab.lastAccessed };
-    let browser = tab.linkedBrowser;
+    let browser = lazy.LinkedTabs.getContentBrowser(tab);
 
     if (tab.pinned) {
       tabData.pinned = true;
@@ -100,7 +110,7 @@ class _TabState {
       }
     }
 
-    tabData.searchMode = tab.documentGlobal.gURLBar.getSearchMode(
+    tabData.searchMode = browser.documentGlobal.gURLBar.getSearchMode(
       browser,
       true
     );
@@ -109,6 +119,15 @@ class _TabState {
 
     // Save tab attributes.
     tabData.attributes = lazy.TabAttributes.get(tab);
+    for (const extraAttr of [
+      "data-deferred-bg",
+      "data-tab-separator",
+      "data-separator-id",
+    ]) {
+      if (tab.hasAttribute?.(extraAttr)) {
+        tabData.attributes[extraAttr] = tab.getAttribute(extraAttr);
+      }
+    }
 
     if (options.extData) {
       tabData.extData = options.extData;
@@ -116,7 +135,30 @@ class _TabState {
 
     // Copy data from the tab state cache only if the tab has fully finished
     // restoring. We don't want to overwrite data contained in __SS_data.
-    this.copyFromCache(browser.permanentKey, tabData, options);
+    const cachedSnapshot =
+      !options.includePrivateData &&
+      lazy.TabStateCache.get(browser.permanentKey);
+    if (cachedSnapshot) {
+      // Filter cached history, formdata and sessionStorage once per snapshot
+      // and privacy level. Chrome properties such as title, group, position and
+      // loaded-tab icons are still collected fresh on each save.
+      const privacyLevel = lazy.PrivacyLevel.privacyLevel;
+      let revision = this.#diskRevisions.get(cachedSnapshot);
+      if (!revision || revision.privacyLevel !== privacyLevel) {
+        const content = {};
+        this.copyFromCache(browser.permanentKey, content, options);
+        revision = { privacyLevel, content };
+        this.#diskRevisions.set(cachedSnapshot, revision);
+      }
+      Object.assign(tabData, revision.content);
+      if (tab.hasAttribute("pending") || !tab.linkedPanel) {
+        lazy.SessionTabRecords.markUnloaded(tabData, revision);
+      } else {
+        lazy.SessionTabRecords.markLoadedRevision(tabData, revision);
+      }
+    } else {
+      this.copyFromCache(browser.permanentKey, tabData, options);
+    }
 
     // After copyFromCache() was called we check for properties that are kept
     // in the cache only while the tab is pending or restoring. Once that
@@ -143,6 +185,18 @@ class _TabState {
       tabData.userTypedClear = browser.didStartLoadSinceLastUserTyping()
         ? 1
         : 0;
+    }
+
+    if (tab.hasAttribute("crashed") && !tabData.crashed) {
+      tabData.crashed = true;
+    }
+    if (tabData.crashedState && typeof tabData.crashedState == "object") {
+      tabData.crashedState = { ...tabData.crashedState };
+    } else if (tabData.crashed) {
+      tabData.crashedState = {
+        crashedAt:
+          typeof tab._crashedAt == "number" ? tab._crashedAt : Date.now(),
+      };
     }
 
     return tabData;
@@ -214,10 +268,6 @@ class _TabState {
       }
 
       if (key === "history") {
-        // Make a shallow copy of the entries array. We (currently) don't update
-        // entries in place, so we don't have to worry about performing a deep
-        // copy.
-        tabData.entries = [...value.entries];
         tabData.historyTree = value.historyTree || null;
 
         if (value.hasOwnProperty("index")) {
@@ -270,6 +320,10 @@ class _TabState {
         // of the document, formdata will be null when there is only
         // default data.
         delete tabData[key];
+      } else if (key == "crashedState") {
+        if (value && typeof value == "object") {
+          tabData.crashedState = { ...value };
+        }
       } else {
         tabData[key] = value;
       }

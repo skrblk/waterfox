@@ -165,6 +165,12 @@ var SessionSaverInternal = {
    *        save the current session.
    */
   runDelayed(delay = 2000) {
+    // Do not schedule periodic writes before startup restore completes or
+    // after the final shutdown write has closed SessionFile.
+    if (lazy.RunState.isStopped || lazy.RunState.isClosed) {
+      return;
+    }
+
     // Bail out if there's a pending run.
     if (this._timeoutID) {
       return;
@@ -186,6 +192,11 @@ var SessionSaverInternal = {
     this._timeoutID = setTimeout(() => {
       // Execute _saveStateAsync when we have idle time.
       let saveStateAsyncWhenIdle = () => {
+        this._idleCallbackID = null;
+        if (lazy.RunState.isStopped || lazy.RunState.isClosed) {
+          this._timeoutID = null;
+          return;
+        }
         if (!lazy.RunState.isRunning) {
           lazy.sessionStoreLogger.debug(
             "SessionSaver saveStateAsyncWhenIdle callback during shutdown"
@@ -249,6 +260,17 @@ var SessionSaverInternal = {
   _saveState(forceUpdateAllWindows = false) {
     // Cancel any pending timeouts.
     this.cancel();
+
+    if (lazy.RunState.isClosed) {
+      return Promise.resolve();
+    }
+
+    if (!forceUpdateAllWindows && lazy.RunState.isStopped) {
+      lazy.sessionStoreLogger.debug(
+        "SessionSaver skipping delayed save while SessionStore is still initializing"
+      );
+      return Promise.resolve();
+    }
 
     if (lazy.PrivateBrowsingUtils.permanentPrivateBrowsing) {
       // Don't save (or even collect) anything in permanent private

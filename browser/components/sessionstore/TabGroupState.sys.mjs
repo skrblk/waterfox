@@ -9,7 +9,7 @@
  *   Unique ID of the tab group.
  * @property {string} name
  *   User-defined name of the tab group.
- * @property {"blue"|"purple"|"cyan"|"orange"|"yellow"|"pink"|"green"|"gray"|"red"} color
+ * @property {"blue"|"purple"|"cyan"|"orange"|"yellow"|"pink"|"green"|"gray"|"red"|"teal"|"indigo"|"magenta"|"coral"|"lime"|"brown"|"slate"} color
  *   User-selected color name for the tab group's label/icons.
  * @property {boolean} collapsed
  *   Whether the tab group is collapsed or expanded in the tab strip.
@@ -70,6 +70,14 @@ class _TabGroupState {
       color: tabGroup.color,
       collapsed: tabGroup.collapsed,
       saveOnWindowClose: tabGroup.saveOnWindowClose,
+      persistent: tabGroup.persistent !== false,
+      noncontiguous: tabGroup.noncontiguous,
+      strict: tabGroup.strict,
+      allowlist: [...tabGroup.allowlist],
+      blocklist: [...tabGroup.blocklist],
+      parentGroupId: tabGroup.parentGroupId || null,
+      parentTabId: tabGroup.parentTabId || null,
+      workspaceId: tabGroup.workspaceId || null,
     };
   }
 

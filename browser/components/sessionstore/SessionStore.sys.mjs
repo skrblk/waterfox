@@ -120,6 +120,7 @@ const TAB_EVENTS = [
   "TabPinned",
   "TabUnpinned",
   "TabGroupCreate",
+  "TabGroupUpdate",
   "TabGroupRemoveRequested",
   "TabGroupRemoved",
   "TabGrouped",
@@ -183,6 +184,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   DevToolsShim: "chrome://devtools-startup/content/DevToolsShim.sys.mjs",
   E10SUtils: "resource://gre/modules/E10SUtils.sys.mjs",
   HomePage: "resource:///modules/HomePage.sys.mjs",
+  LinkedTabs: "resource:///modules/LinkedTabs.sys.mjs",
   JsonSchema: "resource://gre/modules/JsonSchema.sys.mjs",
   PrivacyFilter: "resource://gre/modules/sessionstore/PrivacyFilter.sys.mjs",
   sessionStoreLogger: "resource:///modules/sessionstore/SessionLogger.sys.mjs",
@@ -195,6 +197,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
   SessionStartup: "resource:///modules/sessionstore/SessionStartup.sys.mjs",
   SessionStoreHelper:
     "resource://gre/modules/sessionstore/SessionStoreHelper.sys.mjs",
+  SessionTabRecords:
+    "resource:///modules/sessionstore/SessionTabRecords.sys.mjs",
   TabAttributes: "resource:///modules/sessionstore/TabAttributes.sys.mjs",
   TabCrashHandler: "resource:///modules/ContentCrashHandlers.sys.mjs",
   TabGroupState: "resource:///modules/sessionstore/TabGroupState.sys.mjs",
@@ -329,13 +333,26 @@ export var SessionStore = {
     return SessionStoreInternal.getTabState(aTab);
   },
 
-  setTabState: function ss_setTabState(aTab, aState) {
-    SessionStoreInternal.setTabState(aTab, aState);
+  collectTabStateObject(aTab) {
+    return SessionStoreInternal.collectTabStateObject(aTab);
+  },
+
+  setTabState: function ss_setTabState(aTab, aState, aOptions = {}) {
+    SessionStoreInternal.setTabState(aTab, aState, aOptions);
   },
 
   // Return whether a tab is restoring.
   isTabRestoring(aTab) {
     return TAB_STATE_FOR_BROWSER.has(aTab.linkedBrowser);
+  },
+
+  restoreLinkedTabContent(tab) {
+    tab.documentGlobal.gBrowser._insertBrowser(tab);
+    SessionStoreInternal.maybeRestoreTabContent(tab);
+  },
+
+  maybeRestoreTabContent(tab) {
+    SessionStoreInternal.maybeRestoreTabContent(tab);
   },
 
   getInternalObjectState(obj) {
@@ -422,6 +439,10 @@ export var SessionStore = {
     return SessionStoreInternal.getClosedTabDataForWindow(aWindow);
   },
 
+  getClosedTabSummariesForWindow(aWindow) {
+    return SessionStoreInternal.getClosedTabSummariesForWindow(aWindow);
+  },
+
   /**
    * Get the closed tab data associated with all matching windows
    *
@@ -451,6 +472,10 @@ export var SessionStore = {
     function ss_getClosedTabDataFromClosedWindows() {
       return SessionStoreInternal.getClosedTabDataFromClosedWindows();
     },
+
+  getClosedTabSummariesFromClosedWindows() {
+    return SessionStoreInternal.getClosedTabSummariesFromClosedWindows();
+  },
 
   /**
    * Get the closed tab group data associated with all matching windows
@@ -708,8 +733,12 @@ export var SessionStore = {
     return SessionStoreInternal.getCurrentState(aUpdateAll);
   },
 
-  reviveCrashedTab(aTab) {
-    return SessionStoreInternal.reviveCrashedTab(aTab);
+  reviveCrashedTab(aTab, options) {
+    return SessionStoreInternal.reviveCrashedTab(aTab, options);
+  },
+
+  getCrashedTabDisplayInfo(aTab) {
+    return SessionStoreInternal.getCrashedTabDisplayInfo(aTab);
   },
 
   reviveAllCrashedTabs() {
@@ -806,6 +835,14 @@ export var SessionStore = {
 
   getCurrentEpoch(browser) {
     return SessionStoreInternal.getCurrentEpoch(browser.permanentKey);
+  },
+
+  isClosingTab(permanentKey) {
+    return Boolean(
+      permanentKey &&
+        typeof permanentKey == "object" &&
+        SessionStoreInternal._closingTabMap.has(permanentKey)
+    );
   },
 
   /**
@@ -953,11 +990,12 @@ export var SessionStore = {
    * @returns {MozTabbrowserTabGroup}
    *   a reference to the restored tab group in a browser window.
    */
-  undoCloseTabGroup(source, tabGroupId, targetWindow) {
+  undoCloseTabGroup(source, tabGroupId, targetWindow, options = {}) {
     return SessionStoreInternal.undoCloseTabGroup(
       source,
       tabGroupId,
-      targetWindow
+      targetWindow,
+      options
     );
   },
 
@@ -976,7 +1014,11 @@ export var SessionStore = {
   openSavedTabGroup(
     tabGroupId,
     targetWindow,
-    { source = TabMetrics.METRIC_SOURCE.UNKNOWN } = {}
+    {
+      source = TabMetrics.METRIC_SOURCE.UNKNOWN,
+      select = false,
+      workspaceId = null,
+    } = {}
   ) {
     let isVerticalMode = targetWindow.gBrowser.tabContainer.verticalMode;
     Glean.tabgroup.reopen.record({
@@ -995,7 +1037,10 @@ export var SessionStore = {
       Glean.tabgroup.groupInteractions.open_recent.add(1);
     }
 
-    return SessionStoreInternal.openSavedTabGroup(tabGroupId, targetWindow);
+    return SessionStoreInternal.openSavedTabGroup(tabGroupId, targetWindow, {
+      select,
+      workspaceId,
+    });
   },
 
   /**
@@ -1235,6 +1280,9 @@ var SessionStoreInternal = {
 
   // Whether session has been initialized
   _sessionInitialized: false,
+
+  // Whether saveStateDelayed() was requested before startup restore completed.
+  _saveDeferredWhileStopped: false,
 
   // A promise resolved once all windows are restored.
   _deferredAllWindowsRestored: Promise.withResolvers(),
@@ -1492,6 +1540,7 @@ var SessionStoreInternal = {
     for (let i = 0; i < state.windows.length; ) {
       const winData = state.windows[i];
       if (winData._maybeDontRestoreTabs) {
+        this._stripNonPersistentTabGroupsFromClosedWindowData(winData);
         if (state.windows.length == 1) {
           // it's the last window, we just want to close tabs
           let j = 0;
@@ -1847,6 +1896,11 @@ var SessionStoreInternal = {
       // Update the closed tab's state. This will be reflected in its
       // window's list of closed tabs as that refers to the same object.
       lazy.TabState.copyFromCache(permanentKey, closedTab.tabData.state);
+      if (closedTab.extraTabDatas) {
+        for (let extra of closedTab.extraTabDatas) {
+          lazy.TabState.copyFromCache(permanentKey, extra.state);
+        }
+      }
     }
   },
 
@@ -1856,7 +1910,7 @@ var SessionStoreInternal = {
       this._closingTabMap.has(permanentKey) &&
       !this._crashedBrowsers.has(permanentKey)
     ) {
-      let { winData, closedTabs, tabData } =
+      let { winData, closedTabs, tabData, extraTabDatas } =
         this._closingTabMap.get(permanentKey);
 
       // We expect no further updates.
@@ -1864,6 +1918,11 @@ var SessionStoreInternal = {
 
       // The tab state no longer needs this reference.
       delete tabData.permanentKey;
+      if (extraTabDatas) {
+        for (let extra of extraTabDatas) {
+          delete extra.permanentKey;
+        }
+      }
 
       // Determine whether the tab state is worth saving.
       let shouldSave = this._shouldSaveTabState(tabData.state);
@@ -1970,11 +2029,15 @@ var SessionStoreInternal = {
         // `adoptedBy` will be set if the tab was closed because it is being
         // moved to a new window.
         if (aEvent.detail.adoptedBy) {
-          this.moveCustomTabValue(target, aEvent.detail.adoptedBy);
-          this.onMoveToNewWindow(
-            target.linkedBrowser,
-            aEvent.detail.adoptedBy.linkedBrowser
-          );
+          const destination = aEvent.detail.adoptedBy;
+          this.moveCustomTabValue(target, destination);
+          // A never-activated linked alias has no docshell or independent
+          // session cache. Either side may already be registered depending
+          // on TabClose observer order. The owner keeps the real history.
+          if (target.linkedPanel ||
+              !(lazy.LinkedTabs.isAlias(target) || lazy.LinkedTabs.isAlias(destination))) {
+            this.onMoveToNewWindow(target.linkedBrowser, destination.linkedBrowser);
+          }
         } else if (!aEvent.detail.skipSessionStore) {
           // `skipSessionStore` is set by tab close callers to indicate that we
           // shouldn't record the closed tab.
@@ -1992,12 +2055,44 @@ var SessionStoreInternal = {
       case "TabHide":
         this.onTabHide(win, target);
         break;
+      case "SwapDocShells": {
+        // A linked document can change windows before its first scheduled
+        // history update. Collect pending parent history while the original
+        // permanent key still points to this docshell. Empty aliases have
+        // no real history and must never overwrite their owner's snapshot.
+        const tab = win.gBrowser?.getTabForBrowser(target);
+        const context = target.browsingContext;
+        if (
+          tab &&
+          lazy.LinkedTabs.getLinkId(tab) &&
+          lazy.LinkedTabs.getOwner(tab) === tab &&
+          !tab.hasAttribute("pending") &&
+          !context?.isReplaced &&
+          context?.sessionHistory?.count
+        ) {
+          const key = target.permanentKey;
+          const listener = this.getOrCreateSHistoryListener(key, context);
+          const cached = lazy.TabStateCache.get(key)?.history;
+          const history = context.sessionHistory;
+          // Back/Forward can change the index without appending an entry.
+          // A listener for a previous embedder may have no pending range.
+          const stale = cached?.entries?.length !== history.count ||
+            cached?.index !== history.index + 1 ||
+            (history.treeEnabled && cached?.historyTree?.revision !== history.treeRevision);
+          listener?.collect(key, context, {
+            collectFull: stale,
+            writeToCache: true,
+          });
+        }
+        this.saveStateDelayed(win);
+        break;
+      }
       case "TabPinned":
       case "TabUnpinned":
-      case "SwapDocShells":
         this.saveStateDelayed(win);
         break;
       case "TabGroupCreate":
+      case "TabGroupUpdate":
       case "TabGroupRemoved":
       case "TabGrouped":
       case "TabUngrouped":
@@ -2022,7 +2117,9 @@ var SessionStoreInternal = {
       case "oop-browser-crashed":
       case "oop-browser-buildid-mismatch":
         if (aEvent.isTopFrame) {
-          this.onBrowserCrashed(target);
+          this.onBrowserCrashed(target, {
+            restartRequired: aEvent.type == "oop-browser-buildid-mismatch",
+          });
         }
         break;
       case "XULFrameLoaderCreated":
@@ -2148,6 +2245,7 @@ var SessionStoreInternal = {
 
       // restore a crashed session resp. resume the last session if requested
       if (aInitialState) {
+        this._saveDeferredWhileStopped = false;
         // Don't write to disk right after startup. Set the last time we wrote
         // to disk to NOW() to enforce a full interval before the next write.
         lazy.SessionSaver.updateLastSaveTime();
@@ -2197,6 +2295,10 @@ var SessionStoreInternal = {
           "sessionstore-one-or-no-tab-restored"
         );
         this._deferredAllWindowsRestored.resolve();
+        if (this._saveDeferredWhileStopped) {
+          this._saveDeferredWhileStopped = false;
+          lazy.SessionSaver.runDelayed();
+        }
       }
       // this window was opened by _openWindowWithState
     } else if (!this._isWindowLoaded(aWindow)) {
@@ -2489,6 +2591,9 @@ var SessionStoreInternal = {
       let tabMap = this._collectWindowData(aWindow);
 
       for (let [tab, tabData] of tabMap) {
+        if (lazy.LinkedTabs.isAlias(tab) || lazy.LinkedTabs.getClosingState(tab)) {
+          continue;
+        }
         let permanentKey = tab.linkedBrowser.permanentKey;
         this._tabClosingByWindowMap.set(permanentKey, tabData);
       }
@@ -2767,7 +2872,82 @@ var SessionStoreInternal = {
    * @param {WindowStateData} closedWinData
    * @returns {void}
    */
+  _stripNonPersistentTabGroupsFromClosedWindowData(winData) {
+    if (!winData || typeof winData != "object") {
+      return;
+    }
+    const nonPersistentIds = new Set();
+    const groupsById = new Map();
+    if (Array.isArray(winData.groups)) {
+      for (const grp of winData.groups) {
+        if (grp?.id) {
+          groupsById.set(grp.id, grp);
+          if (grp.persistent === false) {
+            nonPersistentIds.add(grp.id);
+          }
+        }
+      }
+    }
+    if (Array.isArray(winData.closedGroups)) {
+      for (const grp of winData.closedGroups) {
+        if (grp?.id && grp.persistent === false) {
+          nonPersistentIds.add(grp.id);
+        }
+      }
+    }
+    if (!nonPersistentIds.size) {
+      return;
+    }
+    const resolveSurvivingParentId = parentId => {
+      let cur = parentId || null;
+      const seen = new Set();
+      while (cur && nonPersistentIds.has(cur) && !seen.has(cur)) {
+        seen.add(cur);
+        cur = groupsById.get(cur)?.parentGroupId || null;
+      }
+      return cur && !nonPersistentIds.has(cur) ? cur : null;
+    };
+    if (Array.isArray(winData.groups)) {
+      winData.groups = winData.groups
+        .filter(grp => grp && !nonPersistentIds.has(grp.id))
+        .map(grp =>
+          grp.parentGroupId && nonPersistentIds.has(grp.parentGroupId)
+            ? { ...grp, parentGroupId: resolveSurvivingParentId(grp.parentGroupId) }
+            : grp
+        );
+    }
+    if (Array.isArray(winData.closedGroups)) {
+      winData.closedGroups = winData.closedGroups.filter(
+        grp => grp && !nonPersistentIds.has(grp.id)
+      );
+    }
+    if (Array.isArray(winData.tabs)) {
+      for (const tabState of winData.tabs) {
+        if (tabState?.groupId && nonPersistentIds.has(tabState.groupId)) {
+          delete tabState.groupId;
+        }
+      }
+    }
+    if (Array.isArray(winData._closedTabs)) {
+      for (const closedTab of winData._closedTabs) {
+        if (
+          closedTab?.closedInTabGroupId &&
+          nonPersistentIds.has(closedTab.closedInTabGroupId)
+        ) {
+          closedTab.closedInTabGroupId = null;
+        }
+        if (
+          closedTab?.state?.groupId &&
+          nonPersistentIds.has(closedTab.state.groupId)
+        ) {
+          delete closedTab.state.groupId;
+        }
+      }
+    }
+  },
+
   _saveOpenTabGroupsOnClose(closedWinData) {
+    this._stripNonPersistentTabGroupsFromClosedWindowData(closedWinData);
     /** @type Map<string, SavedTabGroupStateData> */
     let newlySavedTabGroups = new Map();
     // Convert any open tab groups into saved tab groups in place
@@ -3333,6 +3513,7 @@ var SessionStoreInternal = {
 
     // Only restore if browser has been lazy.
     if (
+      !lazy.LinkedTabs.isAlias(aTab) &&
       TAB_LAZY_STATES.has(aTab) &&
       !TAB_STATE_FOR_BROWSER.has(browser) &&
       lazy.TabStateCache.get(browser.permanentKey)
@@ -3393,6 +3574,18 @@ var SessionStoreInternal = {
       return;
     }
 
+    if (tabGroup.persistent === false) {
+      const tabsToRecord = tabGroup.tabs || [];
+      for (const tab of tabsToRecord) {
+        let tabState = lazy.TabState.collect(tab, TAB_CUSTOM_VALUES.get(tab));
+        delete tabState.groupId;
+        this.maybeSaveClosedTab(win, tab, tabState, {
+          closedInTabGroup: false,
+        });
+      }
+      return;
+    }
+
     if (this.getSavedTabGroup(tabGroup.id)) {
       // If a tab group is being removed from the tab strip but it's already
       // saved, then this is a "save and close" action; the saved tab group
@@ -3415,6 +3608,10 @@ var SessionStoreInternal = {
     this._windows[win.__SSi]._lastClosedTabGroupCount =
       tabGroupState.tabs.length;
     closedGroups.unshift(tabGroupState);
+    const maxClosedGroups = Math.max(this._max_tabs_undo || 25, 25);
+    if (closedGroups.length > maxClosedGroups) {
+      closedGroups.splice(maxClosedGroups, closedGroups.length - maxClosedGroups);
+    }
     this._closedObjectsChanged = true;
   },
 
@@ -3521,6 +3718,11 @@ var SessionStoreInternal = {
       return;
     }
 
+    if (aTab.group?.persistent === false) {
+      delete tabState.groupId;
+      closedInTabGroup = false;
+    }
+
     let permanentKey = aTab.linkedBrowser.permanentKey;
 
     let tabData = {
@@ -3552,6 +3754,32 @@ var SessionStoreInternal = {
 
     // Remember the closed tab to properly handle any last updates included in
     // the final "update" message sent by the frame script's unload handler.
+    // Lazy or pending browsers have no live content frame script and will never
+    // emit a final unload update, so finalize them immediately.
+    if (
+      lazy.LinkedTabs.isAlias(aTab) ||
+      !aTab.linkedBrowser.isConnected ||
+      aTab.hasAttribute("pending") ||
+      !aTab.linkedPanel
+    ) {
+      delete tabData.permanentKey;
+      return;
+    }
+    const existingClosing = this._closingTabMap.get(permanentKey);
+    if (existingClosing) {
+      // Saving and closing a tab group records the tab into savedGroups first
+      // and then closes the tab; retain the earlier tabData so both clear
+      // permanentKey when the final update completes.
+      const extraTabDatas = existingClosing.extraTabDatas || [];
+      extraTabDatas.push(existingClosing.tabData);
+      this._closingTabMap.set(permanentKey, {
+        winData,
+        closedTabs,
+        tabData,
+        extraTabDatas,
+      });
+      return;
+    }
     this._closingTabMap.set(permanentKey, {
       winData,
       closedTabs,
@@ -3574,12 +3802,23 @@ var SessionStoreInternal = {
     }
 
     // Keep the initial requested page separate from an unsubmitted URL-bar edit.
-    let initialPendingURL =
-      browser.currentURI.spec == "about:blank" &&
-      browser.browsingContext?.sessionHistory?.count === 0
-        ? browser.browsingContext.mostRecentLoadingSessionHistoryEntry?.URI
-            ?.spec
+    let currentSpec = browser.currentURI?.spec || "about:blank";
+    let shCount = browser.browsingContext?.sessionHistory?.count ?? 0;
+    let loadingEntry =
+      shCount <= 1
+        ? browser.browsingContext?.mostRecentLoadingSessionHistoryEntry
         : null;
+    let loadingSpec = loadingEntry?.URI?.spec || null;
+    let initialLoadingEntry =
+      loadingSpec && loadingSpec != "about:blank" ? loadingEntry : null;
+    let initialPendingURL =
+      initialLoadingEntry?.URI?.spec ||
+      (currentSpec != "about:blank" ? currentSpec : null);
+    let initialPendingTriggeringPrincipal =
+      initialLoadingEntry?.triggeringPrincipal || null;
+    let initialPendingReferrerInfo = initialLoadingEntry?.referrerInfo || null;
+    let initialPendingPolicyContainer =
+      initialLoadingEntry?.policyContainer || null;
 
     this.cleanUpRemovedBrowser(aTab);
 
@@ -3587,11 +3826,29 @@ var SessionStoreInternal = {
 
     this._crashedBrowsers.delete(browser.permanentKey);
     aTab.removeAttribute("crashed");
+    delete aTab._crashedAt;
 
     let { userTypedValue = null, userTypedClear = 0 } = browser;
     let hasStartedLoad = browser.didStartLoadSinceLastUserTyping();
 
     let cacheState = lazy.TabStateCache.get(browser.permanentKey);
+    if (cacheState && (cacheState.crashed || cacheState.crashedState)) {
+      lazy.TabStateCache.update(browser.permanentKey, {
+        crashed: null,
+        crashedState: null,
+      });
+      cacheState = lazy.TabStateCache.get(browser.permanentKey);
+    }
+
+    let hasRealCachedEntry =
+      (Array.isArray(cacheState?.history?.entries) &&
+        cacheState.history.entries.some(
+          entry => entry?.url && entry.url != "about:blank"
+        )) ||
+      (Array.isArray(cacheState?.entries) &&
+        cacheState.entries.some(
+          entry => entry?.url && entry.url != "about:blank"
+        ));
 
     // Cache the browser userTypedValue either if there is no cache state
     // at all (e.g. if it was already discarded before we got to cache its state)
@@ -3621,10 +3878,60 @@ var SessionStoreInternal = {
         userTypedValue,
         userTypedClear: 1,
       });
+    } else if (
+      initialPendingURL &&
+      initialPendingURL != "about:blank" &&
+      (!cacheState || (!cacheState.userTypedValue && !hasRealCachedEntry))
+    ) {
+      // Preserve an uncommitted initial navigation (e.g. slow redirect, PDF, or
+      // early unload before SHistory flushed, Bug 1347495 / 1110297) so
+      // reactivating the tab loads the target instead of about:blank.
+      let fallbackNullPrincipal =
+        Services.scriptSecurityManager?.createNullPrincipal?.({
+          userContextId: aTab.userContextId || 0,
+        }) || {
+          isNullPrincipal: true,
+          isSystemPrincipal: false,
+          originAttributes: { userContextId: aTab.userContextId || 0 },
+        };
+      let pendingEntry = {
+        url: initialPendingURL,
+        triggeringPrincipal_base64: lazy.E10SUtils.serializePrincipal(
+          initialPendingTriggeringPrincipal || fallbackNullPrincipal
+        ),
+      };
+      if (initialPendingReferrerInfo) {
+        let serializedReferrer = lazy.E10SUtils.serializeReferrerInfo(
+          initialPendingReferrerInfo
+        );
+        if (serializedReferrer) {
+          pendingEntry.referrerInfo = serializedReferrer;
+        }
+      }
+      if (initialPendingPolicyContainer) {
+        let serializedPolicy = lazy.E10SUtils.serializePolicyContainer(
+          initialPendingPolicyContainer
+        );
+        if (serializedPolicy) {
+          pendingEntry.policyContainer = serializedPolicy;
+        }
+      }
+      lazy.TabStateCache.update(browser.permanentKey, {
+        entries: [pendingEntry],
+        history: {
+          entries: [pendingEntry],
+          index: 1,
+        },
+        index: 1,
+        userContextId: aTab.userContextId || 0,
+      });
     }
 
     TAB_LAZY_STATES.set(aTab, {
-      url: browser.currentURI.spec,
+      url:
+        currentSpec != "about:blank"
+          ? currentSpec
+          : initialPendingURL || currentSpec,
       title: aTab.label,
       initialPendingURL,
       userTypedValue,
@@ -3644,6 +3951,11 @@ var SessionStoreInternal = {
     let uri = aBrowser.documentURI;
     if (uri?.spec?.startsWith("about:tabcrashed")) {
       this._crashedBrowsers.delete(aBrowser.permanentKey);
+      let win = aBrowser.documentGlobal;
+      let tab = win?.gBrowser?.getTabForBrowser?.(aBrowser);
+      if (tab && !tab.closing && !win?.closed && !lazy.RunState.isQuitting) {
+        this._clearTabCrashedState(tab);
+      }
     }
   },
 
@@ -3701,7 +4013,46 @@ var SessionStoreInternal = {
    * @param {boolean} [saveAction=true]
    *   Whether or not to add an action to the closed actions stack on save.
    */
+  _stripClosedTabWireframes(entries) {
+    if (!Array.isArray(entries)) {
+      return entries;
+    }
+    let changed = false;
+    const next = entries.map(entry => {
+      if (!entry || typeof entry != "object") {
+        return entry;
+      }
+      const nextChildren = Array.isArray(entry.children)
+        ? this._stripClosedTabWireframes(entry.children)
+        : entry.children;
+      if (!Object.hasOwn(entry, "wireframe") && nextChildren === entry.children) {
+        return entry;
+      }
+      changed = true;
+      const copy = { ...entry };
+      delete copy.wireframe;
+      if (nextChildren !== entry.children) {
+        copy.children = nextChildren;
+      }
+      return copy;
+    });
+    return changed ? next : entries;
+  },
+
   saveClosedTabData(winData, closedTabs, tabData, saveAction = true) {
+    if (lazy.SessionTabRecords?.compactClosedTabData) {
+      lazy.SessionTabRecords.compactClosedTabData(tabData);
+    } else if (
+      tabData?.state &&
+      typeof tabData.state == "object" &&
+      !Object.isFrozen(tabData.state) &&
+      Array.isArray(tabData.state.entries)
+    ) {
+      tabData.state.entries = this._stripClosedTabWireframes(
+        tabData.state.entries
+      );
+    }
+
     // Find the index of the first tab in the list
     // of closed tabs that was closed before our tab.
     let index = tabData.closedInTabGroupId
@@ -3742,13 +4093,16 @@ var SessionStoreInternal = {
     }
 
     // Truncate the list of closed tabs, if needed. For closed tabs within tab
-    // groups, always keep all closed tabs because users expect tab groups to
-    // be intact.
+    // groups, keep closed tabs up to a sane hard ceiling so closedTabs can
+    // never leak unboundedly in RAM.
+    const hardMaxClosedTabs = Math.max(this._max_tabs_undo || 25, 256) * 2;
     if (
       !tabData.closedInTabGroupId &&
       closedTabs.length > this._max_tabs_undo
     ) {
       closedTabs.splice(this._max_tabs_undo, closedTabs.length);
+    } else if (closedTabs.length > hardMaxClosedTabs) {
+      closedTabs.splice(hardMaxClosedTabs, closedTabs.length);
     }
   },
 
@@ -3821,6 +4175,9 @@ var SessionStoreInternal = {
       // page.
       if (lazy.TabCrashHandler.willShowCrashedTab(browser)) {
         this.enterCrashedState(browser);
+      } else if (this._showPersistedCrashedTab(tab)) {
+        // _showPersistedCrashedTab already entered crashed state and loaded
+        // about:tabcrashed with the preserved title/URL.
       } else {
         this.restoreTabContent(tab);
       }
@@ -3859,16 +4216,157 @@ var SessionStoreInternal = {
     this.saveStateDelayed(aWindow);
   },
 
+  _hasCrashedTabData(tabData) {
+    return Boolean(tabData && (tabData.crashed || tabData.crashedState));
+  },
+
+  _normalizeCrashedState(crashedState, fallbackTime = Date.now()) {
+    if (
+      crashedState &&
+      typeof crashedState == "object" &&
+      Number.isFinite(crashedState.crashedAt)
+    ) {
+      return { crashedAt: crashedState.crashedAt };
+    }
+    return { crashedAt: fallbackTime };
+  },
+
+  _isTabMarkedCrashed(tab, tabData = null) {
+    if (this._hasCrashedTabData(tabData)) {
+      return true;
+    }
+    if (!tab) {
+      return false;
+    }
+    let browser = tab.linkedBrowser;
+    let cacheState = browser?.permanentKey
+      ? lazy.TabStateCache.get(browser.permanentKey)
+      : null;
+    if (this._hasCrashedTabData(cacheState)) {
+      return true;
+    }
+    let lazyState = TAB_LAZY_STATES.get(tab);
+    if (this._hasCrashedTabData(lazyState)) {
+      return true;
+    }
+    return Boolean(tab.hasAttribute?.("crashed"));
+  },
+
+  _markTabCrashed(browser, { crashedAt = Date.now() } = {}) {
+    let win = browser?.documentGlobal;
+    let tab = win?.gBrowser?.getTabForBrowser?.(browser);
+    if (!tab || lazy.LinkedTabs.isAlias(tab)) {
+      return;
+    }
+    let existing = browser.permanentKey
+      ? lazy.TabStateCache.get(browser.permanentKey)?.crashedState
+      : null;
+    let crashedState = this._normalizeCrashedState(existing, crashedAt);
+    if (browser.permanentKey) {
+      lazy.TabStateCache.update(browser.permanentKey, {
+        crashed: true,
+        crashedState,
+      });
+    }
+    tab._crashedAt = crashedState.crashedAt;
+    if (!tab.hasAttribute("crashed")) {
+      tab.setAttribute("crashed", "true");
+      win.gBrowser._tabAttrModified?.(tab, ["crashed"]);
+    }
+    if (win.__SSi && this._windows[win.__SSi]) {
+      this.saveStateDelayed(win);
+    }
+  },
+
+  _clearTabCrashedState(tab) {
+    if (!tab) {
+      return false;
+    }
+    let browser = tab.linkedBrowser;
+    let changed = false;
+    if (browser?.permanentKey) {
+      let cacheState = lazy.TabStateCache.get(browser.permanentKey);
+      if (cacheState && (cacheState.crashed || cacheState.crashedState)) {
+        lazy.TabStateCache.update(browser.permanentKey, {
+          crashed: null,
+          crashedState: null,
+        });
+        changed = true;
+      }
+    }
+    let lazyState = TAB_LAZY_STATES.get(tab);
+    if (lazyState && (lazyState.crashed || lazyState.crashedState)) {
+      delete lazyState.crashed;
+      delete lazyState.crashedState;
+      changed = true;
+    }
+    if ("_crashedAt" in tab) {
+      delete tab._crashedAt;
+    }
+    if (tab.hasAttribute?.("crashed")) {
+      tab.removeAttribute("crashed");
+      tab.documentGlobal?.gBrowser?._tabAttrModified?.(tab, ["crashed"]);
+      changed = true;
+    }
+    let win = tab.documentGlobal;
+    if (changed && win?.__SSi && this._windows[win.__SSi]) {
+      this.saveStateDelayed(win);
+    }
+    return changed;
+  },
+
+  getCrashedTabDisplayInfo(tab, tabData = null) {
+    let data =
+      tabData ||
+      (tab ? lazy.TabState.collect(tab, TAB_CUSTOM_VALUES.get(tab)) : null);
+    let entries = Array.isArray(data?.entries) ? data.entries : [];
+    let activeIndex = (data?.index || entries.length) - 1;
+    activeIndex = Math.min(activeIndex, entries.length - 1);
+    activeIndex = Math.max(activeIndex, 0);
+    let activeEntry = entries[activeIndex] || null;
+    let url = activeEntry?.url || null;
+    let title = activeEntry?.title || tab?.label || url || "";
+    return { url, title };
+  },
+
+  _showPersistedCrashedTab(tab, tabData = null) {
+    if (!tab || lazy.LinkedTabs.isAlias(tab)) {
+      return false;
+    }
+    if (!this._isTabMarkedCrashed(tab, tabData)) {
+      return false;
+    }
+    let browser = tab.linkedBrowser;
+    if (!browser || !browser.isConnected) {
+      return false;
+    }
+    let { url, title } = this.getCrashedTabDisplayInfo(tab, tabData);
+    this.enterCrashedState(browser);
+    tab.removeAttribute("pending");
+    tab.removeAttribute("discarded");
+    if (!tab.hasAttribute("crashed")) {
+      tab.setAttribute("crashed", "true");
+    }
+    lazy.TabCrashHandler.sendToTabCrashedPage(browser, {
+      title,
+      uri: url || undefined,
+    });
+    return true;
+  },
+
   /**
    * Handler for the event that is fired when a <xul:browser> crashes.
    *
-   * @param aWindow
-   *        The window that the crashed browser belongs to.
    * @param aBrowser
    *        The <xul:browser> that is now in the crashed state.
+   * @param options
+   *        Optional flags ({ restartRequired }).
    */
-  onBrowserCrashed(aBrowser) {
+  onBrowserCrashed(aBrowser, { restartRequired = false } = {}) {
     this.enterCrashedState(aBrowser);
+    if (!restartRequired) {
+      this._markTabCrashed(aBrowser);
+    }
     // The browser crashed so we might never receive flush responses.
     // Resolve all pending flush requests for the crashed browser.
     lazy.TabStateFlusher.resolveAll(aBrowser);
@@ -4081,6 +4579,10 @@ var SessionStoreInternal = {
   },
 
   getTabState: function ssi_getTabState(aTab) {
+    return JSON.stringify(this.collectTabStateObject(aTab));
+  },
+
+  collectTabStateObject(aTab) {
     if (!aTab || !aTab.documentGlobal) {
       throw Components.Exception("Need a valid tab", Cr.NS_ERROR_INVALID_ARG);
     }
@@ -4091,12 +4593,14 @@ var SessionStoreInternal = {
       );
     }
 
-    let tabState = lazy.TabState.collect(aTab, TAB_CUSTOM_VALUES.get(aTab));
-
-    return JSON.stringify(tabState);
+    const customValues = TAB_CUSTOM_VALUES.get(aTab);
+    return lazy.TabState.collect(
+      aTab,
+      customValues ? { ...customValues } : undefined
+    );
   },
 
-  setTabState(aTab, aState) {
+  setTabState(aTab, aState, aOptions = {}) {
     // Remove the tab state from the cache.
     // Note that we cannot simply replace the contents of the cache
     // as |aState| can be an incomplete state that will be completed
@@ -4138,7 +4642,7 @@ var SessionStoreInternal = {
       this._windows[window.__SSi].tabs,
       aTab._tPos
     );
-    this.restoreTab(aTab, tabState);
+    this.restoreTab(aTab, tabState, aOptions);
 
     // Notify of changes to closed objects.
     this._notifyOfClosedObjectsChange();
@@ -4207,6 +4711,22 @@ var SessionStoreInternal = {
       );
     }
 
+    const contentBrowser = lazy.LinkedTabs.getContentBrowser(aTab);
+    let tabState = lazy.TabState.collect(aTab, TAB_CUSTOM_VALUES.get(aTab));
+    lazy.LinkedTabs.stripLinkState(tabState);
+    let policyIndex = Math.max(0, Math.min(tabState.entries.length - 1,
+      (tabState.index || tabState.entries.length) - 1 + aDelta));
+    if (Services.prefs.getBoolPref("browser.sessionhistory.preserve_entries") &&
+        Services.prefs.getBoolPref("browser.sessionhistory.tree_enabled") &&
+        lazy.HistoryTree.valid(tabState.historyTree, tabState.entries)) {
+      const path = lazy.HistoryTree.path(tabState.historyTree, tabState.index - 1);
+      const position = Math.max(0, Math.min(path.length - 1,
+        path.indexOf(tabState.index - 1) + aDelta));
+      policyIndex = historyNodeId
+        ? tabState.historyTree.ids.indexOf(historyNodeId)
+        : path[position];
+    }
+
     // Create a new tab.
     let userContextId = aTab.getAttribute("usercontextid") || "";
 
@@ -4217,7 +4737,8 @@ var SessionStoreInternal = {
         ? { relatedToCurrent: true, ownerTab: aTab }
         : {}),
       skipLoad: true,
-      preferredRemoteType: aTab.linkedBrowser.remoteType,
+      preferredRemoteType: contentBrowser.remoteType,
+      policyURL: tabState.entries[policyIndex]?.url || contentBrowser.currentURI.spec,
       tabGroup: aTab.group,
     };
     let newTab = aWindow.gBrowser.addTrustedTab(null, tabOptions);
@@ -4225,7 +4746,7 @@ var SessionStoreInternal = {
     // Start the throbber to pretend we're doing something while actually
     // waiting for data from the frame script. This throbber is disabled
     // if the URI is a local about: URI.
-    let uriObj = aTab.linkedBrowser.currentURI;
+    let uriObj = contentBrowser.currentURI;
     if (!uriObj || (uriObj && !uriObj.schemeIs("about"))) {
       newTab.setAttribute("busy", "true");
     }
@@ -4235,11 +4756,8 @@ var SessionStoreInternal = {
     // perceived performance.
     aWindow.gBrowser.setDefaultIcon(newTab, uriObj);
 
-    // Collect state before flushing.
-    let tabState = lazy.TabState.collect(aTab, TAB_CUSTOM_VALUES.get(aTab));
-
     // Flush to get the latest tab state to duplicate.
-    let browser = aTab.linkedBrowser;
+    let browser = contentBrowser;
     lazy.TabStateFlusher.flush(browser).then(() => {
       // The new tab might have been closed in the meantime.
       if (newTab.closing || !newTab.linkedBrowser) {
@@ -4450,6 +4968,51 @@ var SessionStoreInternal = {
       aWindow,
       this._getStateForClosedTabsAndClosedGroupTabs
     );
+  },
+
+  _summarizeClosedTabs(closedTabs, sourceClosedId = undefined) {
+    return closedTabs.map(tabData => {
+      const summary = {
+        closedId: tabData.closedId,
+        state: tabData.state?.extData
+          ? { extData: { ...tabData.state.extData } }
+          : null,
+      };
+      if (sourceClosedId !== undefined) {
+        summary.sourceClosedId = sourceClosedId;
+      }
+      return summary;
+    });
+  },
+
+  getClosedTabSummariesForWindow(aWindow) {
+    let winData;
+    if ("__SSi" in aWindow) {
+      winData = this._windows[aWindow.__SSi];
+    }
+    if (!winData && !DyingWindowCache.has(aWindow)) {
+      throw Components.Exception(
+        "Window is not tracked",
+        Cr.NS_ERROR_INVALID_ARG
+      );
+    }
+    winData ??= DyingWindowCache.get(aWindow);
+    return this._summarizeClosedTabs(
+      this._getStateForClosedTabsAndClosedGroupTabs(winData)
+    );
+  },
+
+  getClosedTabSummariesFromClosedWindows() {
+    const summaries = [];
+    for (let winData of this._closedWindows) {
+      summaries.push(
+        ...this._summarizeClosedTabs(
+          this._getStateForClosedTabsAndClosedGroupTabs(winData),
+          winData.closedId
+        )
+      );
+    }
+    return summaries;
   },
 
   getClosedTabData: function ssi_getClosedTabData(aOptions) {
@@ -4731,8 +5294,10 @@ var SessionStoreInternal = {
       pinned: state.pinned,
       userContextId: state.userContextId,
       skipLoad: true,
+      skipTreeAutoAttach: true,
       preferredRemoteType,
       tabGroup: tabbrowser.tabGroups.find(g => g.id == state.groupId),
+      preserveGroupMembership: true,
     }));
 
     // restore tab content
@@ -5108,8 +5673,19 @@ var SessionStoreInternal = {
   moveCustomTabValue(aFromTab, aToTab) {
     let state = TAB_CUSTOM_VALUES.get(aFromTab);
     if (state) {
-      TAB_CUSTOM_VALUES.set(aToTab, state);
-      TAB_CUSTOM_VALUES.delete(aFromTab);
+      // For pending tabs, swapBrowsersAndCloseOther reads getTabState on
+      // the source *after* TabOpen and TabClose. Retain the source's weak
+      // entry for that read, with a separate copy for the destination.
+      // Otherwise restoreTab receives no link or workspace identity.
+      if (!aFromTab.linkedPanel || aFromTab.hasAttribute("pending")) {
+        TAB_CUSTOM_VALUES.set(aToTab, {
+          ...state,
+          ...(TAB_CUSTOM_VALUES.get(aToTab) || {}),
+        });
+      } else {
+        TAB_CUSTOM_VALUES.set(aToTab, state);
+        TAB_CUSTOM_VALUES.delete(aFromTab);
+      }
       // No saveStateDelayed calls for either window here, because the callers
       // of moveCustomTabValue already call saveStateDelayed for both windows
       // as needed, from onTabAdd and onTabRemove.
@@ -5479,7 +6055,10 @@ var SessionStoreInternal = {
    *        browser hasn't actually crashed, or is not associated with a tab.
    *        This function will also throw if the browser happens to be remote.
    */
-  reviveCrashedTab(aTab) {
+  reviveCrashedTab(
+    aTab,
+    { preserveCrashedState = false, skipLazyInsert = false } = {}
+  ) {
     if (!aTab) {
       throw new Error(
         "SessionStore.reviveCrashedTab expected a tab, but got null."
@@ -5487,7 +6066,46 @@ var SessionStoreInternal = {
     }
 
     let browser = aTab.linkedBrowser;
-    if (!this._crashedBrowsers.has(browser.permanentKey)) {
+    let inCrashedSet = this._crashedBrowsers.has(browser.permanentKey);
+    let hasPersistedCrash = this._isTabMarkedCrashed(aTab);
+
+    if (!inCrashedSet && !hasPersistedCrash) {
+      return;
+    }
+
+    if (!inCrashedSet) {
+      if (preserveCrashedState) {
+        return;
+      }
+      this._clearTabCrashedState(aTab);
+      if (skipLazyInsert) {
+        return;
+      }
+      if (!browser.isConnected) {
+        aTab.documentGlobal?.gBrowser?._insertBrowser?.(aTab);
+      }
+      if (browser.isConnected) {
+        if (
+          !TAB_STATE_FOR_BROWSER.has(browser) &&
+          lazy.TabStateCache.get(browser.permanentKey)
+        ) {
+          let data = lazy.TabState.collect(aTab, TAB_CUSTOM_VALUES.get(aTab));
+          this.restoreTab(aTab, data, { forceOnDemand: true });
+        }
+        if (TAB_STATE_FOR_BROWSER.get(browser) == TAB_STATE_NEEDS_RESTORE) {
+          if (
+            aTab.selected ||
+            (aTab.splitview &&
+              aTab.splitview ==
+                aTab.documentGlobal?.gBrowser?.selectedTab?.splitview)
+          ) {
+            this.restoreTabContent(aTab);
+          } else {
+            TabRestoreQueue.addForced(aTab);
+            this.restoreNextTab();
+          }
+        }
+      }
       return;
     }
 
@@ -5500,12 +6118,21 @@ var SessionStoreInternal = {
       );
     }
 
+    if (preserveCrashedState) {
+      let cacheState = lazy.TabStateCache.get(browser.permanentKey);
+      if (!this._hasCrashedTabData(cacheState)) {
+        this._markTabCrashed(browser);
+      }
+      aTab.setAttribute("pending", "true");
+      aTab.setAttribute("crashed", "true");
+    } else {
+      this._clearTabCrashedState(aTab);
+    }
+
     // We put the browser at about:blank in case the user is
     // restoring tabs on demand. This way, the user won't see
     // a flash of the about:tabcrashed page after selecting
     // the revived tab.
-    aTab.removeAttribute("crashed");
-
     browser.loadURI(lazy.blankURI, {
       triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal({
         userContextId: aTab.userContextId,
@@ -5516,6 +6143,7 @@ var SessionStoreInternal = {
     let data = lazy.TabState.collect(aTab, TAB_CUSTOM_VALUES.get(aTab));
     this.restoreTab(aTab, data, {
       forceOnDemand: true,
+      preserveCrashedState,
     });
   },
 
@@ -6560,6 +7188,11 @@ var SessionStoreInternal = {
       return;
     }
 
+    const adoptedOverrides = tab.initializingTab ? TAB_CUSTOM_VALUES.get(tab) : null;
+    const hadLinkInInput = Boolean(tabData.extData?.["waterfox:linked-tab"]);
+    const linkedAlias = lazy.LinkedTabs.prepareRestore(tab, tabData);
+    const strippedLink = hadLinkInInput && !tabData.extData?.["waterfox:linked-tab"];
+
     let loadArguments = options.loadArguments;
     let window = tab.documentGlobal;
     let tabbrowser = window.gBrowser;
@@ -6600,8 +7233,16 @@ var SessionStoreInternal = {
     if (!tabData.entries) {
       tabData.entries = [];
     }
-    if (tabData.extData) {
-      TAB_CUSTOM_VALUES.set(tab, Cu.cloneInto(tabData.extData, {}));
+    if (tabData.extData || adoptedOverrides) {
+      const merged = {
+        ...(tabData.extData ? Cu.cloneInto(tabData.extData, {}) : {}),
+        ...(adoptedOverrides || {}),
+      };
+      if (strippedLink) {
+        delete merged["waterfox:linked-tab"];
+      }
+      tabData.extData = merged;
+      TAB_CUSTOM_VALUES.set(tab, { ...merged });
     } else {
       TAB_CUSTOM_VALUES.delete(tab);
     }
@@ -6617,37 +7258,54 @@ var SessionStoreInternal = {
     // Save the index in case we updated it above.
     tabData.index = activeIndex + 1;
 
-    tab.setAttribute("pending", "true");
-
-    // If we're restoring this tab, it certainly shouldn't be in
-    // the ignored set anymore.
-    this._crashedBrowsers.delete(browser.permanentKey);
-
     // If we're in the midst of performing a process flip, then we must
     // have initiated a navigation. This means that these userTyped*
     // values are now out of date.
     if (
       options.restoreContentReason ==
-      RESTORE_TAB_CONTENT_REASON.NAVIGATE_AND_RESTORE
+        RESTORE_TAB_CONTENT_REASON.NAVIGATE_AND_RESTORE ||
+      loadArguments
     ) {
       delete tabData.userTypedValue;
       delete tabData.userTypedClear;
+      delete tabData.crashed;
+      delete tabData.crashedState;
     }
 
+    let isCrashed = !linkedAlias && this._hasCrashedTabData(tabData);
+    let crashedState = isCrashed
+      ? this._normalizeCrashedState(tabData.crashedState)
+      : null;
+
+    tab.toggleAttribute("pending", !linkedAlias);
+    tab.toggleAttribute("crashed", isCrashed);
+    if (isCrashed) {
+      tab._crashedAt = crashedState.crashedAt;
+    } else {
+      delete tab._crashedAt;
+    }
+
+    // If we're restoring this tab, it certainly shouldn't be in
+    // the ignored set anymore.
+    this._crashedBrowsers.delete(browser.permanentKey);
+
     // Update the persistent tab state cache with |tabData| information.
+    const contentData = linkedAlias ? { entries: [], index: 1 } : tabData;
     lazy.TabStateCache.update(browser.permanentKey, {
       // NOTE: Copy the entries array shallowly, so as to not screw with the
       // original tabData's history when getting history updates.
       history: {
-        entries: [...tabData.entries],
-        index: tabData.index,
-        historyTree: tabData.historyTree || null,
+        entries: [...contentData.entries],
+        index: contentData.index,
+        historyTree: contentData.historyTree || null,
       },
-      scroll: tabData.scroll || null,
-      storage: tabData.storage || null,
-      formdata: tabData.formdata || null,
+      scroll: contentData.scroll || null,
+      storage: contentData.storage || null,
+      formdata: contentData.formdata || null,
       disallow: tabData.disallow || null,
       userContextId: tabData.userContextId || 0,
+      crashed: isCrashed ? true : null,
+      crashedState: isCrashed ? crashedState : null,
 
       // This information is only needed until the tab has finished restoring.
       // When that's done it will be removed from the cache and we always
@@ -6659,48 +7317,79 @@ var SessionStoreInternal = {
     });
 
     // Restore tab attributes.
+    if (!tabData.attributes?.["waterfox-custom-title"]) {
+      tab.removeAttribute("waterfox-custom-title");
+    }
     if ("attributes" in tabData) {
       lazy.TabAttributes.set(tab, tabData.attributes);
     }
+    for (const extraAttr of [
+      "data-deferred-bg",
+      "data-tab-separator",
+      "data-separator-id",
+    ]) {
+      if (tabData.attributes && extraAttr in tabData.attributes) {
+        tab.setAttribute(extraAttr, tabData.attributes[extraAttr]);
+      } else {
+        tab.removeAttribute(extraAttr);
+      }
+    }
+    const isSeparatorTab = tabData.attributes?.["data-tab-separator"] == "true";
 
-    if (isBrowserInserted) {
-      // Start a new epoch to discard all frame script messages relating to a
-      // previous epoch. All async messages that are still on their way to chrome
-      // will be ignored and don't override any tab data set when restoring.
-      let epoch = this.startNextEpoch(browser.permanentKey);
-
-      // Ensure that the tab will get properly restored in the event the tab
-      // crashes while restoring.  But don't set this on lazy browsers as
-      // restoreTab will get called again when the browser is instantiated.
-      TAB_STATE_FOR_BROWSER.set(browser, TAB_STATE_NEEDS_RESTORE);
-
-      this._sendRestoreHistory(browser, {
-        tabData,
-        epoch,
-        loadArguments,
-        isRemotenessUpdate,
+    if (linkedAlias) {
+      TAB_LAZY_STATES.delete(tab);
+    } else if (isSeparatorTab) {
+      TAB_LAZY_STATES.set(tab, {
+        url: "about:blank",
+        title: "",
+        userTypedValue: "",
+        userTypedClear: 0,
       });
+    } else if (isBrowserInserted) {
+      if (isCrashed && willRestoreImmediately) {
+        this._showPersistedCrashedTab(tab, tabData);
+      } else {
+        // Start a new epoch to discard all frame script messages relating to a
+        // previous epoch. All async messages that are still on their way to chrome
+        // will be ignored and don't override any tab data set when restoring.
+        let epoch = this.startNextEpoch(browser.permanentKey);
 
-      // This could cause us to ignore MAX_CONCURRENT_TAB_RESTORES a bit, but
-      // it ensures each window will have its selected tab loaded.
-      if (willRestoreImmediately) {
-        this.restoreTabContent(tab, options);
-      } else if (!forceOnDemand) {
-        TabRestoreQueue.add(tab);
-        // Check if a tab is in queue and will be restored
-        // after the currently loading tabs. If so, prepare
-        // a connection to host to speed up page loading.
-        if (TabRestoreQueue.willRestoreSoon(tab)) {
-          if (activeIndex in tabData.entries) {
-            let url = tabData.entries[activeIndex].url;
-            let prepared = this.prepareConnectionToHost(tab, url);
-            if (gDebuggingEnabled) {
-              tab.__test_connection_prepared = prepared;
-              tab.__test_connection_url = url;
+        // Ensure that the tab will get properly restored in the event the tab
+        // crashes while restoring.  But don't set this on lazy browsers as
+        // restoreTab will get called again when the browser is instantiated.
+        TAB_STATE_FOR_BROWSER.set(browser, TAB_STATE_NEEDS_RESTORE);
+
+        this._sendRestoreHistory(browser, {
+          tabData,
+          epoch,
+          loadArguments,
+          isRemotenessUpdate,
+        });
+
+        // This could cause us to ignore MAX_CONCURRENT_TAB_RESTORES a bit, but
+        // it ensures each window will have its selected tab loaded.
+        if (isCrashed) {
+          // Keep background crashed tabs unloaded until selected (showing
+          // about:tabcrashed) or explicitly revived/reloaded.
+        } else if (willRestoreImmediately) {
+          this.restoreTabContent(tab, options);
+        } else if (!forceOnDemand) {
+          TabRestoreQueue.add(tab);
+          // Check if a tab is in queue and will be restored
+          // after the currently loading tabs. If so, prepare
+          // a connection to host to speed up page loading.
+          if (TabRestoreQueue.willRestoreSoon(tab)) {
+            if (activeIndex in tabData.entries) {
+              let url = tabData.entries[activeIndex].url;
+              let prepared = this.prepareConnectionToHost(tab, url);
+              if (gDebuggingEnabled) {
+                tab.__test_connection_prepared = prepared;
+                tab.__test_connection_url = url;
+              }
             }
           }
+          this.restoreNextTab();
         }
-        this.restoreNextTab();
       }
     } else {
       // TAB_LAZY_STATES holds data for lazy-browser tabs to proxy for
@@ -6719,6 +7408,7 @@ var SessionStoreInternal = {
         title,
         userTypedValue: tabData.userTypedValue || "",
         userTypedClear: tabData.userTypedClear || 0,
+        ...(isCrashed ? { crashed: true, crashedState } : {}),
       });
     }
 
@@ -6737,7 +7427,7 @@ var SessionStoreInternal = {
       tabbrowser.showTab(tab);
     }
 
-    if (!!tabData.muted != browser.audioMuted) {
+    if (!linkedAlias && !!tabData.muted != browser.audioMuted) {
       tab.toggleMuteAudio(tabData.muteReason);
     }
 
@@ -6755,6 +7445,14 @@ var SessionStoreInternal = {
 
     // Decrease the busy state counter after we're done.
     this._setWindowStateReady(window);
+    if (linkedAlias) {
+      tab.dispatchEvent(new window.Event("SSTabRestoring", { bubbles: true }));
+      this._sendTabRestoredNotification(tab, isRemotenessUpdate);
+      lazy.LinkedTabs.refresh(tab);
+      if (tab.selected) {
+        lazy.LinkedTabs.activate(tab);
+      }
+    }
   },
 
   /**
@@ -6820,6 +7518,7 @@ var SessionStoreInternal = {
     TAB_STATE_FOR_BROWSER.set(browser, TAB_STATE_RESTORING);
     aTab.removeAttribute("pending");
     aTab.removeAttribute("discarded");
+    this._clearTabCrashedState(aTab);
   },
 
   /**
@@ -7125,6 +7824,13 @@ var SessionStoreInternal = {
   saveStateDelayed(aWindow = null) {
     if (aWindow) {
       DirtyWindows.add(aWindow);
+    }
+    if (lazy.RunState.isClosed) {
+      return;
+    }
+    if (lazy.RunState.isStopped) {
+      this._saveDeferredWhileStopped = true;
+      return;
     }
 
     lazy.SessionSaver.runDelayed();
@@ -7630,6 +8336,8 @@ var SessionStoreInternal = {
     return (
       aTabState.userTypedValue ||
       (aTabState.attributes && aTabState.attributes.customizemode == "true") ||
+      (aTabState.attributes &&
+        aTabState.attributes["data-tab-separator"] == "true") ||
       (aTabState.entries.length &&
         aTabState.entries[0].url != "about:privatebrowsing")
     );
@@ -7683,6 +8391,7 @@ var SessionStoreInternal = {
     // remove window if necessary.
     for (let wIndex = 0; wIndex < state.windows.length; ) {
       let window = state.windows[wIndex];
+      this._stripNonPersistentTabGroupsFromClosedWindowData(window);
       window.selected = window.selected || 1;
       // We're going to put the state of the window into this object, but for closedTabs
       // we want to preserve the original closedTabs since that will be saved as the lastSessionState
@@ -8712,6 +9421,9 @@ var SessionStoreInternal = {
     if (PrivateBrowsingUtils.isWindowPrivate(tabGroup.documentGlobal)) {
       throw new Error("Refusing to save tab group from private window");
     }
+    if (tabGroup.persistent === false) {
+      return;
+    }
 
     let tabGroupState = lazy.TabGroupState.savedInOpenWindow(
       tabGroup,
@@ -8724,6 +9436,20 @@ var SessionStoreInternal = {
     tabGroupState.splitViews = this._collectSplitViewDataForTabGroup(
       tabGroup.tabs
     );
+    if (tabGroup.descendantGroups?.length) {
+      tabGroupState.childGroups = tabGroup.descendantGroups.map(cg => {
+        const cgState = lazy.TabGroupState.savedInOpenWindow(
+          cg,
+          tabGroup.documentGlobal.__SSi
+        );
+        cgState.tabs = this._collectClosedTabsForTabGroup(
+          cg.tabs,
+          tabGroup.documentGlobal
+        );
+        cgState.splitViews = this._collectSplitViewDataForTabGroup(cg.tabs);
+        return cgState;
+      });
+    }
     this._recordSavedTabGroupState(tabGroupState);
   },
 
@@ -8779,8 +9505,11 @@ var SessionStoreInternal = {
    * @returns {void}
    */
   _recordSavedTabGroupState(savedTabGroupState) {
+    const hasNestedTabs = Boolean(
+      savedTabGroupState.childGroups?.some(cg => cg.tabs?.length)
+    );
     if (
-      !savedTabGroupState.tabs.length ||
+      (!savedTabGroupState.tabs.length && !hasNestedTabs) ||
       this.getSavedTabGroup(savedTabGroupState.id)
     ) {
       return;
@@ -8826,7 +9555,12 @@ var SessionStoreInternal = {
    * @param {Window} [targetWindow]
    * @returns {MozTabbrowserTabGroup}
    */
-  undoCloseTabGroup(source, tabGroupId, targetWindow) {
+  undoCloseTabGroup(
+    source,
+    tabGroupId,
+    targetWindow,
+    { select = false, workspaceId = null } = {}
+  ) {
     const sourceWinData = this._resolveClosedDataSource(source);
     const isPrivateSource = Boolean(sourceWinData.isPrivate);
     if (targetWindow && !targetWindow.__SSi) {
@@ -8856,7 +9590,8 @@ var SessionStoreInternal = {
 
     let group = this._createTabsForSavedOrClosedTabGroup(
       tabGroupData,
-      targetWindow
+      targetWindow,
+      { workspaceId }
     );
     this.forgetClosedTabGroup(source, tabGroupId);
     sourceWinData.lastClosedTabGroupId = null;
@@ -8873,7 +9608,9 @@ var SessionStoreInternal = {
         : TabMetrics.METRIC_TABS_LAYOUT.HORIZONTAL,
     });
 
-    group.select();
+    if (select) {
+      group?.select();
+    }
     return group;
   },
 
@@ -8882,7 +9619,11 @@ var SessionStoreInternal = {
    * @param {Window} [targetWindow]
    * @returns {MozTabbrowserTabGroup}
    */
-  openSavedTabGroup(tabGroupId, targetWindow) {
+  openSavedTabGroup(
+    tabGroupId,
+    targetWindow,
+    { select = false, workspaceId = null } = {}
+  ) {
     if (!targetWindow) {
       targetWindow = this._getTopWindow();
     }
@@ -8925,11 +9666,14 @@ var SessionStoreInternal = {
 
     let group = this._createTabsForSavedOrClosedTabGroup(
       tabGroupData,
-      targetWindow
+      targetWindow,
+      { workspaceId }
     );
     this.forgetSavedTabGroup(tabGroupId);
 
-    group.select();
+    if (select) {
+      group?.select();
+    }
     return group;
   },
 
@@ -8938,41 +9682,115 @@ var SessionStoreInternal = {
    * @param {Window} targetWindow
    * @returns {MozTabbrowserTabGroup}
    */
-  _createTabsForSavedOrClosedTabGroup(tabGroupData, targetWindow) {
-    let tabDataList = tabGroupData.tabs.map(tab => tab.state);
+  _createTabsForSavedOrClosedTabGroup(
+    tabGroupData,
+    targetWindow,
+    { workspaceId = null } = {}
+  ) {
+    const wsModule = targetWindow.gBrowser?.TreeTabsWorkspaces;
+    const wsController = wsModule?.getController?.(targetWindow) || null;
+    const activeWsId = wsController?.enabled ? wsController.state?.active : null;
+    const targetWsId =
+      (workspaceId &&
+        wsController?.state?.workspaces?.some(w => w.id === workspaceId) &&
+        workspaceId) ||
+      activeWsId ||
+      null;
+
+    const allGroupsInput = [
+      tabGroupData,
+      ...(Array.isArray(tabGroupData.childGroups) ? tabGroupData.childGroups : []),
+    ];
+    const allGroupDefs = allGroupsInput.map((gd, idx) => ({
+      ...gd,
+      parentGroupId: idx === 0 ? null : gd.parentGroupId || tabGroupData.id,
+      parentTabId: idx === 0 ? null : gd.parentTabId || null,
+      workspaceId: targetWsId || gd.workspaceId || null,
+    }));
+
+    const closedTabs = [];
+    const allSplitViews = [];
+    for (const gd of allGroupsInput) {
+      const gTabs = gd.noncontiguous
+        ? [...(gd.tabs || [])].sort((a, b) => a.pos - b.pos)
+        : gd.tabs || [];
+      closedTabs.push(...gTabs);
+      if (Array.isArray(gd.splitViews)) {
+        allSplitViews.push(...gd.splitViews);
+      }
+    }
+
+    let tabDataList = closedTabs.map(tab => {
+      if (!targetWsId) {
+        return tab.state;
+      }
+      const nextExtData = { ...(tab.state?.extData || {}) };
+      nextExtData["waterfox:tree-workspace-id"] = targetWsId;
+      if (targetWsId !== activeWsId) {
+        nextExtData.hiddenBy = "waterfox-tree-workspace";
+      } else if (nextExtData.hiddenBy === "waterfox-tree-workspace") {
+        delete nextExtData.hiddenBy;
+      }
+      return {
+        ...tab.state,
+        hidden: targetWsId !== activeWsId,
+        extData: nextExtData,
+      };
+    });
+
     let tabs = targetWindow.gBrowser.createTabsForSessionRestore(
       true,
-      0, // TODO Bug 1933113 - Save tab group position and selected tab with saved tab group data
+      0,
       tabDataList,
-      [tabGroupData],
-      tabGroupData.splitViews
+      allGroupDefs,
+      allSplitViews
     );
 
+    // Undo in the original window restores the gaps between scattered
+    // members only when restoring into the same active workspace.
+    if (
+      tabGroupData.noncontiguous &&
+      tabGroupData.sourceWindowId == targetWindow.__SSi &&
+      (!targetWsId || targetWsId === activeWsId)
+    ) {
+      const placed = new Set();
+      tabs.forEach((tab, index) => {
+        const element = tab.splitview ?? tab;
+        if (!placed.has(element) && Number.isInteger(closedTabs[index]?.pos)) {
+          placed.add(element);
+          targetWindow.gBrowser.moveTabTo(element, {
+            tabIndex: Math.min(
+              targetWindow.gBrowser.tabs.length - 1,
+              Math.max(
+                targetWindow.gBrowser.pinnedTabCount,
+                closedTabs[index].pos
+              )
+            ),
+            forceUngrouped: true,
+          });
+        }
+      });
+    }
+
     this.restoreTabs(targetWindow, tabs, tabDataList, 0);
-    return tabs[0].group;
+    if (wsController?.enabled) {
+      wsController.apply();
+    }
+    return (
+      targetWindow.gBrowser.getTabGroupById(tabGroupData.id) ||
+      tabs[0]?.group ||
+      null
+    );
   },
 
-  /**
-   * Remove tab groups from the closedGroups list that have no tabs associated
-   * with them.
-   *
-   * This can sometimes happen because tab groups are immediately
-   * added to closedGroups on closing, before the complete history of the tabs
-   * within the group have been processed. If it is later determined that none
-   * of the tabs in the group were "worth saving", the group will be empty.
-   * This can also happen if a user "undoes" the last closed tab in a closed tab
-   * group.
-   *
-   * See: bug1933966, bug1933485
-   *
-   * @param {WindowStateData} winData
-   */
   _cleanupOrphanedClosedGroups(winData) {
     if (!winData.closedGroups) {
       return;
     }
     for (let index = winData.closedGroups.length - 1; index >= 0; index--) {
-      if (winData.closedGroups[index].tabs.length === 0) {
+      const cg = winData.closedGroups[index];
+      const hasNested = Boolean(cg.childGroups?.some(sub => sub.tabs?.length));
+      if (cg.tabs.length === 0 && !hasNested) {
         winData.closedGroups.splice(index, 1);
         this._closedObjectsChanged = true;
       }
@@ -9034,7 +9852,7 @@ var SessionStoreInternal = {
  */
 var TabRestoreQueue = {
   // The separate buckets used to store tabs.
-  tabs: { priority: [], visible: [], hidden: [] },
+  tabs: { forced: [], priority: [], visible: [], hidden: [] },
 
   // Preferences used by the TabRestoreQueue to determine which tabs
   // are restored automatically and which tabs will be on-demand.
@@ -9084,7 +9902,14 @@ var TabRestoreQueue = {
 
   // Resets the queue and removes all tabs.
   reset() {
-    this.tabs = { priority: [], visible: [], hidden: [] };
+    this.tabs = { forced: [], priority: [], visible: [], hidden: [] };
+  },
+
+  // Enqueues an explicitly revived tab so it restores regardless of
+  // restore_on_demand while still respecting MAX_CONCURRENT_TAB_RESTORES.
+  addForced(tab) {
+    this.remove(tab);
+    this.tabs.forced.push(tab);
   },
 
   // Adds a tab to the queue and determines its priority bucket.
@@ -9102,7 +9927,13 @@ var TabRestoreQueue = {
 
   // Removes a given tab from the queue, if it's in there.
   remove(tab) {
-    let { priority, hidden, visible } = this.tabs;
+    let { forced, priority, hidden, visible } = this.tabs;
+
+    let forcedIdx = forced.indexOf(tab);
+    if (forcedIdx > -1) {
+      forced.splice(forcedIdx, 1);
+      return;
+    }
 
     // We'll always check priority first since we don't
     // have an indicator if a tab will be there or not.
@@ -9122,7 +9953,11 @@ var TabRestoreQueue = {
   // Returns and removes the tab with the highest priority.
   shift() {
     let set;
-    let { priority, hidden, visible } = this.tabs;
+    let { forced, priority, hidden, visible } = this.tabs;
+
+    if (forced.length) {
+      return forced.shift();
+    }
 
     let { restoreOnDemand, restorePinnedTabsOnDemand } = this.prefs;
     let restorePinned = !(restoreOnDemand && restorePinnedTabsOnDemand);

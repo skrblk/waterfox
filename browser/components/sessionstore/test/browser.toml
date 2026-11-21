@@ -417,6 +417,8 @@ skip-if = [
 
 ["browser_urlbarSearchMode.js"]
 
+["browser_unloaded_tab_recovery_privacy.js"]
+
 ["browser_userTyped_restored_after_discard.js"]
 
 ["browser_windowRestore_perwindowpb.js"]

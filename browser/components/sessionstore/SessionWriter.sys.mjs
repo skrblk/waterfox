@@ -6,6 +6,8 @@ const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
   HistoryTree: "resource://gre/modules/sessionstore/HistoryTree.sys.mjs",
+  SessionTabRecordWriter:
+    "resource:///modules/sessionstore/SessionTabRecords.sys.mjs",
   sessionStoreLogger: "resource:///modules/sessionstore/SessionLogger.sys.mjs",
 });
 
@@ -57,8 +59,31 @@ function lockIOWithMutex() {
  * Interface dedicated to handling I/O for Session Store.
  */
 export const SessionWriter = {
-  init(origin, useOldExtension, paths, prefs = {}) {
-    return SessionWriterInternal.init(origin, useOldExtension, paths, prefs);
+  init(
+    origin,
+    useOldExtension,
+    paths,
+    prefs = {},
+    cleanSource = null,
+    verifiedTabRecords = null
+  ) {
+    return SessionWriterInternal.init(
+      origin,
+      useOldExtension,
+      paths,
+      prefs,
+      cleanSource,
+      verifiedTabRecords
+    );
+  },
+
+  async withIOLock(operation) {
+    const unlock = await lockIOWithMutex();
+    try {
+      return await operation();
+    } finally {
+      unlock();
+    }
   },
 
   /**
@@ -67,21 +92,13 @@ export const SessionWriter = {
    * @param state - May get changed on shutdown.
    */
   async write(state, options = {}) {
-    const unlock = await lockIOWithMutex();
-    try {
-      return await SessionWriterInternal.write(state, options);
-    } finally {
-      unlock();
-    }
+    return SessionWriter.withIOLock(() =>
+      SessionWriterInternal.write(state, options)
+    );
   },
 
   async wipe() {
-    const unlock = await lockIOWithMutex();
-    try {
-      return await SessionWriterInternal.wipe();
-    } finally {
-      unlock();
-    }
+    return SessionWriter.withIOLock(() => SessionWriterInternal.wipe());
   },
 };
 
@@ -116,7 +133,7 @@ const SessionWriterInternal = {
    * @param {object} paths The paths at which to find the various files.
    * @param {object} prefs The preferences the writer needs to know.
    */
-  init(origin, useOldExtension, paths, prefs) {
+  init(origin, useOldExtension, paths, prefs, cleanSource, verifiedTabRecords = null) {
     if (!(origin in paths || origin == STATE_EMPTY)) {
       throw new TypeError("Invalid origin: " + origin);
     }
@@ -133,8 +150,13 @@ const SessionWriterInternal = {
     }
 
     this.useOldExtension = useOldExtension;
+    this.cleanSource = cleanSource;
     this.state = origin;
     this.Paths = paths;
+    this.tabRecords = new lazy.SessionTabRecordWriter(
+      paths.tabRecords,
+      verifiedTabRecords
+    );
     this.maxUpgradeBackups = prefs.maxUpgradeBackups;
     this.maxSerializeBack = prefs.maxSerializeBack;
     this.maxSerializeForward = prefs.maxSerializeForward;
@@ -158,6 +180,10 @@ const SessionWriterInternal = {
   async write(state, options) {
     let exn;
     let telemetry = {};
+    let movedClean = false;
+    let recoveryWriteAttempted = false;
+    let checkpointWritten = false;
+    let shutdownRecoveryRefs = null;
 
     // Cap the number of backward and forward shistory entries on shutdown.
     if (options.isFinalWrite) {
@@ -213,7 +239,20 @@ const SessionWriterInternal = {
       if (this.state == STATE_CLEAN) {
         // Move $Path.clean out of the way, to avoid any ambiguity as
         // to which file is more recent.
-        if (!this.useOldExtension) {
+        if (this.cleanSource !== null) {
+          // A recovery file manually restored as clean must yield portable
+          // previous and upgrade backups, independent of the recovery records.
+          await IOUtils.writeUTF8(this.Paths.cleanBackup, this.cleanSource, {
+            tmpPath: this.Paths.cleanBackup + ".tmp",
+            compress: true,
+            flush: true,
+          });
+          const clean = this.useOldExtension
+            ? this.Paths.clean.replace("jsonlz4", "js")
+            : this.Paths.clean;
+          await IOUtils.remove(clean);
+          this.cleanSource = null;
+        } else if (!this.useOldExtension) {
           await IOUtils.move(this.Paths.clean, this.Paths.cleanBackup);
         } else {
           // Since we are migrating from .js to .jsonlz4,
@@ -223,6 +262,7 @@ const SessionWriterInternal = {
           let d = await IOUtils.read(oldCleanPath);
           await IOUtils.write(this.Paths.cleanBackup, d, { compress: true });
         }
+        movedClean = true;
       }
 
       let startWriteMs = Date.now();
@@ -234,32 +274,58 @@ const SessionWriterInternal = {
         // originally present and valid, it has been moved to
         // $Paths.cleanBackup a long time ago. We can therefore write
         // with the guarantees that we erase no important data.
-        await IOUtils.writeJSON(this.Paths.clean, state, {
-          tmpPath: this.Paths.clean + ".tmp",
-          compress: true,
-        });
-        fileStat = await IOUtils.stat(this.Paths.clean);
-      } else if (this.state == STATE_RECOVERY) {
-        // At this stage, either $Paths.recovery was written >= 15
-        // seconds ago during this session or we have just started
-        // from $Paths.recovery left from the previous session. Either
-        // way, $Paths.recovery is good. We can move $Path.backup to
-        // $Path.recoveryBackup without erasing a good file with a bad
-        // file.
-        await IOUtils.writeJSON(this.Paths.recovery, state, {
-          tmpPath: this.Paths.recovery + ".tmp",
-          backupFile: this.Paths.recoveryBackup,
-          compress: true,
-        });
-        fileStat = await IOUtils.stat(this.Paths.recovery);
+        try {
+          await IOUtils.writeJSON(this.Paths.clean, state, {
+            tmpPath: this.Paths.clean + ".tmp",
+            compress: true,
+          });
+          fileStat = await IOUtils.stat(this.Paths.clean);
+        } catch (error) {
+          if (
+            error.name !== "InternalError" ||
+            error.message !== "allocation size overflow"
+          ) {
+            throw error;
+          }
+          const { checkpoint, refs } = await this.tabRecords.prepare(state);
+          if (checkpoint === state) {
+            throw error;
+          }
+          await IOUtils.writeJSON(this.Paths.recovery, checkpoint, {
+            tmpPath: this.Paths.recovery + ".tmp",
+            compress: true,
+            flush: true,
+          });
+          checkpointWritten = true;
+          shutdownRecoveryRefs = refs;
+          fileStat = await IOUtils.stat(this.Paths.recovery);
+          lazy.sessionStoreLogger.debug(
+            "Final session saved as a recovery checkpoint"
+          );
+        }
       } else {
-        // In other cases, either $Path.recovery is not necessary, or
-        // it doesn't exist or it has been corrupted. Regardless,
-        // don't backup $Path.recovery.
-        await IOUtils.writeJSON(this.Paths.recovery, state, {
+        let checkpoint = state;
+        let refs = new Set();
+        try {
+          ({ checkpoint, refs } = await this.tabRecords.prepare(state));
+        } catch (error) {
+          lazy.sessionStoreLogger.warn(
+            "Could not write tab records, writing an inline recovery checkpoint",
+            error
+          );
+        }
+        const rotated = this.state == STATE_RECOVERY;
+        const writeOptions = {
           tmpPath: this.Paths.recovery + ".tmp",
           compress: true,
-        });
+        };
+        if (rotated) {
+          writeOptions.backupFile = this.Paths.recoveryBackup;
+        }
+        recoveryWriteAttempted = true;
+        await IOUtils.writeJSON(this.Paths.recovery, checkpoint, writeOptions);
+        checkpointWritten = true;
+        await this.tabRecords.committed(refs, rotated);
         fileStat = await IOUtils.stat(this.Paths.recovery);
       }
 
@@ -281,7 +347,7 @@ const SessionWriterInternal = {
     let upgradeBackupComplete = false;
     if (
       this.upgradeBackupNeeded &&
-      (this.state == STATE_CLEAN || this.state == STATE_UPGRADE_BACKUP)
+      (movedClean || this.state == STATE_UPGRADE_BACKUP)
     ) {
       try {
         // If we loaded from `clean`, the file has since then been renamed to `cleanBackup`.
@@ -349,10 +415,22 @@ const SessionWriterInternal = {
       // If an exception was raised, we assume that we still need
       // these files.
       await IOUtils.remove(this.Paths.recoveryBackup);
-      await IOUtils.remove(this.Paths.recovery);
+      if (shutdownRecoveryRefs) {
+        await this.tabRecords.committed(shutdownRecoveryRefs, false, true);
+      } else {
+        await IOUtils.remove(this.Paths.recovery);
+        await IOUtils.remove(this.Paths.tabRecords, { recursive: true });
+      }
     }
 
-    this.state = STATE_RECOVERY;
+    if (checkpointWritten || !exn) {
+      this.state = STATE_RECOVERY;
+    } else if (movedClean) {
+      this.state = "cleanBackup";
+    } else if (recoveryWriteAttempted && this.state == STATE_RECOVERY) {
+      // An interrupted replacement may already have moved recovery to backup.
+      this.state = "recoveryBackup";
+    }
 
     if (exn) {
       throw exn;
@@ -401,6 +479,8 @@ const SessionWriterInternal = {
     }
 
     this.state = STATE_EMPTY;
+    this.cleanSource = null;
+    this.tabRecords = new lazy.SessionTabRecordWriter(this.Paths.tabRecords);
     if (exn) {
       throw exn;
     }

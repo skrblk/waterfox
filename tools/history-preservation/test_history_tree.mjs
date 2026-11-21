@@ -108,6 +108,12 @@ test("final session write keeps populated tabs when another tab has no entries",
   globalThis.ChromeUtils = {
     defineESModuleGetters(target) {
       target.HistoryTree = HistoryTree;
+      target.SessionTabRecordWriter = class {
+        async prepare(state) {
+          return { checkpoint: state, refs: new Set() };
+        }
+        async committed() {}
+      };
       target.sessionStoreLogger = { debug() {}, warn() {} };
     },
   };
