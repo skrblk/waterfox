@@ -308,7 +308,16 @@ var SessionFileInternal = {
         }
         result = candidate;
         if (compact && key == "clean" && !this._initialized) {
-          this._compactCleanSource = candidate.source;
+          try {
+            this._compactCleanSource = candidate.source;
+          } catch (error) {
+            if (
+              error.name !== "InternalError" ||
+              error.message !== "allocation size overflow"
+            ) {
+              throw error;
+            }
+          }
         }
         Glean.sessionRestore.backupCanBeLoadedSessionFile.record({
           can_load: "true",

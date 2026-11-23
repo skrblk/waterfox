@@ -379,3 +379,73 @@ add_task(async function test_repeated_policies_and_principals_deduplicated() {
     "Restored policyContainer matches byte-for-byte"
   );
 });
+
+add_task(async function test_oversized_shutdown_falls_back_to_recovery_checkpoint() {
+  await resetWriter();
+  const stale = closedState("stale-record");
+  await SessionWriter.write(stale);
+  const staleRecord = await recordPath();
+  Assert.ok(await IOUtils.exists(staleRecord), "Stale record exists initially");
+
+  const finalState = closedState("shutdown-oversized");
+  const originalWriteJSON = IOUtils.writeJSON.bind(IOUtils);
+  IOUtils.writeJSON = async (path, value, options) => {
+    if (path === Paths.clean) {
+      const err = new InternalError("allocation size overflow");
+      throw err;
+    }
+    return originalWriteJSON(path, value, options);
+  };
+  try {
+    await SessionWriter.write(finalState, {
+      isFinalWrite: true,
+      performShutdownCleanup: true,
+    });
+  } finally {
+    IOUtils.writeJSON = originalWriteJSON;
+  }
+
+  Assert.ok(
+    !(await IOUtils.exists(Paths.clean)),
+    "Oversized clean file was not written"
+  );
+  Assert.ok(
+    await IOUtils.exists(Paths.recovery),
+    "Shutdown fallback preserved recovery checkpoint"
+  );
+  Assert.ok(
+    !(await IOUtils.exists(Paths.recoveryBackup)),
+    "Shutdown cleanup removed recoveryBackup"
+  );
+  const activeRecord = await recordPath();
+  Assert.ok(
+    await IOUtils.exists(activeRecord),
+    "Referenced shutdown tab record survived cleanup"
+  );
+  Assert.ok(
+    !(await IOUtils.exists(staleRecord)),
+    "Unreferenced previous-generation tab record was pruned"
+  );
+
+  const readResult = await SessionFile.read();
+  Assert.equal(readResult.origin, "recovery");
+  Assert.deepEqual(readResult.parsed, finalState);
+
+  let sourceAccessed = false;
+  const fakeFile = {
+    get source() {
+      sourceAccessed = true;
+      throw new InternalError("allocation size overflow");
+    },
+    parsed: null,
+    noFilesFound: true,
+  };
+  const { SessionStartup } = ChromeUtils.importESModule(
+    "resource:///modules/sessionstore/SessionStartup.sys.mjs"
+  );
+  SessionStartup._onSessionFileRead(fakeFile);
+  Assert.ok(
+    !sourceAccessed,
+    "SessionStartup skips eager JSON serialization when no sessionstore-state-read observer exists"
+  );
+});

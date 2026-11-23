@@ -25,6 +25,12 @@ changes as a patch series.
   tree branch collects live tab states directly instead of JSON round-tripping
   them, and pruning closed tree sets reads lightweight closed-tab metadata
   summaries instead of deep-cloning every closed tab's history and icons.
+- **Oversized sessions fall back to a recovery checkpoint on shutdown.** When a
+  clean shutdown session exceeds SpiderMonkey's single-string serialization
+  limit, Waterfox writes a compact recovery checkpoint with deduplicated tab
+  records instead of failing the final save, prunes stale recovery records, and
+  avoids re-serializing the expanded state on startup unless an observer listens
+  for `sessionstore-state-read`.
 - **Recovery checkpoints compact saved groups, icons, and repeated policies.**
   Closing unloaded tabs and saving tab groups release stale closing markers so
   their histories move out of the hot recovery checkpoint immediately. Large tab

@@ -140,10 +140,10 @@ export var SessionStartup = {
   /**
    * Complete initialization once the Session File has been read.
    *
-   * @param source The Session State string read from disk.
-   * @param parsed The object obtained by parsing |source| as JSON.
+   * @param file The decoded session file and its lazily serialized state.
    */
-  _onSessionFileRead({ source, parsed, noFilesFound }) {
+  _onSessionFileRead(file) {
+    const { parsed, noFilesFound } = file;
     this._initialized = true;
     const crashReasons = {
       FINAL_STATE_WRITING_INCOMPLETE: "final-state-write-incomplete",
@@ -152,12 +152,14 @@ export var SessionStartup = {
     };
 
     // Let observers modify the state before it is used
-    let supportsStateString = this._createSupportsString(source);
-    Services.obs.notifyObservers(
-      supportsStateString,
-      "sessionstore-state-read"
-    );
-    let stateString = supportsStateString.data;
+    const readTopic = "sessionstore-state-read";
+    let source, stateString;
+    if (Services.obs.enumerateObservers(readTopic).hasMoreElements()) {
+      source = file.source;
+      const supportsStateString = this._createSupportsString(source);
+      Services.obs.notifyObservers(supportsStateString, readTopic);
+      stateString = supportsStateString.data;
+    }
 
     if (stateString != source) {
       // The session has been modified by an add-on, reparse.
