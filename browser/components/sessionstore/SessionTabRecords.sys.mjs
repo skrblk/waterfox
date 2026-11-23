@@ -712,10 +712,11 @@ export class SessionTabRecordWriter {
 
   // Both recovery generations must have been published by this writer before
   // pruning. Across a restart or failed rotation the backup's refs are unknown.
-  async committed(refs, rotated) {
-    const previous = this.#previous;
+  // Shutdown cleanup can discard those refs after removing the backup.
+  async committed(refs, rotated, discardBackup = false) {
+    const previous = discardBackup ? null : this.#previous;
     this.#previous = refs;
-    if (!rotated || !previous) {
+    if (!discardBackup && (!rotated || !previous)) {
       return;
     }
     await this.#ensureInitialized();
@@ -723,7 +724,7 @@ export class SessionTabRecordWriter {
       const match = /^([0-9a-f]{64})\.jsonlz4(\.tmp)?$/.exec(name);
       if (
         !match ||
-        (!match[2] && (refs.has(match[1]) || previous.has(match[1])))
+        (!match[2] && (refs.has(match[1]) || previous?.has(match[1])))
       ) {
         continue;
       }

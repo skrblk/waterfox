@@ -172,6 +172,7 @@ const SessionWriterInternal = {
     let movedClean = false;
     let recoveryWriteAttempted = false;
     let checkpointWritten = false;
+    let shutdownRecoveryRefs = null;
 
     // Cap the number of backward and forward shistory entries on shutdown.
     if (options.isFinalWrite) {
@@ -262,11 +263,35 @@ const SessionWriterInternal = {
         // originally present and valid, it has been moved to
         // $Paths.cleanBackup a long time ago. We can therefore write
         // with the guarantees that we erase no important data.
-        await IOUtils.writeJSON(this.Paths.clean, state, {
-          tmpPath: this.Paths.clean + ".tmp",
-          compress: true,
-        });
-        fileStat = await IOUtils.stat(this.Paths.clean);
+        try {
+          await IOUtils.writeJSON(this.Paths.clean, state, {
+            tmpPath: this.Paths.clean + ".tmp",
+            compress: true,
+          });
+          fileStat = await IOUtils.stat(this.Paths.clean);
+        } catch (error) {
+          if (
+            error.name !== "InternalError" ||
+            error.message !== "allocation size overflow"
+          ) {
+            throw error;
+          }
+          const { checkpoint, refs } = await this.tabRecords.prepare(state);
+          if (checkpoint === state) {
+            throw error;
+          }
+          await IOUtils.writeJSON(this.Paths.recovery, checkpoint, {
+            tmpPath: this.Paths.recovery + ".tmp",
+            compress: true,
+            flush: true,
+          });
+          checkpointWritten = true;
+          shutdownRecoveryRefs = refs;
+          fileStat = await IOUtils.stat(this.Paths.recovery);
+          lazy.sessionStoreLogger.debug(
+            "Final session saved as a recovery checkpoint"
+          );
+        }
       } else {
         let checkpoint = state;
         let refs = new Set();
@@ -379,8 +404,12 @@ const SessionWriterInternal = {
       // If an exception was raised, we assume that we still need
       // these files.
       await IOUtils.remove(this.Paths.recoveryBackup);
-      await IOUtils.remove(this.Paths.recovery);
-      await IOUtils.remove(this.Paths.tabRecords, { recursive: true });
+      if (shutdownRecoveryRefs) {
+        await this.tabRecords.committed(shutdownRecoveryRefs, false, true);
+      } else {
+        await IOUtils.remove(this.Paths.recovery);
+        await IOUtils.remove(this.Paths.tabRecords, { recursive: true });
+      }
     }
 
     if (checkpointWritten || !exn) {
