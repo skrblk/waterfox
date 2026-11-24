@@ -3050,6 +3050,7 @@ function createTreeTabsController(window) {
           replace: false,
           allowThirdPartyFixup: true,
           tabGroup: group,
+          preserveGroupMembership: true,
           triggeringPrincipal: dropped.triggeringPrincipal,
           policyContainer: dropped.policyContainer,
         });

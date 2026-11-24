@@ -87,23 +87,45 @@ function parsePattern(input) {
   }
 
   const anyHost = host == "*";
-  const subdomains = host.startsWith("*.");
-  const baseHost = subdomains ? host.slice(2) : host;
-  if ((!baseHost && scheme != "file") || (!anyHost && baseHost.includes("*"))) {
-    invalid("Use a hostname, *, or a leading *. hostname wildcard");
+  const exactHostOnly = host.startsWith("=");
+  const wildcardPrefix = host.startsWith("*.");
+  const leadingDot = !wildcardPrefix && host.startsWith(".");
+  const baseHost = exactHostOnly
+    ? host.slice(1)
+    : wildcardPrefix
+      ? host.slice(2)
+      : leadingDot
+        ? host.slice(1)
+        : host;
+  if (
+    (!baseHost && scheme != "file") ||
+    (!anyHost &&
+      (baseHost.includes("*") ||
+        baseHost.startsWith(".") ||
+        baseHost.startsWith("=")))
+  ) {
+    invalid("Use a hostname, =hostname, *, or a leading *. hostname wildcard");
   }
   const normalizedHost =
     anyHost || !baseHost ? baseHost : new URL(`https://${baseHost}/`).hostname;
-  const normalizedAuthority = `${subdomains ? "*." : ""}${normalizedHost}${port !== undefined ? `:${port}` : ""}`;
+  const isIPLiteral =
+    normalizedHost.startsWith("[") || /^(?:\d+\.){3}\d+$/.test(normalizedHost);
+  const matchSubdomains = !anyHost && !exactHostOnly && !isIPLiteral && !!normalizedHost;
+  const hostPrefix = exactHostOnly ? "=" : wildcardPrefix || leadingDot ? "*." : "";
+  const normalizedAuthority = `${hostPrefix}${normalizedHost}${port !== undefined ? `:${port}` : ""}`;
   const sampleHost = anyHost ? "example.invalid" : normalizedHost;
   const samplePort = port !== undefined && port != "*" ? `:${port}` : "";
   const pathURL = new URL(
     `${scheme == "*" ? "https" : scheme}://${sampleHost}${samplePort}${suffix || "/"}`
   );
-  // An omitted path is a site rule. A supplied path/query is exact unless it
-  // contains *. Fragments never participate in new-tab admission.
+  // An omitted or root-only slash path is a site rule. A supplied non-root
+  // path/query is exact unless it contains *. Fragments never participate in
+  // new-tab admission.
   const path =
-    !suffix || suffix.startsWith("#")
+    !suffix ||
+    suffix == "/" ||
+    suffix.startsWith("/#") ||
+    suffix.startsWith("#")
       ? "/*"
       : pathURL.pathname + pathURL.search;
   const pathMatcher = new RegExp(
@@ -123,7 +145,7 @@ function parsePattern(input) {
       if (
         !anyHost &&
         url.hostname != normalizedHost &&
-        !(subdomains && url.hostname.endsWith(`.${normalizedHost}`))
+        !(matchSubdomains && url.hostname.endsWith(`.${normalizedHost}`))
       ) {
         return false;
       }
@@ -173,10 +195,11 @@ function parseList(value, list) {
 export const TabGroupPolicy = {
   /**
    * Validate editable rules and return only serializable group state.
-   * Bare hosts and omitted paths cover every path/query; explicit paths and
-   * queries are exact unless they contain *. A leading *. includes the apex
-   * and subdomains. Scheme * means HTTP or HTTPS. Omitted ports and :* cover
-   * every port; numeric ports also match an equivalent implicit default port.
+   * Hostname rules (example.com, *.example.com, .example.com) cover the host
+   * and its subdomains across every path/query; =example.com matches only that
+   * exact hostname. Explicit non-root paths and queries are exact unless they
+   * contain *. Scheme * means HTTP or HTTPS. Omitted ports and :* cover every
+   * port; numeric ports also match an equivalent implicit default port.
    * Fragments are ignored. about: rules must be exact, without wildcards.
    */
   normalize({ strict = false, allowlist = [], blocklist = [] } = {}) {
@@ -190,31 +213,44 @@ export const TabGroupPolicy = {
     };
   },
 
-  /** Decide creation-time membership only; never apply to later navigation. */
+  /**
+   * Decide automatic group inheritance for tabs opened from inside a group.
+   * Blocklist rules always exclude matching destinations whether strict mode is
+   * on or off; strict mode additionally restricts admission to allowlist rules.
+   */
   admits(policy, initialURL) {
-    if (!policy?.strict) {
+    if (!policy) {
+      return true;
+    }
+    const strict = policy.strict === true;
+    if (!strict && policy.strict !== undefined && policy.strict !== false) {
+      return false;
+    }
+    const rawBlock = policy.blocklist ?? [];
+    if (!strict && Array.isArray(rawBlock) && !rawBlock.length) {
       return true;
     }
     try {
-      if (
-        policy.strict !== true ||
-        typeof initialURL != "string" ||
-        !initialURL.trim()
-      ) {
+      const block = parseList(rawBlock, "blocklist");
+      const allow = strict ? parseList(policy.allowlist ?? [], "allowlist") : [];
+      if (!strict && !block.length) {
+        return true;
+      }
+      if (strict && !allow.length && !block.length) {
         return false;
       }
-      const allow = parseList(policy.allowlist ?? [], "allowlist");
-      const block = parseList(policy.blocklist ?? [], "blocklist");
-      if (!allow.length && !block.length) {
-        return false;
+      if (typeof initialURL != "string" || !initialURL.trim()) {
+        return !strict;
       }
       const url = new URL(initialURL);
       if (block.some(rule => rule.matches(url))) {
         return false;
       }
-      return allow.length ? allow.some(rule => rule.matches(url)) : true;
+      return strict && allow.length
+        ? allow.some(rule => rule.matches(url))
+        : true;
     } catch {
-      // Corrupt persisted rules must not silently broaden strict admission.
+      // Corrupt persisted rules must not silently broaden group admission.
       return false;
     }
   },

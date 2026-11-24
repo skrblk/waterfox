@@ -49,11 +49,16 @@ changes as a patch series.
 - **Creating a tab group preserves nesting.** Native group membership no
   longer removes a tab's tree parent. Nested relationships also survive
   ungrouping and session restoration.
-- **Tab groups keep their members in place by default.** Creating
-  a group in the tab strip keeps its tabs in place by default. Clear **Keep
-  members in their own positions** to gather them together. Strict groups keep
-  newly opened tabs outside unless admitted by optional URL allowlist and
-  blocklist patterns, while keeping in-tab navigations inside the group.
+- **Tab groups keep their members in place by default and enforce destination blocklists.**
+  Creating a group in the tab strip keeps its tabs in place by default; clear
+  **Keep members in their own positions** to gather them together. **Blocked
+  destinations** prevent matching hostnames (including subdomains unless
+  prefixed with `=`) and URL patterns from joining a group when opened from
+  inside it—including across initial redirects and blank-first opens—whether or
+  not **Restrict new tabs from this group** is enabled, without affecting
+  intentional group additions or later in-tab navigation. Strict groups
+  additionally keep newly opened tabs outside unless admitted by **Allowed
+  destinations**.
 - **Tabs can be hard-linked to one live page.** Copy a tab as a linked entry,
   consolidate selected tabs onto one live document, or break a link into an
   independent copy while keeping separate strip, group, split-view, and tree
