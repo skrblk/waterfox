@@ -436,7 +436,6 @@
         });
       }
       this.querySelector("#group-properties-apply").addEventListener("click", () => {
-        this.#rulesDirty = false;
         this.#applyPolicyRules();
       });
       this.#panel.addEventListener("click", e => {
@@ -1061,6 +1060,7 @@
         );
         return true;
       } catch (exception) {
+        this.#rulesDirty = true;
         if (!silent) {
           allow.removeAttribute("aria-invalid");
           block.removeAttribute("aria-invalid");
@@ -1156,20 +1156,25 @@
     }
 
     async #handleNewTabInGroup() {
-      let lastTab = this.activeGroup?.tabs.at(-1);
+      const targetGroup = this.activeGroup;
+      let lastTab = targetGroup?.tabs.at(-1);
+      if (!lastTab) {
+        return;
+      }
       let onTabOpened = async aEvent => {
-        this.activeGroup?.addTabs([aEvent.target]);
+        targetGroup?.addTabs([aEvent.target]);
         this.close();
-        window.removeEventListener("TabOpen", onTabOpened);
       };
-      window.addEventListener("TabOpen", onTabOpened);
+      gBrowser.tabContainer.addEventListener("TabOpen", onTabOpened, {
+        once: true,
+      });
       // The tab group menu can be invoked on a window that isn't the OS-level
       // frontmost window (most reproducibly on macOS in a multi-monitor
       // setup). Raise the window so the new tab's focusUrlBar request can
       // actually land OS keyboard focus on the address bar. Bug 2039674
       // tracks routing this through URILoadingHelper instead.
       window.focus();
-      gBrowser.addAdjacentNewTab(lastTab);
+      gBrowser.addAdjacentNewTab(lastTab, { preserveGroupMembership: true });
     }
 
     /**

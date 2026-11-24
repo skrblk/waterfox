@@ -140,6 +140,23 @@ export const TabGrouping = {
     this._lastActiveTab = tab;
   },
 
+  _resolveCandidateURL(newTab, gBrowser) {
+    const win = newTab.documentGlobal;
+    const isBlank = spec =>
+      !spec || Boolean(win?.isBlankPageURL?.(spec));
+    const currentSpec =
+      gBrowser.getTabContentBrowser?.(newTab)?.currentURI?.spec ||
+      newTab.linkedBrowser?.currentURI?.spec ||
+      "";
+    if (!isBlank(currentSpec)) {
+      return currentSpec;
+    }
+    if (!isBlank(newTab._policyInitialURL)) {
+      return newTab._policyInitialURL;
+    }
+    return newTab._policyInitialURL || currentSpec || "";
+  },
+
   _onTabOpen(win, state, newTab) {
     if (state.skipNextCreated) {
       state.skipNextCreated = false;
@@ -166,11 +183,7 @@ export const TabGrouping = {
     if (!sourceTab?.group) {
       return;
     }
-    const candidateURL =
-      newTab._policyInitialURL ||
-      win.gBrowser.getTabContentBrowser?.(newTab)?.currentURI?.spec ||
-      newTab.linkedBrowser?.currentURI?.spec ||
-      "";
+    const candidateURL = this._resolveCandidateURL(newTab, win.gBrowser);
     if (!win.gBrowser.TabGroupPolicy.admits(sourceTab.group, candidateURL)) {
       return;
     }
@@ -224,17 +237,25 @@ export const TabGrouping = {
       ) {
         return;
       }
-      const candidateURL =
-        newTab._policyInitialURL ||
-        gBrowser.getTabContentBrowser?.(newTab)?.currentURI?.spec ||
-        newTab.linkedBrowser?.currentURI?.spec ||
-        "";
+      const candidateURL = this._resolveCandidateURL(newTab, gBrowser);
       if (!gBrowser.TabGroupPolicy.admits(sourceTab.group, candidateURL)) {
         return;
       }
       this._log("Grouping new tab into the source group");
       gBrowser.moveTabToExistingGroup(newTab, sourceTab.group);
       this._applyPlacement(newTab, sourceTab, gBrowser);
+      const win = newTab.documentGlobal;
+      if (
+        newTab.group === sourceTab.group &&
+        (!candidateURL || win?.isBlankPageURL?.(candidateURL))
+      ) {
+        newTab._initialGroupPolicyState = {
+          group: sourceTab.group,
+          initialSpec: candidateURL,
+          loadedSpec: candidateURL,
+          hadExplicitDestination: false,
+        };
+      }
     } catch (error) {
       console.error("TabGrouping: failed to group tab:", error);
     }

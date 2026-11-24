@@ -91,8 +91,19 @@ add_task(function strict_group_admission() {
   for (const [pattern, url, expected] of [
     ["example.com", "https://example.com/a?x=1#hash", true],
     ["example.com", "http://example.com:8080/a", true],
-    ["example.com", "https://sub.example.com/a", false],
+    ["example.com", "https://www.example.com/a", true],
+    ["example.com", "https://sub.example.com/a", true],
     ["example.com", "https://notexample.com/", false],
+    ["example.com", "https://example.com.attacker.test/", false],
+    ["sub.example.com", "https://sub.example.com/a", true],
+    ["sub.example.com", "https://deep.sub.example.com/a", true],
+    ["sub.example.com", "https://example.com/a", false],
+    ["sub.example.com", "https://www.example.com/a", false],
+    ["=example.com", "https://example.com/a", true],
+    ["=example.com", "https://www.example.com/a", false],
+    ["=example.com", "https://sub.example.com/a", false],
+    [".example.com", "https://example.com/", true],
+    [".example.com", "https://a.b.example.com/", true],
     ["*.example.com", "https://example.com/", true],
     ["*.example.com", "https://a.b.example.com/", true],
     ["*.example.com", "https://notexample.com/", false],
@@ -100,7 +111,8 @@ add_task(function strict_group_admission() {
     ["https://example.com", "http://example.com/", false],
     ["*://example.com/*", "ftp://example.com/a", false],
     ["https://example.com/", "https://example.com/", true],
-    ["https://example.com/", "https://example.com/docs", false],
+    ["https://example.com/", "https://example.com/docs", true],
+    ["https://example.com/", "https://www.example.com/docs?x=1", true],
     ["https://example.com/docs", "https://example.com/docs#section", true],
     ["https://example.com/docs", "https://example.com/docs?mode=1", false],
     [
@@ -163,15 +175,43 @@ add_task(function strict_group_admission() {
     "Strict with no rules places every new tab outside"
   );
   ok(
-    TabGroupPolicy.admits(
+    !TabGroupPolicy.admits(
       { ...policy, strict: false },
       "https://example.com/private/a"
     ),
-    "Strict off leaves stored rules inactive"
+    "Blocklist remains active even when strict mode is off"
+  );
+  ok(
+    !TabGroupPolicy.admits(
+      { strict: false, allowlist: [], blocklist: ["youtube.com"] },
+      "https://www.youtube.com/watch?v=abc"
+    ),
+    "Non-strict blocklist excludes matching hostnames and subdomains"
+  );
+  ok(
+    TabGroupPolicy.admits(
+      { strict: false, allowlist: ["example.com"], blocklist: ["youtube.com"] },
+      "https://other.example/article"
+    ),
+    "Strict off leaves allowlist inactive while enforcing blocklist"
+  );
+  ok(
+    TabGroupPolicy.admits(
+      { strict: false, allowlist: [], blocklist: ["youtube.com"] },
+      ""
+    ),
+    "Non-strict blocklist defers unknown pending destinations until navigation"
+  );
+  ok(
+    !TabGroupPolicy.admits(
+      { strict: false, blocklist: ["https://"] },
+      "https://example.com/"
+    ),
+    "Corrupt non-strict blocklist rules fail closed"
   );
   ok(
     TabGroupPolicy.admits({ strict: false, allowlist: [42] }, ""),
-    "Inactive corrupt rules cannot change existing behavior"
+    "Inactive corrupt allowlist rules cannot change non-strict behavior"
   );
   ok(
     !TabGroupPolicy.admits(

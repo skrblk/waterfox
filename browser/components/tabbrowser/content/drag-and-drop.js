@@ -764,6 +764,7 @@
             targetTab,
             elementIndex: newIndex,
             tabGroup,
+            preserveGroupMembership: Boolean(!replace && tabGroup),
             userContextId,
             triggeringPrincipal,
             policyContainer,
