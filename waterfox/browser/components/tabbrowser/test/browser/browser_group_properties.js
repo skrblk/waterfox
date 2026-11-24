@@ -122,7 +122,12 @@ add_task(async function test_strict_group_initial_destination_and_navigation() {
     is(inside.group, group, "Later navigation retains group membership");
     group.strict = false;
     const unchanged = gBrowser.addTrustedTab("about:blank?strict-off", { openerBrowser: opener.linkedBrowser });
-    is(unchanged.group, group, "Turning restriction off restores inherited membership");
+    is(unchanged.group, group, "Turning restriction off restores inherited membership for non-blocked destinations");
+    const stillBlocked = gBrowser.addTrustedTab("about:blank?strict-off-blocked", {
+      openerBrowser: opener.linkedBrowser,
+      policyURL: "https://sub.example.com/private/two",
+    });
+    is(stillBlocked.group, null, "Blocklist still excludes matching destinations when strict mode is off");
   } finally {
     await cleanupGroupProperties(original);
   }
@@ -160,6 +165,14 @@ add_task(async function test_group_properties_panel_and_default_creation() {
     document.getElementById("group-properties-apply").click();
     is(group.allowlist.length, 2, "Invalid rule preserves prior policy");
     ok(!document.getElementById("group-properties-error").hidden, "Invalid input has visible feedback");
+    document.getElementById("tab-group-editor-button-create").click();
+    is(
+      gBrowser.tabGroupMenu.panel.state,
+      "open",
+      "Done keeps the creation panel open while unapplied invalid rules remain"
+    );
+    allow.value = "example.com\n*.example.org";
+    allow.dispatchEvent(new Event("input", { bubbles: true }));
     document.getElementById("tab-group-editor-button-create").click();
     await TestUtils.waitForCondition(() => gBrowser.tabGroupMenu.panel.state == "closed");
     ok(group.noncontiguous && group.strict, "Properties remain enabled after committing creation");
@@ -507,6 +520,79 @@ add_task(
         null,
         "Automatic tab grouping respects strict group blocklist rejection"
       );
+
+      group.strict = false;
+      gBrowser.tabGroupMenu.openEditModal(group);
+      await TestUtils.waitForCondition(
+        () => gBrowser.tabGroupMenu.panel.state == "open"
+      );
+      const block = document.getElementById("group-properties-block");
+      block.value = "blocked.example\nabout:robots";
+      block.dispatchEvent(new Event("input", { bubbles: true }));
+      document.getElementById("group-properties-apply").click();
+      gBrowser.tabGroupMenu.close();
+      await TestUtils.waitForCondition(
+        () => gBrowser.tabGroupMenu.panel.state == "closed"
+      );
+      ok(!group.strict, "Group remains non-strict");
+
+      await SpecialPowers.pushPrefEnv({
+        set: [
+          ["browser.tabs.autoGroupNewTabs.delayEnabled", true],
+          ["browser.tabs.autoGroupNewTabs.delayMs", 120],
+        ],
+      });
+      try {
+        await BrowserTestUtils.switchTab(gBrowser, opener);
+        const delayedBlocked = gBrowser.addTrustedTab("about:blank", {
+          relatedToCurrent: false,
+        });
+        const loadedDelayed = BrowserTestUtils.browserLoaded(
+          delayedBlocked.linkedBrowser,
+          false,
+          "about:robots"
+        );
+        delayedBlocked.linkedBrowser.loadURI(
+          Services.io.newURI("about:robots"),
+          {
+            triggeringPrincipal:
+              Services.scriptSecurityManager.getSystemPrincipal(),
+          }
+        );
+        await loadedDelayed;
+        const nonStrictBlocked = gBrowser.addTrustedTab(
+          "about:blank?nonstrict-blocked",
+          {
+            openerBrowser: opener.linkedBrowser,
+            policyURL: "https://www.blocked.example/video",
+          }
+        );
+        const nonStrictAllowed = gBrowser.addTrustedTab(
+          "about:blank?nonstrict-allowed",
+          {
+            openerBrowser: opener.linkedBrowser,
+            policyURL: "https://allowed.example/article",
+          }
+        );
+        await new Promise(resolve => setTimeout(resolve, 180));
+        is(
+          delayedBlocked.group,
+          null,
+          "Delayed auto-grouping rejects a blank tab that navigated to a blocked destination"
+        );
+        is(
+          nonStrictBlocked.group,
+          null,
+          "Non-strict blocklist excludes matching subdomain destinations under auto-grouping"
+        );
+        is(
+          nonStrictAllowed.group,
+          group,
+          "Non-strict blocklist admits non-matching destinations"
+        );
+      } finally {
+        await SpecialPowers.popPrefEnv();
+      }
     } finally {
       await cleanupGroupProperties(original);
       await SpecialPowers.popPrefEnv();

@@ -247,6 +247,7 @@
     }
 
     _removeLogicalTab(tab) {
+      delete tab._initialGroupPolicyState;
       if (!this.#logicalMembers.delete(tab)) {
         return;
       }
@@ -774,6 +775,10 @@
     addTabs(tabsOrSplitViews, metricsContext = null) {
       for (let tabOrSplitView of tabsOrSplitViews) {
         if (gBrowser.isSplitViewWrapper(tabOrSplitView)) {
+          for (const splitTab of tabOrSplitView.tabs) {
+            delete splitTab._initialGroupPolicyState;
+            delete splitTab._rejectedByGroupPolicy;
+          }
           let splitViewToMove =
             this.documentGlobal === tabOrSplitView.documentGlobal
               ? tabOrSplitView
@@ -786,6 +791,8 @@
             metricsContext
           );
         } else {
+          delete tabOrSplitView._initialGroupPolicyState;
+          delete tabOrSplitView._rejectedByGroupPolicy;
           if (tabOrSplitView.pinned) {
             tabOrSplitView.documentGlobal.gBrowser.unpinTab(tabOrSplitView);
           }

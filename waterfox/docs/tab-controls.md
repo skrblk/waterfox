@@ -25,13 +25,20 @@ The tab-group menu provides two independent group properties:
   onto a scattered group's header adds them in place. Extracting a middle tab
   from a contiguous group into a scattered group converts the former group to
   scattered mode so its remaining tabs keep their positions.
-- **Keep newly opened tabs outside this group** (`group.strict`) evaluates only
-  newly opened related tabs against optional **Allowed URLs** and **Blocked
-  URLs** (`TabGroupPolicy.sys.mjs`). Navigations inside an existing member stay
-  in the group. When strict mode is enabled, blocklist matches always win; a
-  populated allowlist admits only matching destinations; a blocklist alone
-  admits unmatched destinations; and empty lists place every new tab outside the
-  group.
+- **Blocked destinations** (`group.blocklist`) and **Restrict new tabs from this
+  group** (`group.strict` + `group.allowlist`, `TabGroupPolicy.sys.mjs`) govern
+  only automatic group inheritance when new tabs are opened from inside a group
+  (including initial HTTP redirects and blank-first opens such as
+  `window.open("", "_blank")`, `form[target="_blank"]`, or opening a blank tab
+  from a grouped tab). **Blocked destinations** are always active even when
+  strict mode is off, always override allowlist rules, and match both the
+  hostname and its subdomains by default (use `=example.com` for exact-host-only
+  matching). Intentional group additions—creating a group, **Add Tab to Group**,
+  dragging tabs or links onto a group, **New tab in group** on the group menu,
+  tab adoption, undo-close, and later in-tab navigation—are unaffected. When
+  strict mode is enabled, a populated allowlist admits only matching
+  unblocked destinations, a blocklist alone admits unmatched destinations, and
+  empty lists place every newly opened tab outside the group.
 
 ## Hard-linked tabs
 

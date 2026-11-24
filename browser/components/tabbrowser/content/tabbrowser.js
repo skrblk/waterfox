@@ -2446,6 +2446,7 @@
         postDatas,
         replace,
         tabGroup,
+        preserveGroupMembership = false,
         targetTab,
         triggeringPrincipal,
         policyContainer,
@@ -2547,6 +2548,7 @@
           policyContainer,
           fromExternal,
           tabGroup,
+          preserveGroupMembership,
         };
         if (newIndex > -1) {
           params.tabIndex = newIndex;
@@ -2571,6 +2573,7 @@
           policyContainer,
           fromExternal,
           tabGroup,
+          preserveGroupMembership,
         };
         if (targetTabIndex > -1) {
           params.tabIndex = ++tabNum;
@@ -3242,7 +3245,7 @@
      *   New tab will be the `Tabbrowser.selectedTab` or the subject of a
      *   notification on the `browser-open-newtab-start` topic.
      */
-    addAdjacentNewTab(tab) {
+    addAdjacentNewTab(tab, { preserveGroupMembership = false } = {}) {
       Services.obs.notifyObservers(
         {
           wrappedJSObject: new Promise(resolve => {
@@ -3256,7 +3259,7 @@
               tabIndex: (treeAnchor || tab)._tPos + 1,
               userContextId: tab.userContextId,
               tabGroup: tab.group,
-              preserveGroupMembership: !!tab.group,
+              preserveGroupMembership: preserveGroupMembership && !!tab.group,
               focusUrlBar: true,
             });
             this.selectedTab = newTab;
@@ -3468,6 +3471,8 @@
             tabGroup: tabGroup ?? openerTab?.group,
             skipGroupPolicy: preserveGroupMembership || !!eventDetail?.adoptedTab,
             uriString: policyURL ?? uriString,
+            loadedURIString: uriString,
+            hasExplicitPolicyURL: Boolean(policyURL),
             fromExternal,
           });
         }
@@ -4034,6 +4039,7 @@
      * @param tab The tab to ungroup
      */
     ungroupTab(tab) {
+      delete tab._initialGroupPolicyState;
       if (!tab.group) {
         return;
       }
@@ -5023,6 +5029,8 @@
         bulkOrderedOpen,
         tabGroup,
         uriString,
+        loadedURIString = uriString,
+        hasExplicitPolicyURL = false,
         fromExternal,
         skipGroupPolicy = false,
       } = {}
@@ -5195,6 +5203,18 @@
       }
 
       logicalGroup?._addLogicalTabs([tab]);
+
+      const inheritedGroup = !skipGroupPolicy ? (logicalGroup ?? tabGroup) : null;
+      if (inheritedGroup && tab.group === inheritedGroup) {
+        tab._initialGroupPolicyState = {
+          group: inheritedGroup,
+          initialSpec: uriString || "",
+          loadedSpec: loadedURIString || "",
+          hadExplicitDestination:
+            (hasExplicitPolicyURL && !isBlankPageURL(uriString)) ||
+            Boolean(loadedURIString && !isBlankPageURL(loadedURIString)),
+        };
+      }
 
       if (tab.group?.collapsed) {
         // Bug 1997096: automatically expand the group if we are adding a new
@@ -7887,6 +7907,10 @@
       if (aTab.pinned) {
         return;
       }
+      for (const tab of aTab.splitview?.tabs ?? [aTab]) {
+        delete tab._initialGroupPolicyState;
+        delete tab._rejectedByGroupPolicy;
+      }
       if (aTab.group && aTab.group.id === aGroup.id) {
         return;
       }
@@ -7932,6 +7956,10 @@
     moveSplitViewToExistingGroup(aSplitView, aGroup, metricsContext = null) {
       if (!this.isSplitViewWrapper(aSplitView)) {
         throw new Error("Can only move a split view into a tab group");
+      }
+      for (const tab of aSplitView.tabs) {
+        delete tab._initialGroupPolicyState;
+        delete tab._rejectedByGroupPolicy;
       }
       if (aSplitView.group && aSplitView.group.id === aGroup.id) {
         return;
@@ -8062,6 +8090,13 @@
         if (logicalGroup && (physicalGroup && physicalGroup != logicalGroup ||
           tab.parentElement == this.tabContainer.pinnedTabsContainer)) {
           logicalGroup._removeLogicalTab(tab);
+        }
+        if (
+          physicalGroup &&
+          tab._initialGroupPolicyState?.group !== physicalGroup
+        ) {
+          delete tab._initialGroupPolicyState;
+          delete tab._rejectedByGroupPolicy;
         }
       }
 
@@ -10370,6 +10405,39 @@
               AIWindow.isAIWindowActive(window) &&
                 AIWindow.isAIWindowContentPage(aLocation)
             );
+          }
+
+          const policyState = this._tab._initialGroupPolicyState;
+          if (policyState && !this._tab.hasAttribute("pending")) {
+            if (this._tab.group !== policyState.group) {
+              delete this._tab._initialGroupPolicyState;
+            } else if (aLocation && !isBlankPageURL(aLocation.spec)) {
+              delete this._tab._initialGroupPolicyState;
+              const destinationChanged =
+                !policyState.hadExplicitDestination ||
+                (aLocation.spec !== policyState.initialSpec &&
+                  aLocation.spec !== policyState.loadedSpec);
+              if (
+                destinationChanged &&
+                !gBrowser.TabGroupPolicy.admits(
+                  policyState.group,
+                  aLocation.spec
+                )
+              ) {
+                this._tab._policyInitialURL = aLocation.spec;
+                this._tab._rejectedByGroupPolicy = true;
+                if (
+                  !policyState.group.noncontiguous &&
+                  gBrowser.TreeTabsService.isActive(window) &&
+                  (gBrowser.TreeTabsService.getParent(this._tab) ||
+                    gBrowser.TreeTabsService.getChildren(this._tab).length) &&
+                  policyState.group.tabs.at(-1) !== this._tab
+                ) {
+                  policyState.group.noncontiguous = true;
+                }
+                gBrowser.ungroupTab(this._tab);
+              }
+            }
           }
         }
 
