@@ -195,6 +195,80 @@ add_task(async function test_group_under_parent_uses_first_members_slot() {
   }
 });
 
+add_task(async function test_child_opened_across_native_group_boundary() {
+  for (const noncontiguous of [true, false]) {
+    await enableTreeTabs();
+    const originalTabs = new Set(gBrowser.tabs);
+    try {
+      const parent = BrowserTestUtils.addTab(gBrowser, "about:blank");
+      const openChild = opener =>
+        gBrowser.addTrustedTab("about:blank", {
+          openerBrowser: opener.linkedBrowser,
+          skipAnimation: true,
+        });
+      const first = openChild(parent);
+      const last = openChild(parent);
+      const grandchild = openChild(last);
+      const nextRoot = BrowserTestUtils.addTab(gBrowser, "about:blank", {
+        tabIndex: grandchild._tPos + 1,
+      });
+      const members = [last, grandchild, nextRoot];
+      const group = gBrowser.addTabGroup(members, {
+        insertBefore: last,
+        noncontiguous,
+      });
+      await BrowserTestUtils.switchTab(gBrowser, parent);
+      const newest = await openLinkInNewTab(parent, "about:blank?new-child");
+
+      is(newest.group, null, "A child of the ungrouped opener stays ungrouped");
+      assertPlacementOrder(group.tabs, members, "Existing group membership");
+      assertPlacementOrder(
+        gBrowser.TreeTabsService.getChildren(parent),
+        [first, last, newest],
+        "Children of the original opener"
+      );
+      is(getTreeParent(grandchild), last, "The nested branch is preserved");
+      is(group.noncontiguous, noncontiguous, "Opening keeps the group mode");
+      const predecessor = noncontiguous ? grandchild : nextRoot;
+      is(newest._tPos, predecessor._tPos + 1, "Child uses the next free slot");
+      is(
+        openChild(grandchild).group,
+        group,
+        "A grouped opener passes on its group"
+      );
+    } finally {
+      await cleanupPlacementTabs(originalTabs);
+    }
+  }
+});
+
+add_task(async function test_grouped_opener_with_split_in_another_group() {
+  await enableTreeTabs();
+  const originalTabs = new Set(gBrowser.tabs);
+  await SpecialPowers.pushPrefEnv({
+    set: [["browser.tabs.splitView.enabled", true]],
+  });
+  try {
+    const parent = BrowserTestUtils.addTab(gBrowser, "about:blank");
+    const child = await openTabWithTree(parent);
+    const left = BrowserTestUtils.addTab(gBrowser, "about:blank");
+    const right = BrowserTestUtils.addTab(gBrowser, "about:blank");
+    const split = gBrowser.addTabSplitView([left, right], { insertBefore: left });
+    const source = gBrowser.addTabGroup([parent], { insertBefore: parent });
+    const other = gBrowser.addTabGroup([child, split], { insertBefore: child });
+    const newest = gBrowser.addTrustedTab("about:blank", {
+      openerBrowser: parent.linkedBrowser,
+    });
+    is(newest.group, source, "The child joins its opener's group");
+    is(getTreeParent(newest), parent, "The opener is still the tree parent");
+    assertPlacementOrder(other.tabs, [child, left, right], "Neighboring group");
+    is(left.splitview, split, "The split view is preserved");
+  } finally {
+    await cleanupPlacementTabs(originalTabs);
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
 add_task(async function test_native_group_keeps_nested_child_and_descendants() {
   await enableTreeTabs();
   const originalTabs = new Set(gBrowser.tabs);

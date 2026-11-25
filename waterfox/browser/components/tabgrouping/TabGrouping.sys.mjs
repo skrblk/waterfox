@@ -26,8 +26,8 @@ const PREFS = {
 
 /*
  * Groups a newly opened tab into the group of the tab it came from. The
- * source tab is inferred from the last active tab, with a per window
- * [current, previous] history as the fallback for tabs that open
+ * opener is used when known. Otherwise the last active tab is used, with
+ * per-window [current, previous] history as the fallback for tabs that open
  * selected. Grouping can be delayed to allow cancellation by shortcut,
  * and a bypass shortcut opens a plain ungrouped tab. Grouping stays
  * suspended through session restore so restored windows reassemble
@@ -196,6 +196,9 @@ export const TabGrouping = {
   },
 
   _findSourceTab(newTab, win) {
+    if (newTab.openerTab) {
+      return newTab.openerTab;
+    }
     let source = this._lastActiveTab;
     if (newTab.selected && source === newTab) {
       source = null;

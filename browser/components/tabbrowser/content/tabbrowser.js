@@ -3468,7 +3468,7 @@
             openerTab,
             pinned,
             bulkOrderedOpen,
-            tabGroup: tabGroup ?? openerTab?.group,
+            tabGroup,
             skipGroupPolicy: preserveGroupMembership || !!eventDetail?.adoptedTab,
             uriString: policyURL ?? uriString,
             loadedURIString: uriString,
@@ -5027,7 +5027,7 @@
         openerTab,
         pinned,
         bulkOrderedOpen,
-        tabGroup,
+        tabGroup = openerTab?.group,
         uriString,
         loadedURIString = uriString,
         hasExplicitPolicyURL = false,
@@ -5075,8 +5075,8 @@
             openerTab && this.#lastRelatedTabMap.get(openerTab);
           let previousTab =
             treeAnchor || lastRelatedTab || openerTab || this.selectedTab;
-          if (!tabGroup) {
-            tabGroup = previousTab.group;
+          if (tabGroup === undefined) {
+            tabGroup = this.selectedTab.group;
           }
           if (
             !treeAnchor &&
@@ -5129,8 +5129,9 @@
       /** @type {MozTabbrowserTab|undefined} */
       let itemAfter = allItems.at(index);
 
-      // Decide membership once from the new destination, after both opener
-      // and insertion-position inference. Later navigation cannot change it.
+      // A null group comes from an ungrouped source or an explicit opt-out.
+      // An indexed insertion with no source may still inherit its position's group.
+      const keepUngrouped = tabGroup === null;
       tab._policyInitialURL = uriString;
       let rejectedGroup = !skipGroupPolicy && tabGroup &&
         !this.TabGroupPolicy.admits(tabGroup, uriString);
@@ -5146,6 +5147,14 @@
       if (!tabGroup && physicalGroup && !physicalGroup.noncontiguous) {
         if (logicalGroup) {
           physicalGroup.noncontiguous = true;
+        } else if (keepUngrouped) {
+          const firstTab = physicalGroup.tabs[0];
+          itemAfter =
+            this.isTabGroupLabel(itemAfter) ||
+            itemAfter == firstTab ||
+            itemAfter == firstTab?.splitview
+              ? physicalGroup
+              : physicalGroup.nextElementSibling;
         } else if (rejectedGroup || (!skipGroupPolicy &&
           !this.TabGroupPolicy.admits(physicalGroup, uriString))) {
           itemAfter = physicalGroup.nextElementSibling;
@@ -5170,8 +5179,8 @@
 
       if (tabGroup) {
         if (
-          (this.isTab(itemAfter) && itemAfter.group == tabGroup) ||
-          this.isSplitViewWrapper(itemAfter)
+          (this.isTab(itemAfter) || this.isSplitViewWrapper(itemAfter)) &&
+          itemAfter.group == tabGroup
         ) {
           // Place at the front of, or between tabs in, the same tab group
           this.tabContainer.insertBefore(tab, itemAfter);
