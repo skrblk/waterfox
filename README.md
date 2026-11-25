@@ -43,6 +43,9 @@ changes as a patch series.
 - **Creating a tab group preserves nesting.** Native group membership no
   longer removes a tab's tree parent. Nested relationships also survive
   ungrouping and session restoration.
+- **Opening a child from an ungrouped tab keeps it ungrouped.** The last
+  descendant can belong to another group. A new child follows that descendant
+  in a scattered group, or follows the whole group when its tabs stay together.
 - **Tab groups keep their members in place by default and enforce destination blocklists.**
   Creating a group in the tab strip keeps its tabs in place by default; clear
   **Keep members in their own positions** to gather them together. **Blocked

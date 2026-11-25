@@ -69,3 +69,23 @@ add_task(async function test_ungrouped_source_leaves_tabs_alone() {
   BrowserTestUtils.removeTab(newTab);
   BrowserTestUtils.removeTab(plain);
 });
+
+add_task(async function test_background_opener_with_grouped_selected_tab() {
+  const opener = BrowserTestUtils.addTab(gBrowser, "about:blank");
+  try {
+    await withTabGroup(async (group, selected) => {
+      await BrowserTestUtils.switchTab(gBrowser, selected);
+      const child = gBrowser.addTrustedTab("about:blank", {
+        openerBrowser: opener.linkedBrowser,
+      });
+      try {
+        is(child.openerTab, opener, "The opener is the background tab");
+        is(child.group, null, "The child stays outside the selected tab's group");
+      } finally {
+        await BrowserTestUtils.removeTab(child);
+      }
+    });
+  } finally {
+    await BrowserTestUtils.removeTab(opener);
+  }
+});
