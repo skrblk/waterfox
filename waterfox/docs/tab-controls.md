@@ -39,6 +39,29 @@ The vertical tree tab context menu also provides direct structural commands:
 **Attach Under New Group Tab** (wrapping the tab or selected branches under a
 new permanent internal `TreeTabsGroups` tab).
 
+## Per-trigger placement, group-tab, parent-close, and tab-reuse flags
+
+Fine-grained `about:config` flags restore 6.6-era control over where new tabs
+land and how trees behave:
+
+- **Per-trigger attachment (`browser.tabs.verticalTabs.tree.autoAttach.*`):**
+  Separate preferences for `openedWithOwner`, `newTabCommand`, `contextNewTab`,
+  `duplicated`, `sameSiteOrphan` (gates same-host openerless attachment),
+  `openedFromExternal`, and `other` (bookmarks, history, `about:` and extension
+  pages). Values: `-1` inherit default, `0` independent root at end, `1` first
+  child, `2` last child, `3` next sibling, `4` last sibling, `5` independent
+  root immediately after the current tree.
+- **Group-tab auto-dissolve default (`browser.tabs.verticalTabs.tree.groupTab.temporaryByDefault`):**
+  Defaults to `true`; set to `false` so automatically created group tabs remain
+  permanent instead of closing when emptied.
+- **Collapsed parent close override (`browser.tabs.verticalTabs.tree.closeParentBehavior.collapsed`):**
+  Defaults to `-1` (always close the whole collapsed subtree); set to `0`–`4` to
+  apply that close policy even when the parent is collapsed.
+- **Disable tab-reuse jumping (`browser.tabs.disableSwitchToTab`):** `0` default
+  Firefox behavior, `1` disable `switchToTabHavingURI` jumping for `about:` and
+  `moz-extension:` pages so Settings and extension options open locally, `2`
+  disable tab-reuse jumping for all URLs.
+
 ## Colored group membership and rules
 
 The tab-group menu provides two independent group properties:

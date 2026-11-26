@@ -15,6 +15,15 @@ release. [Releases](https://github.com/skrblk/waterfox/releases) of this fork ar
 named after the upstream release they are built on plus a letter, and carry the
 changes as a patch series.
 
+- **Per-trigger new-tab attachment, group-tab, collapsed-parent, and tab-reuse flags.**
+  Adds `browser.tabs.verticalTabs.tree.autoAttach.{openedWithOwner,newTabCommand,contextNewTab,duplicated,sameSiteOrphan,openedFromExternal,other}`
+  supporting independent root, first/last child, next/last sibling, and next-root
+  placement; `browser.tabs.verticalTabs.tree.groupTab.temporaryByDefault` to
+  disable automatic group-tab dissolution;
+  `browser.tabs.verticalTabs.tree.closeParentBehavior.collapsed` to decouple
+  collapsed parent closing from whole-subtree deletion; and
+  `browser.tabs.disableSwitchToTab` (`0`/`1`/`2`) to prevent Settings and
+  extension options from jumping across the tab strip.
 - **Direct structural tree commands in the tab context menu.** Right-clicking
   a tab or selection in vertical tree mode exposes **Promote Tab Up One Level**,
   **Indent Under Previous Tab**, **Flatten Tree** (supporting partial flattening

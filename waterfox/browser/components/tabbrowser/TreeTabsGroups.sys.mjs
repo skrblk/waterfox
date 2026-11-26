@@ -186,10 +186,18 @@ export const TreeTabsGroups = {
         : lazy.l10n.formatValueSync("waterfox-tree-group-title-and-more", {
             title: rootTabs[0].label,
           }));
+    const defaultTemporary = Services.prefs.getBoolPref(
+      "browser.tabs.verticalTabs.tree.groupTab.temporaryByDefault",
+      true
+    );
     const uri = this.makeGroupTabURI({
       title,
-      temporary: options.temporary !== false,
-      temporaryAggressive: options.temporaryAggressive === true,
+      temporary:
+        options.temporary !== undefined
+          ? Boolean(options.temporary) && defaultTemporary
+          : defaultTemporary,
+      temporaryAggressive:
+        options.temporaryAggressive === true && defaultTemporary,
       openerGuid: options.openerGuid,
       aliasGuid: options.aliasGuid,
       replacedParentCount: options.replacedParentCount,

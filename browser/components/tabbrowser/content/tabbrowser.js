@@ -3250,13 +3250,17 @@
         {
           wrappedJSObject: new Promise(resolve => {
             const treeTabs = this.TreeTabsService;
-            // The new tab becomes the base tab's next sibling, so it goes
-            // after the base tab's whole subtree.
             const treeAnchor = treeTabs.enabled
-              ? treeTabs.getSubtreeEndAnchor(tab)
-              : null;
+              ? treeTabs.getTriggerStripAnchor(null, tab, {
+                  nextSiblingOf: tab,
+                })
+              : undefined;
+            const tabIndex =
+              treeAnchor === null
+                ? this.tabs.length
+                : (treeAnchor || tab)._tPos + 1;
             const newTab = this.addTrustedTab(BROWSER_NEW_TAB_URL, {
-              tabIndex: (treeAnchor || tab)._tPos + 1,
+              tabIndex,
               userContextId: tab.userContextId,
               tabGroup: tab.group,
               preserveGroupMembership: preserveGroupMembership && !!tab.group,
@@ -8358,10 +8362,13 @@
         aTab.documentGlobal == window &&
         typeof aOptions?.tabIndex != "number"
       ) {
-        // The duplicate becomes the source's next sibling, so place it
-        // right after the source's subtree.
-        const anchor = treeTabs.getSubtreeEndAnchor(aTab);
-        if (anchor) {
+        const anchor = treeTabs.getTriggerStripAnchor(aTab, aTab, {
+          duplicate: true,
+          opener: aTab,
+        });
+        if (anchor === null) {
+          aOptions = { ...aOptions, tabIndex: this.tabs.length };
+        } else if (anchor) {
           aOptions = { ...aOptions, tabIndex: anchor._tPos + 1 };
         }
       }
