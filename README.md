@@ -15,6 +15,10 @@ release. [Releases](https://github.com/skrblk/waterfox/releases) of this fork ar
 named after the upstream release they are built on plus a letter, and carry the
 changes as a patch series.
 
+- **Direct structural tree commands in the tab context menu.** Right-clicking
+  a tab or selection in vertical tree mode exposes **Promote Tab Up One Level**,
+  **Indent Under Previous Tab**, **Flatten Tree** (supporting partial flattening
+  on non-root branches), and **Attach Under New Group Tab**.
 - **Cross-window tree drags preserve multiselected forests and drop directly onto targets.**
   Dragging a single subtree or a Shift-/Ctrl-selected forest into another
   window canonicalizes overlapping selections into topmost roots, preserves
