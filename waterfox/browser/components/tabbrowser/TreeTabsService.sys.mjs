@@ -276,6 +276,93 @@ export const TreeTabsService = {
     return true;
   },
 
+  canAttachTab(child, parent, { ignoreSubtreeHeight = false } = {}) {
+    if (!this._isEnabled() || !child || !parent || child === parent) {
+      return false;
+    }
+    if (parent.pinned || child.pinned) {
+      return false;
+    }
+    const { state, window } = this._getStateForTab(child);
+    if (!state) {
+      return false;
+    }
+    const parentWindow = this._getWindowForTab(parent);
+    if (parentWindow && parentWindow !== window) {
+      return false;
+    }
+    if (!lazy.TabIsolation.canShareTree(child, parent)) {
+      return false;
+    }
+    if (this._isAncestor(state, child, parent)) {
+      return false;
+    }
+    if (
+      this._wouldExceedMaxDepth(state, parent, ignoreSubtreeHeight ? null : child)
+    ) {
+      return false;
+    }
+    return true;
+  },
+
+  canSwapParentToDescendant(parentTab, targetDescendant) {
+    if (
+      !this._isEnabled() ||
+      !parentTab ||
+      !targetDescendant ||
+      parentTab === targetDescendant ||
+      parentTab.pinned ||
+      targetDescendant.pinned
+    ) {
+      return false;
+    }
+    const { state, window } = this._getStateForTab(parentTab);
+    if (!state || this._getWindowForTab(targetDescendant) !== window) {
+      return false;
+    }
+    if (!lazy.TabIsolation.canShareTree(parentTab, targetDescendant)) {
+      return false;
+    }
+    if (!this._isAncestor(state, parentTab, targetDescendant)) {
+      return false;
+    }
+    const maxDepth = getIntPref(PREF_MAX_DEPTH, -1);
+    if (maxDepth >= 0) {
+      // Promoting parentTab's children reduces targetDescendant's level by 1,
+      // so attaching solo parentTab under it places parentTab at targetDescendant's
+      // current level.
+      const targetLevel = this._getLevelFromState(state, targetDescendant);
+      if (targetLevel > maxDepth) {
+        return false;
+      }
+    }
+    return true;
+  },
+
+  moveSoloParentUnderDescendant(parentTab, targetDescendant, options = {}) {
+    if (!this.canSwapParentToDescendant(parentTab, targetDescendant)) {
+      return false;
+    }
+    const { state, window } = this._getStateForTab(parentTab);
+    const parentNode = state?.nodes.get(parentTab);
+    if (!parentNode) {
+      return false;
+    }
+    this._promoteAllChildren(state, parentTab);
+    parentNode.parent = null;
+    parentNode.collapsed = false;
+    const attached = this.attachTab(parentTab, targetDescendant, options);
+    if (!attached) {
+      if (!state.roots.includes(parentTab)) {
+        this._addRoot(state, parentTab, state.roots.length);
+      }
+      this._notifyStructureChanged(window);
+      return false;
+    }
+    this._notifyStructureChanged(window);
+    return true;
+  },
+
   detachTab(tab) {
     if (!this._isEnabled()) {
       return;
