@@ -10,7 +10,11 @@ Dragging a Shift- or Ctrl-selected set of tabs onto the body of a row in
 vertical tree tabs attaches all selected branches as children of that tab in
 strip order while preserving any internal parent-child structure inside the
 selection. Holding `Alt` (or `Ctrl`) while dropping detaches the selected roots
-to top level.
+to top level. Cross-window drags preserve both single subtrees and
+multiselected forests (canonicalizing overlapping ancestor/descendant
+selections into topmost roots), retain sticky state across adoption, and place
+the adopted roots directly onto the hovered destination parent or gap in the
+target window.
 
 Dragging a parent tab onto the body of one of its own descendants (controlled by
 `browser.tabs.verticalTabs.tree.moveSoloTabOnDropParentToDescendant`, enabled by

@@ -276,7 +276,11 @@ export const TreeTabsService = {
     return true;
   },
 
-  canAttachTab(child, parent, { ignoreSubtreeHeight = false } = {}) {
+  canAttachTab(
+    child,
+    parent,
+    { ignoreSubtreeHeight = false, allowCrossWindow = false } = {}
+  ) {
     if (!this._isEnabled() || !child || !parent || child === parent) {
       return false;
     }
@@ -288,19 +292,27 @@ export const TreeTabsService = {
       return false;
     }
     const parentWindow = this._getWindowForTab(parent);
-    if (parentWindow && parentWindow !== window) {
+    if (!allowCrossWindow && parentWindow && parentWindow !== window) {
       return false;
     }
     if (!lazy.TabIsolation.canShareTree(child, parent)) {
       return false;
     }
-    if (this._isAncestor(state, child, parent)) {
+    if (!allowCrossWindow && this._isAncestor(state, child, parent)) {
       return false;
     }
-    if (
-      this._wouldExceedMaxDepth(state, parent, ignoreSubtreeHeight ? null : child)
-    ) {
-      return false;
+    const maxDepth = getIntPref(PREF_MAX_DEPTH, -1);
+    if (maxDepth >= 0) {
+      const { state: parentState } = this._getStateForTab(parent);
+      const parentLevel = parentState
+        ? this._getLevelFromState(parentState, parent)
+        : 0;
+      const childHeight = ignoreSubtreeHeight
+        ? 0
+        : this._getSubtreeHeight(state, child);
+      if (parentLevel + 1 + childHeight > maxDepth) {
+        return false;
+      }
     }
     return true;
   },

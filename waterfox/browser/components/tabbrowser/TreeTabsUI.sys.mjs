@@ -462,11 +462,14 @@ function createTreeTabsController(window) {
       const level = this._chooseLevel(service, prev, next, draggedItem, event);
       const logicalTab = this._getLogicalTab(draggedItem);
       const ignoreSubtreeHeight = !!(event?.ctrlKey || event?.altKey);
+      const allowCrossWindow =
+        !!logicalTab && logicalTab.documentGlobal != window;
       const canAttachTo = candidateParent =>
         !candidateParent ||
         !logicalTab ||
         service.canAttachTab(logicalTab, candidateParent, {
           ignoreSubtreeHeight,
+          allowCrossWindow,
         });
 
       const buildResult = targetLevel => {
@@ -638,6 +641,7 @@ function createTreeTabsController(window) {
       }
       const service = this._getService(tabContainer);
       const ignoreSubtreeHeight = !!(event?.ctrlKey || event?.altKey);
+      const allowCrossWindow = draggedTab?.container != tabContainer;
       const movingSet = this._getMovingSet(logicalTab, state, event);
       const selectionRoots = state?.multiselectRoots?.length
         ? state.multiselectRoots
@@ -646,7 +650,10 @@ function createTreeTabsController(window) {
         if (
           !this._isPlacementCandidate(tab, movingSet) ||
           !selectionRoots.every(root =>
-            service.canAttachTab(root, tab, { ignoreSubtreeHeight })
+            service.canAttachTab(root, tab, {
+              ignoreSubtreeHeight,
+              allowCrossWindow,
+            })
           )
         ) {
           continue;
@@ -1001,6 +1008,17 @@ function createTreeTabsController(window) {
         }
         if (draggedTab.container == tabContainer) {
           state.placement = this._previewDropPlacement(event, draggedTab, state);
+        } else {
+          state.crossWindowPlacement = this._previewDropPlacement(
+            event,
+            draggedTab,
+            state
+          );
+          if (!detachChildren && roots.length) {
+            state.crossWindowSnapshots = roots
+              .map(root => sourceService.onTabDetached(root))
+              .filter(Boolean);
+          }
         }
         return state;
       }
@@ -1084,11 +1102,16 @@ function createTreeTabsController(window) {
 
       if (draggedTab.container == tabContainer) {
         state.placement = this._previewDropPlacement(event, draggedTab, state);
-      }
-
-      if (draggedTab.container != tabContainer && subtreeTabs.length > 1) {
-        state.crossWindowSnapshot =
-          sourceService.onTabDetached(logicalDraggedTab);
+      } else {
+        state.crossWindowPlacement = this._previewDropPlacement(
+          event,
+          draggedTab,
+          state
+        );
+        if (subtreeTabs.length > 1) {
+          state.crossWindowSnapshot =
+            sourceService.onTabDetached(logicalDraggedTab);
+        }
       }
 
       return state;
@@ -1319,12 +1342,16 @@ function createTreeTabsController(window) {
         if (!newTab) {
           continue;
         }
+        if (node.sticky) {
+          service.setSticky(newTab, true);
+        }
         if (node.collapsed) {
           service.collapseSubtree(newTab);
         } else {
           service.expandSubtree(newTab);
         }
       }
+      return newRootTab;
     },
 
     afterCrossWindowDrop(
@@ -1332,24 +1359,94 @@ function createTreeTabsController(window) {
       event,
       { draggedTab, dropEffect, adoptedTabMap, state }
     ) {
-      this._endDrop();
       if (
         dropEffect != "move" ||
         !this._isEnabled(tabContainer) ||
-        draggedTab?.multiselected ||
-        event.ctrlKey ||
-        event.altKey
+        !adoptedTabMap?.size
       ) {
+        this._endDrop();
         return;
       }
 
-      // Moving a subtree to another window keeps its shape; nesting it against
-      // a target in the new window is left to a later pass.
-      if (state?.crossWindowSnapshot) {
-        this._restoreAdoptedSubtree(
-          tabContainer,
-          state.crossWindowSnapshot,
-          adoptedTabMap
+      this._suppressMoveFixup = true;
+      let changed = false;
+      try {
+        const snapshots = state?.crossWindowSnapshots?.length
+          ? state.crossWindowSnapshots
+          : state?.crossWindowSnapshot
+            ? [state.crossWindowSnapshot]
+            : [];
+        const adoptedRoots = [];
+        for (const snapshot of snapshots) {
+          const newRoot = this._restoreAdoptedSubtree(
+            tabContainer,
+            snapshot,
+            adoptedTabMap
+          );
+          if (newRoot) {
+            adoptedRoots.push(newRoot);
+            changed = true;
+          }
+        }
+        if (!adoptedRoots.length) {
+          if (state?.multiselectRoots?.length) {
+            for (const oldRoot of state.multiselectRoots) {
+              const newRoot = adoptedTabMap.get(oldRoot);
+              if (newRoot?.isConnected && !newRoot.closing && !newRoot.pinned) {
+                adoptedRoots.push(newRoot);
+              }
+            }
+          } else {
+            const logicalOld =
+              state?.logicalDraggedTab || this._getLogicalTab(draggedTab);
+            const newRoot = adoptedTabMap.get(logicalOld);
+            if (newRoot?.isConnected && !newRoot.closing && !newRoot.pinned) {
+              adoptedRoots.push(newRoot);
+            }
+          }
+        }
+
+        const placement = state?.crossWindowPlacement;
+        if (
+          adoptedRoots.length &&
+          placement?.parent &&
+          !placement.preserveExisting &&
+          placement.parent.isConnected &&
+          !placement.parent.closing &&
+          !placement.parent.pinned &&
+          placement.parent.documentGlobal == window
+        ) {
+          let currentInsertAfter =
+            placement.insertAfter?.isConnected &&
+            !placement.insertAfter.closing &&
+            placement.insertAfter.documentGlobal == window
+              ? placement.insertAfter
+              : null;
+          for (const root of adoptedRoots) {
+            const stepPlacement = {
+              parent: placement.parent,
+              insertAfter: currentInsertAfter,
+            };
+            if (this._applyPlacement(root, stepPlacement)) {
+              changed = true;
+              this._syncSubtreeStripPosition(root);
+              currentInsertAfter = root;
+            }
+          }
+        } else if (adoptedRoots.length) {
+          const service = this._getService(tabContainer);
+          if (service?.syncTabOrder(window)) {
+            changed = true;
+          }
+        }
+      } finally {
+        this._endDrop();
+      }
+
+      if (changed) {
+        Services.obs.notifyObservers(
+          { wrappedJSObject: { window } },
+          "tree-tabs-structure-changed"
         );
       }
     },
