@@ -99,6 +99,24 @@ export const TreeTabsGroups = {
 
   // 0 permanent, 1 auto-close with no children left, 2 auto-close down to
   // its last child.
+  resolveDefaultLifetime(origin = "auto") {
+    if (
+      !Services.prefs.getBoolPref(
+        "browser.tabs.verticalTabs.tree.groupTab.temporaryByDefault",
+        true
+      )
+    ) {
+      return 0;
+    }
+    const prefName =
+      origin == "parentClose"
+        ? "browser.tabs.verticalTabs.tree.groupTab.lifetimeOnParentClose"
+        : "browser.tabs.verticalTabs.tree.groupTab.defaultLifetime";
+    const fallback = origin == "parentClose" ? 0 : 1;
+    const raw = Services.prefs.getIntPref(prefName, fallback);
+    return raw === 0 || raw === 1 || raw === 2 ? raw : fallback;
+  },
+
   getTemporaryState(tab) {
     const params = this._getURLParams(tab);
     if (!params) {
@@ -190,14 +208,27 @@ export const TreeTabsGroups = {
       "browser.tabs.verticalTabs.tree.groupTab.temporaryByDefault",
       true
     );
+    let lifetime = 0;
+    if (
+      options.temporaryAggressive !== undefined ||
+      options.temporary !== undefined
+    ) {
+      if (options.temporaryAggressive === true) {
+        lifetime = defaultTemporary ? 2 : 0;
+      } else if (options.temporary) {
+        lifetime = defaultTemporary ? 1 : 0;
+      }
+    } else if (Number.isInteger(options.lifetime)) {
+      if (defaultTemporary && (options.lifetime === 1 || options.lifetime === 2)) {
+        lifetime = options.lifetime;
+      }
+    } else {
+      lifetime = this.resolveDefaultLifetime(options.origin || "auto");
+    }
     const uri = this.makeGroupTabURI({
       title,
-      temporary:
-        options.temporary !== undefined
-          ? Boolean(options.temporary) && defaultTemporary
-          : defaultTemporary,
-      temporaryAggressive:
-        options.temporaryAggressive === true && defaultTemporary,
+      temporary: lifetime === 1,
+      temporaryAggressive: lifetime === 2,
       openerGuid: options.openerGuid,
       aliasGuid: options.aliasGuid,
       replacedParentCount: options.replacedParentCount,

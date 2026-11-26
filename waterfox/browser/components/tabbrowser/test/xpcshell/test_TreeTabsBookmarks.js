@@ -372,10 +372,10 @@ add_task(function test_apply_structure_exact_shape() {
   Assert.deepEqual(
     groupCall.options,
     {
-      temporary: true,
+      origin: "auto",
       automaticTitle: false,
       title: "Imported tabs",
     },
-    "Grouping receives temporary explicit-title options"
+    "Grouping receives automatic-lifetime explicit-title options"
   );
 });

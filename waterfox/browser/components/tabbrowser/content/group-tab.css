@@ -43,6 +43,16 @@ h1::before {
   color: var(--text-color-deemphasized);
 }
 
+#default-actions {
+  margin-block-start: 0.35em;
+}
+
+#save-default-lifetime {
+  font: inherit;
+  font-size: 0.9em;
+  padding: 0.2em 0.65em;
+}
+
 #tabs {
   margin-block-start: 1.5em;
 }
