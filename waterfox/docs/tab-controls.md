@@ -71,10 +71,12 @@ The tab-group menu provides two independent group properties:
   and share its header and color. Clear the checkbox to gather them together.
   Existing groups reopen with their saved setting. Interleaved non-member tabs
   keep their strip and tree positions across grouping, collapse/expand, group
-  close, undo-close, window adoption, and session restoration. Dropping tabs
-  onto a scattered group's header adds them in place. Extracting a middle tab
-  from a contiguous group into a scattered group converts the former group to
-  scattered mode so its remaining tabs keep their positions.
+  close, undo-close, window adoption, and session restoration. Adding tabs via
+  **Add Tab to Group** keeps them in their existing positions, whereas dragging
+  tabs onto a scattered group's header moves the dragged tabs right under that
+  header while leaving existing scattered members in place. Extracting a middle
+  tab from a contiguous group into a scattered group converts the former group
+  to scattered mode so its remaining tabs keep their positions.
 - **Blocked destinations** (`group.blocklist`) and **Restrict new tabs from this
   group** (`group.strict` + `group.allowlist`, `TabGroupPolicy.sys.mjs`) govern
   only automatic group inheritance when new tabs are opened from inside a group
