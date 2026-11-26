@@ -1077,19 +1077,31 @@ export const URILoadingHelper = {
       aURI = Services.io.newURI(aURI);
     }
 
-    // Prioritise this window.
-    if (isBrowserWindow && switchIfURIInWindow(window)) {
-      return true;
-    }
+    const disableSwitchMode = Services.prefs.getIntPref(
+      "browser.tabs.disableSwitchToTab",
+      0
+    );
+    const shouldSkipSwitch =
+      aOpenNew &&
+      (disableSwitchMode === 2 ||
+        (disableSwitchMode === 1 &&
+          (aURI.scheme === "about" || aURI.scheme === "moz-extension")));
 
-    for (let browserWin of lazy.BrowserWindowTracker.orderedWindows) {
-      // Skip closed (but not yet destroyed) windows,
-      // and the current window (which was checked earlier).
-      if (browserWin.closed || browserWin == window) {
-        continue;
-      }
-      if (switchIfURIInWindow(browserWin)) {
+    if (!shouldSkipSwitch) {
+      // Prioritise this window.
+      if (isBrowserWindow && switchIfURIInWindow(window)) {
         return true;
+      }
+
+      for (let browserWin of lazy.BrowserWindowTracker.orderedWindows) {
+        // Skip closed (but not yet destroyed) windows,
+        // and the current window (which was checked earlier).
+        if (browserWin.closed || browserWin == window) {
+          continue;
+        }
+        if (switchIfURIInWindow(browserWin)) {
+          return true;
+        }
       }
     }
 

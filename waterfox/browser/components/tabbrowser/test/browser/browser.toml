@@ -105,6 +105,8 @@ tags = "vertical-tabs"
 
 ["browser_tree_tabs_open_visibility.js"]
 
+["browser_tree_tabs_placement_flags.js"]
+
 ["browser_tree_tabs_rendering.js"]
 
 ["browser_tree_tabs_render_perf.js"]
