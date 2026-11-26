@@ -1085,3 +1085,138 @@ add_task(
     });
   }
 );
+
+add_task(
+  async function test_cross_window_multiselect_forest_and_target_parent_drop() {
+    await enableTreeTabs();
+    Services.prefs.setIntPref(PREF_TREE_AUTO_ATTACH, 0);
+    const otherWin = await BrowserTestUtils.openNewBrowserWindow();
+    const reduceMotion = gReduceMotionOverride;
+    gReduceMotionOverride = true;
+    const otherReduceMotion = otherWin.gReduceMotionOverride;
+    otherWin.gReduceMotionOverride = true;
+    try {
+      await waitForTreeCondition(
+        () => otherWin.gBrowser.TreeTabsService.isActive(otherWin),
+        "Waiting for tree tabs in second window"
+      );
+      const destTarget = BrowserTestUtils.addTab(
+        otherWin.gBrowser,
+        "about:blank?cw-dest-parent",
+        { skipAnimation: true }
+      );
+      otherWin.gBrowser.TreeTabsService.detachTab(destTarget);
+
+      // Build a forest in source window: A (sticky) -> A1 -> A2, and B -> B1.
+      const tabA = BrowserTestUtils.addTab(gBrowser, "about:blank?cw-a", {
+        skipAnimation: true,
+      });
+      const tabA1 = BrowserTestUtils.addTab(gBrowser, "about:blank?cw-a1", {
+        skipAnimation: true,
+      });
+      const tabA2 = BrowserTestUtils.addTab(gBrowser, "about:blank?cw-a2", {
+        skipAnimation: true,
+      });
+      const tabB = BrowserTestUtils.addTab(gBrowser, "about:blank?cw-b", {
+        skipAnimation: true,
+      });
+      const tabB1 = BrowserTestUtils.addTab(gBrowser, "about:blank?cw-b1", {
+        skipAnimation: true,
+      });
+      gBrowser.TreeTabsService.detachTab(tabA);
+      gBrowser.TreeTabsService.attachTab(tabA1, tabA);
+      gBrowser.TreeTabsService.attachTab(tabA2, tabA1);
+      gBrowser.TreeTabsService.setSticky(tabA, true);
+      gBrowser.TreeTabsService.detachTab(tabB);
+      gBrowser.TreeTabsService.attachTab(tabB1, tabB);
+
+      // Select overlapping ancestor+descendant (A, A1) plus separate root (B).
+      gBrowser.selectedTab = tabA;
+      gBrowser.addToMultiSelectedTabs(tabA);
+      gBrowser.addToMultiSelectedTabs(tabA1);
+      gBrowser.addToMultiSelectedTabs(tabB);
+      await waitForTreeUpdate();
+
+      const destRect = destTarget.getBoundingClientRect();
+      const dropEvent = {
+        clientX: destRect.left + destRect.width / 2,
+        clientY: destRect.top + destRect.height / 2,
+      };
+      EventUtils.startDragSession(window, "move");
+      let [result, dt] = EventUtils.synthesizeDragOver(
+        tabA,
+        destTarget,
+        null,
+        "move",
+        window,
+        otherWin,
+        dropEvent
+      );
+      is(
+        EventUtils.synthesizeDropAfterDragOver(
+          result,
+          dt,
+          destTarget,
+          otherWin,
+          dropEvent
+        ),
+        "move",
+        "Cross-window multiselect forest drop accepted"
+      );
+
+      const findInOther = url =>
+        Array.from(otherWin.gBrowser.tabs).find(
+          t => t.linkedBrowser?.currentURI?.spec == url
+        );
+      await waitForTreeCondition(
+        () =>
+          findInOther("about:blank?cw-a") &&
+          findInOther("about:blank?cw-a1") &&
+          findInOther("about:blank?cw-a2") &&
+          findInOther("about:blank?cw-b") &&
+          findInOther("about:blank?cw-b1"),
+        "All forest tabs adopted into destination window"
+      );
+      const newA = findInOther("about:blank?cw-a");
+      const newA1 = findInOther("about:blank?cw-a1");
+      const newA2 = findInOther("about:blank?cw-a2");
+      const newB = findInOther("about:blank?cw-b");
+      const newB1 = findInOther("about:blank?cw-b1");
+      const otherSvc = otherWin.gBrowser.TreeTabsService;
+
+      is(
+        otherSvc.getParent(newA),
+        destTarget,
+        "First adopted forest root attaches directly under destination target"
+      );
+      is(
+        otherSvc.getParent(newB),
+        destTarget,
+        "Second adopted forest root attaches directly under destination target"
+      );
+      is(
+        otherSvc.getParent(newA1),
+        newA,
+        "Adopted subtree A -> A1 preserved across windows"
+      );
+      is(
+        otherSvc.getParent(newA2),
+        newA1,
+        "Adopted subtree A1 -> A2 preserved across windows"
+      );
+      is(
+        otherSvc.getParent(newB1),
+        newB,
+        "Adopted subtree B -> B1 preserved across windows"
+      );
+      ok(
+        otherSvc.isSticky(newA),
+        "Sticky state survives cross-window tree drag"
+      );
+    } finally {
+      gReduceMotionOverride = reduceMotion;
+      otherWin.gReduceMotionOverride = otherReduceMotion;
+      await BrowserTestUtils.closeWindow(otherWin);
+    }
+  }
+);

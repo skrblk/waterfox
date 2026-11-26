@@ -15,6 +15,12 @@ release. [Releases](https://github.com/skrblk/waterfox/releases) of this fork ar
 named after the upstream release they are built on plus a letter, and carry the
 changes as a patch series.
 
+- **Cross-window tree drags preserve multiselected forests and drop directly onto targets.**
+  Dragging a single subtree or a Shift-/Ctrl-selected forest into another
+  window canonicalizes overlapping selections into topmost roots, preserves
+  every subtree's internal hierarchy, collapsed state, and sticky state, and
+  attaches the adopted roots directly onto the hovered parent or insertion slot
+  in the destination window.
 - **Tree-tab drag previews show exact drop slots, respect depth limits, and fix 6.6 migration.**
   Edge-gap drags draw an indented insertion line at the exact target depth,
   require a full indent step before horizontal depth shifts, validate
