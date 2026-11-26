@@ -727,7 +727,7 @@ export const TreeTabsService = {
           lazy.TreeTabsGroups.groupTabs(window, [...relatedTabs, tab], {
             automaticTitle: true,
             openerGuid,
-            temporary: true,
+            origin: "auto",
           });
           return;
         }

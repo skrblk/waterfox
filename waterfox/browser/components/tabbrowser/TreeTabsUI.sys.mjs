@@ -2272,7 +2272,7 @@ function createTreeTabsController(window) {
           payload.children || [],
           {
             title: payload.title,
-            temporaryAggressive: true,
+            origin: "parentClose",
             replacedParentCount: payload.replacedParentCount,
             parent: payload.parent,
             insertBefore: payload.insertBefore,
@@ -2280,7 +2280,7 @@ function createTreeTabsController(window) {
             siblingIndex: payload.siblingIndex,
           }
         );
-        if (groupTab) {
+        if (groupTab && lazy.TreeTabsGroups.getTemporaryState(groupTab) > 0) {
           this._scheduleGroupCleanup([groupTab], 1000);
         }
         return;
@@ -2705,7 +2705,7 @@ function createTreeTabsController(window) {
           groups.groupTabs(window, children, {
             ...options,
             openerGuid: lazy.TreeTabsStore.getTabGuid(tab, { create: true }),
-            temporary: true,
+            origin: "auto",
           });
         } else {
           service.detachAllChildren(tab, parent ? { reparentTo: parent } : {});

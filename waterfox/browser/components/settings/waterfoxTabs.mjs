@@ -206,6 +206,54 @@ const TREE_CONTROLS = [
     ],
   },
   {
+    id: "waterfox-tree-group-parent-close-lifetime",
+    l10nId: "waterfox-tabs-tree-group-parent-close-lifetime-select",
+    pref: "browser.tabs.verticalTabs.tree.groupTab.lifetimeOnParentClose",
+    control: "moz-select",
+    controlAttrs: {
+      searchkeywords:
+        "group tab close closing parent replacement checkbox temporary default",
+    },
+    options: [
+      {
+        value: 0,
+        l10nId: "waterfox-tabs-tree-group-lifetime-option-never",
+      },
+      {
+        value: 1,
+        l10nId: "waterfox-tabs-tree-group-lifetime-option-empty",
+      },
+      {
+        value: 2,
+        l10nId: "waterfox-tabs-tree-group-lifetime-option-single",
+      },
+    ],
+  },
+  {
+    id: "waterfox-tree-group-default-lifetime",
+    l10nId: "waterfox-tabs-tree-group-default-lifetime-select",
+    pref: "browser.tabs.verticalTabs.tree.groupTab.defaultLifetime",
+    control: "moz-select",
+    controlAttrs: {
+      searchkeywords:
+        "group tab close closing automatic pinned bookmarks checkbox temporary default",
+    },
+    options: [
+      {
+        value: 0,
+        l10nId: "waterfox-tabs-tree-group-lifetime-option-never",
+      },
+      {
+        value: 1,
+        l10nId: "waterfox-tabs-tree-group-lifetime-option-empty",
+      },
+      {
+        value: 2,
+        l10nId: "waterfox-tabs-tree-group-lifetime-option-single",
+      },
+    ],
+  },
+  {
     id: "waterfox-tree-successor",
     l10nId: "waterfox-tabs-tree-successor-toggle",
     pref: "browser.tabs.verticalTabs.tree.successorControl",

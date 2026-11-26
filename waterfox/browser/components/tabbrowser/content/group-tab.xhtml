@@ -13,6 +13,7 @@
       href="chrome://browser/content/treegroup/group-tab.css"
     />
     <link rel="localization" href="browser/waterfox/tree-tabs.ftl" />
+    <link rel="localization" href="browser/tab-controls.ftl" />
     <script
       defer="defer"
       src="chrome://browser/content/treegroup/group-tab.js"
@@ -34,6 +35,9 @@
           data-l10n-id="waterfox-tree-group-temporary-aggressive-label"
         ></span>
       </label>
+      <div id="default-actions">
+        <button id="save-default-lifetime" type="button"></button>
+      </div>
     </div>
     <div id="tabs"></div>
   </body>

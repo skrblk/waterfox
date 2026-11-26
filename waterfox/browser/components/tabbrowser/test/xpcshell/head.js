@@ -32,9 +32,13 @@ const TREE_TEST_PREFS = [
   TREE_PREF_AUTO_COLLAPSE_ON_ATTACH,
   TREE_PREF_CLOSE_PARENT_BEHAVIOR,
   TREE_PREF_MAX_DEPTH,
+  "browser.tabs.verticalTabs.tree.groupTab.temporaryByDefault",
+  "browser.tabs.verticalTabs.tree.groupTab.lifetimeOnParentClose",
+  "browser.tabs.verticalTabs.tree.groupTab.defaultLifetime",
 ];
 
 const TREE_MIGRATION_TEST_PREFS = [
+  "sidebar.verticalTabs",
   TREE_MIGRATION_PREF,
   OLD_TREE_PREF_AUTO_COLLAPSE_ON_SELECT,
   OLD_TREE_PREF_AUTO_COLLAPSE_ON_ATTACH,
@@ -53,6 +57,9 @@ const TREE_MIGRATION_TEST_PREFS = [
   "browser.tabs.verticalTabs.tree.closeParentBehavior",
   "browser.tabs.verticalTabs.tree.maxDepth",
   "browser.tabs.verticalTabs.tree.autoAttach",
+  "browser.tabs.verticalTabs.tree.groupTab.temporaryByDefault",
+  "browser.tabs.verticalTabs.tree.groupTab.lifetimeOnParentClose",
+  "browser.tabs.verticalTabs.tree.groupTab.defaultLifetime",
 ];
 
 let gMockTabCounter = 0;
