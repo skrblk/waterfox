@@ -706,12 +706,6 @@ function createTreeTabsController(window) {
         (dragData.shouldDropIntoCollapsedTabGroup ||
           dragData.dropIntoNoncontiguousGroupLabel ||
           (!dragData.dropBefore && !dropGroup.collapsed));
-      if (joiningGroup && dropGroup.noncontiguous) {
-        return {
-          index: dropGroup.tabs[0]?._tPos ?? 0,
-          placement: { preserveExisting: true },
-        };
-      }
       let index;
       let atStart = false;
       if (
@@ -719,12 +713,19 @@ function createTreeTabsController(window) {
         dropGroup.documentGlobal == window &&
         dropGroup.tabs.length
       ) {
+        const stationaryMembers = dropGroup.tabs.filter(
+          tab => !movingSet.has(tab)
+        );
+        const anchorMembers = stationaryMembers.length
+          ? stationaryMembers
+          : dropGroup.tabs;
         atStart =
-          !(isGroupLabel && dragData.shouldDropIntoCollapsedTabGroup) &&
-          (dragData.dropBefore || (isGroupLabel && !dropGroup.collapsed));
+          Boolean(dragData.dropIntoNoncontiguousGroupLabel) ||
+          (!(isGroupLabel && dragData.shouldDropIntoCollapsedTabGroup) &&
+            (dragData.dropBefore || (isGroupLabel && !dropGroup.collapsed)));
         index = atStart
-          ? dropGroup.tabs[0]._tPos
-          : dropGroup.tabs.at(-1)._tPos + 1;
+          ? anchorMembers[0]._tPos
+          : anchorMembers.at(-1)._tPos + 1;
       } else if (tabs.includes(dropTab) && !movingSet.has(dropTab)) {
         index = dropTab._tPos + (dragData.dropBefore ? 0 : 1);
       } else {
@@ -753,7 +754,8 @@ function createTreeTabsController(window) {
           if (
             existingParent &&
             existingParent.group == dropGroup &&
-            !movingSet.has(existingParent)
+            !movingSet.has(existingParent) &&
+            existingParent._tPos < index
           ) {
             return {
               index,

@@ -810,28 +810,51 @@ add_task(
 );
 
 add_task(
-  async function test_noncontiguous_group_label_drop_adds_member_in_place() {
+  async function test_noncontiguous_group_label_drop_moves_to_header_while_menu_keeps_in_place() {
     await withNativeGroupDragFixture(async add => {
       const first = add("scattered-dnd-first");
       const gap = add("scattered-dnd-gap");
       const second = add("scattered-dnd-second");
+      const menuAdded = add("scattered-menu-added");
       const moving = add("scattered-dnd-moving");
+      const movingChild = add("scattered-dnd-moving-child", moving);
       const group = gBrowser.addTabGroup([first, second], {
         noncontiguous: true,
         insertBefore: first,
         label: "Scattered DnD",
       });
 
+      gBrowser.moveTabToExistingGroup(menuAdded, group);
+      is(
+        menuAdded.group,
+        group,
+        "Menu-driven addition joins the scattered group"
+      );
+      assertTreeDragOrder(
+        [first, gap, second, menuAdded, moving, movingChild],
+        "Adding via Move Tab to Group keeps the tab in its existing strip slot"
+      );
+
       await dragTreeTab(moving, group.labelElement, { edge: "center" });
       is(
         moving.group,
         group,
-        "Dropping onto a scattered group header adds the tab to the logical group"
+        "Dropping onto a scattered group header adds the dragged root to the group"
+      );
+      is(
+        movingChild.group,
+        group,
+        "Dragged subtree descendants also join the scattered group"
+      );
+      is(
+        getTreeParent(movingChild),
+        moving,
+        "Dragged subtree keeps its internal parent-child hierarchy"
       );
       is(gap.group, null, "Interleaved nonmember remains ungrouped");
       assertTreeDragOrder(
-        [first, gap, second, moving],
-        "Adding to a scattered group via its header preserves scattered member positions"
+        [moving, movingChild, first, gap, second, menuAdded],
+        "Dragging onto a scattered group header moves the dragged branch to the header while keeping existing scattered members in place"
       );
     });
   }

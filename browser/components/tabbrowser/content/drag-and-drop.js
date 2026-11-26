@@ -566,8 +566,34 @@
             // If the dragged tab is the active tab in a collapsed tab group
             // and the user dropped it onto the label of its tab group, leave
             // the dragged tab where it was. Otherwise, drop it into the target
-            // tab group.
-            if (dropElement.group != draggedTab.group) {
+            // tab group; for scattered groups, move the dragged items right
+            // under the group header while leaving existing members in place.
+            if (dropIntoNoncontiguousGroupLabel) {
+              if (
+                !dropElement.group.collapsed ||
+                dropElement.group != draggedTab.group
+              ) {
+                const movingSet = new Set(movingTabs);
+                const firstMember =
+                  dropElement.group.tabsAndSplitViews.find(
+                    el => !movingSet.has(el)
+                  ) || null;
+                if (firstMember) {
+                  gBrowser.moveTabsBefore(
+                    movingTabs,
+                    firstMember,
+                    dropMetricsContext
+                  );
+                } else {
+                  gBrowser.moveTabsAfter(
+                    movingTabs,
+                    dropElement.group,
+                    dropMetricsContext
+                  );
+                }
+                dropElement.group.addTabs(movingTabs, dropMetricsContext);
+              }
+            } else if (dropElement.group != draggedTab.group) {
               dropElement.group.addTabs(movingTabs, dropMetricsContext);
             }
             finishTreeDrop();
@@ -2576,7 +2602,9 @@
         if (scatteredLabel) {
           dropElement = scatteredLabel;
           dropBefore = false;
-          newDropElementIndex = draggedTab.elementIndex;
+          newDropElementIndex =
+            scatteredLabel.group.tabs[0]?.elementIndex ??
+            scatteredLabel.elementIndex;
           dragData.dropIntoNoncontiguousGroupLabel = true;
         }
       }

@@ -15,6 +15,12 @@ release. [Releases](https://github.com/skrblk/waterfox/releases) of this fork ar
 named after the upstream release they are built on plus a letter, and carry the
 changes as a patch series.
 
+- **Dragging tabs onto a scattered group header moves them to the header.**
+  Choosing **Add Tab to Group** from the context menu continues to keep tabs in
+  their existing strip positions when **Keep members in their own positions**
+  is enabled, while dragging a tab or tree branch onto the group's header joins
+  the group and moves the dragged tabs directly beneath that header without
+  gathering existing scattered members.
 - **Per-trigger new-tab attachment, group-tab, collapsed-parent, and tab-reuse flags.**
   Adds `browser.tabs.verticalTabs.tree.autoAttach.{openedWithOwner,newTabCommand,contextNewTab,duplicated,sameSiteOrphan,openedFromExternal,other}`
   supporting independent root, first/last child, next/last sibling, and next-root
