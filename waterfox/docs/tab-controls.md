@@ -51,9 +51,16 @@ land and how trees behave:
   pages). Values: `-1` inherit default, `0` independent root at end, `1` first
   child, `2` last child, `3` next sibling, `4` last sibling, `5` independent
   root immediately after the current tree.
-- **Group-tab auto-dissolve default (`browser.tabs.verticalTabs.tree.groupTab.temporaryByDefault`):**
-  Defaults to `true`; set to `false` so automatically created group tabs remain
-  permanent instead of closing when emptied.
+- **Group-tab closing lifetime defaults (`browser.tabs.verticalTabs.tree.groupTab.lifetimeOnParentClose` and `defaultLifetime`):**
+  Both Settings (`about:preferences`, under **Browser layout → Tree tabs**) and
+  each internal group tab's **Use as default** button configure when automatic
+  group tabs close: `0` never automatically (both checkboxes unchecked), `1`
+  when the group has no tabs, `2` when one tab remains. Replacement group tabs
+  created by closing a parent tab (`closeParentBehavior = 4`) default to `0`
+  (unchecked), while other automatic group tabs (pinned openers and bookmark
+  folders) default to `1`. Setting
+  `browser.tabs.verticalTabs.tree.groupTab.temporaryByDefault` to `false`
+  forces all automatically created group tabs to `0`.
 - **Collapsed parent close override (`browser.tabs.verticalTabs.tree.closeParentBehavior.collapsed`):**
   Defaults to `-1` (always close the whole collapsed subtree); set to `0`–`4` to
   apply that close policy even when the parent is collapsed.

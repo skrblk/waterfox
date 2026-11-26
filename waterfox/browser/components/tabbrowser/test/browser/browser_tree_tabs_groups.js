@@ -45,10 +45,112 @@ async function cleanupGroupTestTabs(originalTabs) {
   clearTreeTestPrefs();
 }
 
+add_task(
+  async function test_close_parent_replacement_group_unchecked_by_default_and_save_default() {
+    const originalTabs = new Set(gBrowser.tabs);
+    await enableTreeTabs();
+    Services.prefs.setIntPref(PREF_TREE_CLOSE_PARENT_BEHAVIOR, 4);
+
+    try {
+      const parentTab = BrowserTestUtils.addTab(gBrowser, "about:blank", {
+        skipAnimation: true,
+        triggeringPrincipal: SYSTEM_PRINCIPAL,
+      });
+      await BrowserTestUtils.switchTab(gBrowser, parentTab);
+      const childA = await openTabWithTree(parentTab);
+      const childB = await openTabWithTree(parentTab);
+      parentTab.label = "Permanent replacement group";
+      gBrowser.TreeTabsService.expandSubtree(parentTab);
+
+      BrowserTestUtils.removeTab(parentTab, { isUserTriggered: true });
+      await waitForTreeCondition(() => {
+        const groupTabs = getTreeGroupTabs();
+        return (
+          !gBrowser.tabs.includes(parentTab) &&
+          groupTabs.length == 1 &&
+          getTreeParent(childA) == groupTabs[0] &&
+          getTreeParent(childB) == groupTabs[0]
+        );
+      }, "Waiting for permanent replacement group");
+
+      const [groupTab] = getTreeGroupTabs();
+      is(
+        TreeTabsGroups.getTemporaryState(groupTab),
+        0,
+        "Replacement group defaults to 0 (neither auto-close checkbox checked)"
+      );
+
+      await BrowserTestUtils.switchTab(gBrowser, groupTab);
+      await waitForTreeCondition(
+        () =>
+          groupTab.linkedBrowser.currentURI.spec.startsWith(GROUP_TAB_URL) &&
+          !groupTab.hasAttribute("busy") &&
+          !!groupTab.linkedBrowser.contentDocument?.getElementById("temporary"),
+        "Waiting for replacement group page DOM"
+      );
+      const doc = groupTab.linkedBrowser.contentDocument;
+      const temporaryCheck = doc.getElementById("temporary");
+      const aggressiveCheck = doc.getElementById("temporaryAggressive");
+      const saveDefaultBtn = doc.getElementById("save-default-lifetime");
+      ok(!temporaryCheck.checked, "Close-when-empty checkbox is unchecked");
+      ok(
+        !aggressiveCheck.checked,
+        "Close-when-one-remains checkbox is unchecked"
+      );
+      ok(
+        saveDefaultBtn.disabled,
+        "Save-default button starts disabled because unchecked matches default"
+      );
+
+      temporaryCheck.click();
+      ok(
+        !saveDefaultBtn.disabled,
+        "Changing checkbox state enables save-default button"
+      );
+      saveDefaultBtn.click();
+      is(
+        Services.prefs.getIntPref(
+          "browser.tabs.verticalTabs.tree.groupTab.lifetimeOnParentClose"
+        ),
+        1,
+        "Clicking Use as default saves lifetimeOnParentClose = 1"
+      );
+      ok(
+        saveDefaultBtn.disabled,
+        "Save-default button disables once state matches saved default"
+      );
+
+      temporaryCheck.click();
+      saveDefaultBtn.click();
+      is(
+        Services.prefs.getIntPref(
+          "browser.tabs.verticalTabs.tree.groupTab.lifetimeOnParentClose"
+        ),
+        0,
+        "Unchecking and saving restores lifetimeOnParentClose = 0"
+      );
+
+      await BrowserTestUtils.removeTab(childA, { isUserTriggered: true });
+      await BrowserTestUtils.removeTab(childB, { isUserTriggered: true });
+      await new Promise(resolve => setTimeout(resolve, 250));
+      ok(
+        gBrowser.tabs.includes(groupTab),
+        "Unchecked replacement group stays open even after its children close"
+      );
+    } finally {
+      await cleanupGroupTestTabs(originalTabs);
+    }
+  }
+);
+
 add_task(async function test_close_parent_replaced_by_aggressive_group() {
   const originalTabs = new Set(gBrowser.tabs);
   await enableTreeTabs();
   Services.prefs.setIntPref(PREF_TREE_CLOSE_PARENT_BEHAVIOR, 4);
+  Services.prefs.setIntPref(
+    "browser.tabs.verticalTabs.tree.groupTab.lifetimeOnParentClose",
+    2
+  );
 
   try {
     const parentTitle = "Parent replaced by group";
@@ -140,6 +242,10 @@ add_task(async function test_group_cleanup_waits_for_restore() {
   const originalTabs = new Set(gBrowser.tabs);
   await enableTreeTabs();
   Services.prefs.setIntPref(PREF_TREE_CLOSE_PARENT_BEHAVIOR, 4);
+  Services.prefs.setIntPref(
+    "browser.tabs.verticalTabs.tree.groupTab.lifetimeOnParentClose",
+    2
+  );
 
   try {
     const outer = BrowserTestUtils.addTab(gBrowser, "about:blank", {

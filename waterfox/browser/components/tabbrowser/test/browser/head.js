@@ -28,6 +28,9 @@ const TREE_TEST_PREFS = [
   "browser.tabs.verticalTabs.tree.autoGroup.pinnedOpener",
   "browser.tabs.verticalTabs.tree.bookmarks.restoreTree",
   "browser.tabs.verticalTabs.tree.bookmarks.autoGroup",
+  "browser.tabs.verticalTabs.tree.groupTab.temporaryByDefault",
+  "browser.tabs.verticalTabs.tree.groupTab.lifetimeOnParentClose",
+  "browser.tabs.verticalTabs.tree.groupTab.defaultLifetime",
 ];
 const WAIT_FOR_CONDITION_INTERVAL_MS = 200;
 const WAIT_FOR_CONDITION_MAX_TRIES = 50;

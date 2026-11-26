@@ -325,3 +325,50 @@ add_task(function test_get_tab_url_ignores_unsent_drafts() {
   };
   Assert.equal(TreeTabsGroups.getTabURL(tab), "https://example.com/submitted", "A later draft cannot replace the submitted target");
 });
+
+add_task(function test_resolve_default_lifetime_prefers_parent_close_zero() {
+  resetTreeTestPrefs();
+  try {
+    Assert.equal(
+      TreeTabsGroups.resolveDefaultLifetime("parentClose"),
+      0,
+      "Parent-close replacement group tabs default to 0 (permanent / unchecked)"
+    );
+    Assert.equal(
+      TreeTabsGroups.resolveDefaultLifetime("auto"),
+      1,
+      "Other automatic group tabs default to 1 (close when empty)"
+    );
+
+    Services.prefs.setIntPref(
+      "browser.tabs.verticalTabs.tree.groupTab.lifetimeOnParentClose",
+      2
+    );
+    Services.prefs.setIntPref(
+      "browser.tabs.verticalTabs.tree.groupTab.defaultLifetime",
+      0
+    );
+    Assert.equal(
+      TreeTabsGroups.resolveDefaultLifetime("parentClose"),
+      2,
+      "Parent-close lifetime honors configured aggressive value"
+    );
+    Assert.equal(
+      TreeTabsGroups.resolveDefaultLifetime("auto"),
+      0,
+      "Automatic lifetime honors configured permanent value"
+    );
+
+    Services.prefs.setBoolPref(
+      "browser.tabs.verticalTabs.tree.groupTab.temporaryByDefault",
+      false
+    );
+    Assert.equal(
+      TreeTabsGroups.resolveDefaultLifetime("parentClose"),
+      0,
+      "temporaryByDefault=false forces permanent group tabs"
+    );
+  } finally {
+    resetTreeTestPrefs();
+  }
+});

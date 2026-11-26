@@ -15,6 +15,14 @@ release. [Releases](https://github.com/skrblk/waterfox/releases) of this fork ar
 named after the upstream release they are built on plus a letter, and carry the
 changes as a patch series.
 
+- **Configurable default group-tab closing behavior, unchecked on parent close.**
+  Adds Settings controls under **Browser layout → Tree tabs** and a **Use as
+  default** button on internal group tabs (`group-tab.xhtml`) for when automatic
+  group tabs close (`0` never / leave both checkboxes unchecked, `1` when empty,
+  `2` when one tab remains). Group tabs created by closing a parent tab
+  (`browser.tabs.verticalTabs.tree.groupTab.lifetimeOnParentClose`) now default
+  to `0` (unchecked), while other automatic group tabs
+  (`browser.tabs.verticalTabs.tree.groupTab.defaultLifetime`) default to `1`.
 - **Dragging tabs onto a scattered group header moves them to the header.**
   Choosing **Add Tab to Group** from the context menu continues to keep tabs in
   their existing strip positions when **Keep members in their own positions**

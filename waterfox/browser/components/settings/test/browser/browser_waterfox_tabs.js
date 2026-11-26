@@ -180,12 +180,28 @@ add_task(async function test_tree_auto_collapse_layout_and_binding() {
 
 add_task(async function test_ordinary_tree_bindings() {
   const prefix = "browser.tabs.verticalTabs.tree.";
+  is(
+    Services.prefs
+      .getDefaultBranch("")
+      .getIntPref(prefix + "groupTab.lifetimeOnParentClose"),
+    0,
+    "Parent-close replacement group tabs leave both auto-close boxes unchecked by default"
+  );
+  is(
+    Services.prefs
+      .getDefaultBranch("")
+      .getIntPref(prefix + "groupTab.defaultLifetime"),
+    1,
+    "Other automatic group tabs close when empty by default"
+  );
   const bindings = [
     ["auto-attach", "autoAttach", 1],
     ["auto-collapse-on-select", "autoCollapse.onSelect", true],
     ["auto-collapse-on-attach", "autoExpand.onAttach", true],
     ["expand-native-group", "expandNativeGroupOnTreeExpand", true],
     ["close-parent", "closeParentBehavior", 1],
+    ["group-parent-close-lifetime", "groupTab.lifetimeOnParentClose", 2],
+    ["group-default-lifetime", "groupTab.defaultLifetime", 2],
     ["successor", "successorControl", true],
     ["drop-links", "dropLinksOnTab", 1],
     ["double-click", "doubleClickBehavior", 1],

@@ -38,6 +38,13 @@ pref("browser.tabs.verticalTabs.tree.closeParentBehavior.collapsed", -1);
 
 // Whether automatically created group tabs auto-close when emptied.
 pref("browser.tabs.verticalTabs.tree.groupTab.temporaryByDefault", true);
+// Default closing lifetime for automatically created group tabs:
+// 0 never close automatically (neither checkbox checked),
+// 1 close when it has no tabs,
+// 2 close when one tab remains.
+// Parent-close replacement group tabs default to 0 (unchecked).
+pref("browser.tabs.verticalTabs.tree.groupTab.lifetimeOnParentClose", 0);
+pref("browser.tabs.verticalTabs.tree.groupTab.defaultLifetime", 1);
 
 // Disable switchToTabHavingURI tab reuse/jumping:
 // 0 default, 1 disable for about: and moz-extension: pages, 2 disable for all.

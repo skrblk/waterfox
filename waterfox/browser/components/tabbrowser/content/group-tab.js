@@ -20,10 +20,16 @@ const TREE_TOPICS = [
   "tree-tabs-structure-changed",
 ];
 
+const PREF_PARENT_CLOSE_LIFETIME =
+  "browser.tabs.verticalTabs.tree.groupTab.lifetimeOnParentClose";
+const PREF_DEFAULT_LIFETIME =
+  "browser.tabs.verticalTabs.tree.groupTab.defaultLifetime";
+
 let gTitleElement;
 let gTitleField;
 let gTemporaryCheck;
 let gAggressiveCheck;
+let gSaveDefaultButton;
 let gTabsContainer;
 
 let gDefaultTitle = "Group";
@@ -150,10 +156,54 @@ function exitTitleEdit(commit) {
   applyTitle();
 }
 
+function isParentCloseReplacement() {
+  return getParams().has("replacedParentCount");
+}
+
+function getTargetLifetimePref() {
+  return isParentCloseReplacement()
+    ? PREF_PARENT_CLOSE_LIFETIME
+    : PREF_DEFAULT_LIFETIME;
+}
+
+function currentLifetimeState() {
+  if (gAggressiveCheck?.checked) {
+    return 2;
+  }
+  if (gTemporaryCheck?.checked) {
+    return 1;
+  }
+  return 0;
+}
+
+function syncDefaultButton() {
+  if (!gSaveDefaultButton) {
+    return;
+  }
+  const parentClose = isParentCloseReplacement();
+  const prefName = getTargetLifetimePref();
+  const fallback = parentClose ? 0 : 1;
+  const raw = Services.prefs.getIntPref(prefName, fallback);
+  const saved = raw === 0 || raw === 1 || raw === 2 ? raw : fallback;
+  const matches = currentLifetimeState() === saved;
+  gSaveDefaultButton.disabled = matches;
+  document.l10n.setAttributes(
+    gSaveDefaultButton,
+    matches
+      ? parentClose
+        ? "waterfox-tree-group-saved-parent-close-default"
+        : "waterfox-tree-group-saved-auto-default"
+      : parentClose
+        ? "waterfox-tree-group-save-parent-close-default"
+        : "waterfox-tree-group-save-auto-default"
+  );
+}
+
 function syncCheckboxes() {
   const params = getParams();
   gTemporaryCheck.checked = params.get("temporary") == "true";
   gAggressiveCheck.checked = params.get("temporaryAggressive") == "true";
+  syncDefaultButton();
 }
 
 // A default title follows the first child, like TST's "«tab» and more".
@@ -298,6 +348,7 @@ function init() {
   gTitleField = document.getElementById("title-field");
   gTemporaryCheck = document.getElementById("temporary");
   gAggressiveCheck = document.getElementById("temporaryAggressive");
+  gSaveDefaultButton = document.getElementById("save-default-lifetime");
   gTabsContainer = document.getElementById("tabs");
 
   syncCheckboxes();
@@ -341,6 +392,18 @@ function init() {
     syncCheckboxes();
     scheduleLifetimeCleanup();
   });
+  gSaveDefaultButton?.addEventListener("click", () => {
+    Services.prefs.setIntPref(getTargetLifetimePref(), currentLifetimeState());
+    syncDefaultButton();
+  });
+
+  const prefObserver = {
+    observe() {
+      syncDefaultButton();
+    },
+  };
+  Services.prefs.addObserver(PREF_PARENT_CLOSE_LIFETIME, prefObserver);
+  Services.prefs.addObserver(PREF_DEFAULT_LIFETIME, prefObserver);
 
   for (const topic of TREE_TOPICS) {
     Services.obs.addObserver(gObserver, topic);
@@ -354,6 +417,8 @@ function init() {
   window.addEventListener(
     "unload",
     () => {
+      Services.prefs.removeObserver(PREF_PARENT_CLOSE_LIFETIME, prefObserver);
+      Services.prefs.removeObserver(PREF_DEFAULT_LIFETIME, prefObserver);
       for (const topic of TREE_TOPICS) {
         Services.obs.removeObserver(gObserver, topic);
       }
