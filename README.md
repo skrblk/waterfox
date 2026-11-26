@@ -76,7 +76,8 @@ changes as a patch series.
   tab counts, and titles. Moving a branch preserves its descendants and order.
 - **Sticky tabs remain at the vertical strip's edges.** Mark individual tabs or
   a selection without pinning them or changing their tree relationships.
-  Manually stuck tabs carry a distinct accent border and indicator, pad
+  Manually stuck tabs carry a subtle accent outline and theme-aware pin
+  indicator, mask scrolled rows cleanly across full strip width, pad
   scroll-into-view targets, and survive restoration and window moves.
 - **Tab branches can have separate site data.** Isolate a tab and its descendants
   without managing containers. New tabs and windows inherit the isolation;

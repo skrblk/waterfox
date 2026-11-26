@@ -69,6 +69,12 @@ function setStylePropIfChanged(element, name, value) {
   if (!element) {
     return;
   }
+  if (value == null) {
+    if (element.style.getPropertyValue(name) !== "") {
+      element.style.removeProperty(name);
+    }
+    return;
+  }
   const next = String(value);
   if (element.style.getPropertyValue(name) !== next) {
     element.style.setProperty(name, next);
@@ -1765,8 +1771,8 @@ function createTreeTabsController(window) {
         case "scroll":
           if (this._stickyOverflow) {
             this._scheduleStickyTabs();
-          } else if (this._stickyRows.size) {
-            this._scheduleStickyEdgeState();
+          } else if (this._stickyRows.size && this._stickyFrame === null) {
+            this._updateStickyEdgeState();
           }
           break;
         case "TabUnpinned":
@@ -4033,6 +4039,14 @@ function createTreeTabsController(window) {
       this._scheduleStickyTabs();
     },
 
+    _clearRowStickyState(row) {
+      setAttrIfChanged(row, "data-tree-sticky", null);
+      setAttrIfChanged(row, "data-tree-stuck", null);
+      setAttrIfChanged(row, "data-tree-stuck-edge", null);
+      setStylePropIfChanged(row, "--tree-sticky-top", null);
+      setStylePropIfChanged(row, "--tree-sticky-bottom", null);
+    },
+
     _clearStickyTabs() {
       if (this._stickyFrame !== null) {
         window.cancelAnimationFrame(this._stickyFrame);
@@ -4043,24 +4057,25 @@ function createTreeTabsController(window) {
         this._stickyEdgeFrame = null;
       }
       for (const row of this._stickyRows) {
-        row.removeAttribute("data-tree-sticky");
-        row.removeAttribute("data-tree-stuck");
-        row.style.removeProperty("--tree-sticky-top");
-        row.style.removeProperty("--tree-sticky-bottom");
+        this._clearRowStickyState(row);
       }
       this._stickyRows.clear();
       this._stickyEntries = [];
       this._stickyOverflow = false;
       const scrollbox = this._tabContainer?.arrowScrollbox?.scrollbox;
       if (scrollbox) {
-        scrollbox.style.removeProperty("scroll-padding-top");
-        scrollbox.style.removeProperty("scroll-padding-bottom");
+        setStylePropIfChanged(scrollbox, "scroll-padding-top", null);
+        setStylePropIfChanged(scrollbox, "scroll-padding-bottom", null);
       }
     },
 
     _scheduleStickyTabs() {
       if (this._stickyFrame !== null || !this._initialized) {
         return;
+      }
+      if (this._stickyEdgeFrame !== null) {
+        window.cancelAnimationFrame(this._stickyEdgeFrame);
+        this._stickyEdgeFrame = null;
       }
       this._stickyFrame = window.requestAnimationFrame(() => {
         this._stickyFrame = null;
@@ -4091,51 +4106,63 @@ function createTreeTabsController(window) {
       const canScrollUp = scrollbox.scrollTop > 0.5;
       const canScrollDown =
         scrollbox.scrollTop < scrollbox.scrollTopMax - 0.5;
-      const measured = this._stickyEntries.map(entry => ({
-        ...entry,
-        liveRect: entry.row.getBoundingClientRect(),
-      }));
       let topPad = 0;
       let bottomPad = 0;
-      for (const { row, top, bottom, height, liveRect } of measured) {
+      let lastTopStuckRow = null;
+      let firstBottomStuckRow = null;
+      const states = this._stickyEntries.map(entry => {
+        const liveRect = entry.row.getBoundingClientRect();
         if (!liveRect.height) {
-          row.removeAttribute("data-tree-stuck");
-          continue;
+          return { row: entry.row, side: null };
         }
-        const atTop = liveRect.top <= viewport.top + top + 1;
-        const atBottom = liveRect.bottom >= viewport.bottom - bottom - 1;
+        const atTop = liveRect.top <= viewport.top + entry.top + 1;
+        const atBottom = liveRect.bottom >= viewport.bottom - entry.bottom - 1;
         if (atTop) {
-          topPad += height;
+          topPad += entry.height;
           if (canScrollUp) {
-            row.setAttribute("data-tree-stuck", "top");
-          } else {
-            row.removeAttribute("data-tree-stuck");
+            lastTopStuckRow = entry.row;
+            return { row: entry.row, side: "top" };
           }
         } else if (atBottom) {
-          bottomPad += height;
+          bottomPad += entry.height;
           if (canScrollDown) {
-            row.setAttribute("data-tree-stuck", "bottom");
-          } else {
-            row.removeAttribute("data-tree-stuck");
+            firstBottomStuckRow ??= entry.row;
+            return { row: entry.row, side: "bottom" };
           }
-        } else {
-          row.removeAttribute("data-tree-stuck");
         }
+        return { row: entry.row, side: null };
+      });
+      for (const { row, side } of states) {
+        setAttrIfChanged(row, "data-tree-stuck", side);
+        const edge =
+          row === lastTopStuckRow
+            ? "top"
+            : row === firstBottomStuckRow
+              ? "bottom"
+              : null;
+        setAttrIfChanged(row, "data-tree-stuck-edge", edge);
       }
-      if (topPad > 0) {
-        scrollbox.style.setProperty("scroll-padding-top", `${topPad}px`);
-      } else {
-        scrollbox.style.removeProperty("scroll-padding-top");
-      }
-      if (bottomPad > 0) {
-        scrollbox.style.setProperty("scroll-padding-bottom", `${bottomPad}px`);
-      } else {
-        scrollbox.style.removeProperty("scroll-padding-bottom");
-      }
+      setStylePropIfChanged(
+        scrollbox,
+        "scroll-padding-top",
+        topPad > 0 ? `${topPad}px` : null
+      );
+      setStylePropIfChanged(
+        scrollbox,
+        "scroll-padding-bottom",
+        bottomPad > 0 ? `${bottomPad}px` : null
+      );
     },
 
     _updateStickyTabs() {
-      this._clearStickyTabs();
+      if (this._stickyFrame !== null) {
+        window.cancelAnimationFrame(this._stickyFrame);
+        this._stickyFrame = null;
+      }
+      if (this._stickyEdgeFrame !== null) {
+        window.cancelAnimationFrame(this._stickyEdgeFrame);
+        this._stickyEdgeFrame = null;
+      }
       const enabledVertical = !!(
         this._isEnabled() && this._tabContainer?.verticalMode
       );
@@ -4143,6 +4170,7 @@ function createTreeTabsController(window) {
         this._updateUserStickyTab(tab);
       }
       if (!enabledVertical) {
+        this._clearStickyTabs();
         return;
       }
       const selected = this._isStickyActiveTabEnabled()
@@ -4167,6 +4195,7 @@ function createTreeTabsController(window) {
         }
       }
       if (!rows.length) {
+        this._clearStickyTabs();
         return;
       }
       const viewport =
@@ -4176,6 +4205,14 @@ function createTreeTabsController(window) {
       let eligible = rows;
       this._stickyOverflow = height > viewport.height - reserve;
       if (this._stickyOverflow) {
+        if (this._stickyRows.size) {
+          for (const row of this._stickyRows) {
+            row.removeAttribute("data-tree-sticky");
+          }
+          for (const item of rows) {
+            item.rect = item.row.getBoundingClientRect();
+          }
+        }
         // Leave one ordinary row scrollable when the anchors cannot all fit.
         const middle = (viewport.top + viewport.bottom) / 2;
         const nearest = [...rows].sort(
@@ -4193,17 +4230,24 @@ function createTreeTabsController(window) {
         }
         eligible = rows.filter(item => accepted.has(item));
       }
+      const nextStickyRows = new Set();
       let top = 0;
       const entries = [];
       for (const { row, rect } of eligible) {
         height -= rect.height;
-        row.style.setProperty("--tree-sticky-top", `${top}px`);
-        row.style.setProperty("--tree-sticky-bottom", `${height}px`);
-        row.setAttribute("data-tree-sticky", "true");
-        this._stickyRows.add(row);
+        setStylePropIfChanged(row, "--tree-sticky-top", `${top}px`);
+        setStylePropIfChanged(row, "--tree-sticky-bottom", `${height}px`);
+        setAttrIfChanged(row, "data-tree-sticky", "true");
+        nextStickyRows.add(row);
         entries.push({ row, top, bottom: height, height: rect.height });
         top += rect.height;
       }
+      for (const oldRow of this._stickyRows) {
+        if (!nextStickyRows.has(oldRow)) {
+          this._clearRowStickyState(oldRow);
+        }
+      }
+      this._stickyRows = nextStickyRows;
       this._stickyEntries = entries;
       this._updateStickyEdgeState();
     },
@@ -4215,6 +4259,7 @@ function createTreeTabsController(window) {
       tab.removeAttribute("data-tree-collapsed");
       tab.removeAttribute("data-tree-user-sticky");
       tab.removeAttribute("data-tree-stuck");
+      tab.removeAttribute("data-tree-stuck-edge");
       this._updateTabDisclosure(tab, false, false);
       tab.querySelector(".tab-content")?.removeAttribute("data-tree-counter");
       tab.removeAttribute("data-tree-hidden");
@@ -4228,6 +4273,7 @@ function createTreeTabsController(window) {
         tab.splitview.removeAttribute("data-tree-hidden");
         tab.splitview.removeAttribute("data-tree-user-sticky");
         tab.splitview.removeAttribute("data-tree-stuck");
+        tab.splitview.removeAttribute("data-tree-stuck-edge");
         tab.splitview.style.removeProperty("--tree-level");
       }
       tab.style.removeProperty("--tree-level");

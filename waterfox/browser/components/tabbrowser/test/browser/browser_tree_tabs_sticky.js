@@ -337,15 +337,21 @@ add_task(
     );
     const scroller = gBrowser.tabContainer.arrowScrollbox.scrollbox;
     const topSticky = tabs[2];
-    const ordinary = tabs[4];
+    const topStickyChild = tabs[3];
+    const ordinary = tabs[5];
     const activeAutoSticky = tabs[18];
+    const bottomStickyFirst = tabs[32];
     const bottomSticky = tabs[33];
+    const oldDir = document.documentElement.getAttribute("dir");
     await SpecialPowers.pushPrefEnv({
       set: [["browser.tabs.verticalTabs.tree.sticky.activeTab", true]],
     });
     try {
+      service.attachTab(topStickyChild, topSticky);
       gBrowser.selectedTab = activeAutoSticky;
       service.setSticky(topSticky, true);
+      service.setSticky(topStickyChild, true);
+      service.setSticky(bottomStickyFirst, true);
       service.setSticky(bottomSticky, true);
       await stickyRepaint();
 
@@ -368,25 +374,108 @@ add_task(
         ordinary.querySelector(".tab-background")
       );
       ok(
-        parseFloat(stickyBg.borderLeftWidth) >= 2 &&
-          stickyBg.borderLeftColor != ordinaryBg.borderLeftColor,
-        "User-sticky tab renders a distinct accent border compared to ordinary tabs"
+        parseFloat(stickyBg.outlineWidth) >= 1 &&
+          stickyBg.outlineColor != ordinaryBg.outlineColor &&
+          stickyBg.backgroundColor != ordinaryBg.backgroundColor,
+        "User-sticky tab renders a distinct accent outline and surface tint compared to ordinary tabs"
+      );
+      is(
+        stickyBg.borderInlineStartWidth,
+        ordinaryBg.borderInlineStartWidth,
+        "Sticking a tab does not alter border-box width or shift pill geometry"
       );
 
-      scroller.scrollTo({
-        top: scroller.scrollTopMax / 2,
-        behavior: "instant",
-      });
+      const pinAfter = getComputedStyle(
+        topSticky.querySelector(".tab-content"),
+        "::after"
+      );
+      ok(
+        pinAfter.maskImage.includes("pin-12.svg"),
+        "Pin indicator uses a CSS mask so it follows currentColor across light and dark themes"
+      );
+      gBrowser.selectedTab = topSticky;
       await stickyRepaint();
+      const stickyCloseEnd = topSticky
+        .querySelector(".tab-close-button")
+        .getBoundingClientRect().right;
+      gBrowser.selectedTab = ordinary;
+      await stickyRepaint();
+      const ordinaryCloseEnd = ordinary
+        .querySelector(".tab-close-button")
+        .getBoundingClientRect().right;
+      ok(
+        Math.abs(stickyCloseEnd - ordinaryCloseEnd) <= 0.5,
+        "Pin indicator sits before the close button so close targets remain column-aligned"
+      );
+      gBrowser.selectedTab = activeAutoSticky;
+      await stickyRepaint();
+
+      const childRowStyle = getComputedStyle(topStickyChild);
+      const childBackdrop = getComputedStyle(topStickyChild, "::before");
+      is(
+        childRowStyle.overflow,
+        "visible",
+        "Sticky row unclips its full-strip backdrop across the tree indentation gutter"
+      );
+      ok(
+        childBackdrop.backgroundImage != "none" &&
+          parseFloat(childBackdrop.insetInlineStart) < 0,
+        "Indented sticky row paints an opaque backdrop extending across its leading indent gutter"
+      );
+
+      for (const dir of ["ltr", "rtl"]) {
+        document.documentElement.setAttribute("dir", dir);
+        scroller.scrollTo({
+          top: scroller.scrollTopMax / 2,
+          behavior: "instant",
+        });
+        await stickyRepaint();
+        ok(
+          scroller.scrollWidth <= scroller.clientWidth + 1,
+          `${dir}: full-strip sticky backdrop introduces no horizontal overflow`
+        );
+      }
+      if (oldDir === null) document.documentElement.removeAttribute("dir");
+      else document.documentElement.setAttribute("dir", oldDir);
+      await stickyRepaint();
+
       is(
         topSticky.getAttribute("data-tree-stuck"),
         "top",
-        "Scrolled-past upper sticky row reports top stuck state"
+        "Scrolled-past upper sticky parent reports top stuck state"
+      );
+      is(
+        topStickyChild.getAttribute("data-tree-stuck"),
+        "top",
+        "Scrolled-past upper sticky child reports top stuck state"
+      );
+      ok(
+        !topSticky.hasAttribute("data-tree-stuck-edge"),
+        "Interior row in a top sticky stack suppresses internal divider shadows"
+      );
+      is(
+        topStickyChild.getAttribute("data-tree-stuck-edge"),
+        "top",
+        "Boundary row of a top sticky stack carries the viewport-facing edge divider"
+      );
+      is(
+        bottomStickyFirst.getAttribute("data-tree-stuck"),
+        "bottom",
+        "Scrolled-above lower sticky row reports bottom stuck state"
       );
       is(
         bottomSticky.getAttribute("data-tree-stuck"),
         "bottom",
         "Scrolled-above lower sticky row reports bottom stuck state"
+      );
+      is(
+        bottomStickyFirst.getAttribute("data-tree-stuck-edge"),
+        "bottom",
+        "Boundary row of a bottom sticky stack carries the viewport-facing edge divider"
+      );
+      ok(
+        !bottomSticky.hasAttribute("data-tree-stuck-edge"),
+        "Interior row in a bottom sticky stack suppresses internal divider shadows"
       );
       const scrollerStyle = getComputedStyle(scroller);
       ok(
@@ -398,15 +487,28 @@ add_task(
       scroller.scrollTo({ top: 0, behavior: "instant" });
       await stickyRepaint();
       ok(
-        !topSticky.hasAttribute("data-tree-stuck"),
-        "Sticky row at its natural position clears stuck shadow state"
+        !topSticky.hasAttribute("data-tree-stuck") &&
+          !topStickyChild.hasAttribute("data-tree-stuck-edge"),
+        "Sticky stack at its natural position clears stuck and edge-divider states"
       );
       is(
         bottomSticky.getAttribute("data-tree-stuck"),
         "bottom",
         "Bottom sticky row remains stuck while scrolled to the top"
       );
+      is(
+        activeAutoSticky.getAttribute("data-tree-stuck-edge"),
+        "bottom",
+        "Topmost row of the bottom sticky stack (including auto-sticky active tab) carries the bottom boundary divider"
+      );
+      ok(
+        !bottomStickyFirst.hasAttribute("data-tree-stuck-edge") &&
+          !bottomSticky.hasAttribute("data-tree-stuck-edge"),
+        "Lower rows inside the bottom sticky stack suppress duplicate internal dividers"
+      );
     } finally {
+      if (oldDir === null) document.documentElement.removeAttribute("dir");
+      else document.documentElement.setAttribute("dir", oldDir);
       await SpecialPowers.popPrefEnv();
       for (const tab of tabs.toReversed()) {
         if (tab.isConnected) BrowserTestUtils.removeTab(tab);
