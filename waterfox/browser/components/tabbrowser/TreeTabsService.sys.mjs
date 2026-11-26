@@ -4,10 +4,26 @@
 
 const PREF_ENABLED = "browser.tabs.verticalTabs.tree.enabled";
 const PREF_AUTO_ATTACH = "browser.tabs.verticalTabs.tree.autoAttach";
+const PREF_AUTO_ATTACH_OPENED_WITH_OWNER =
+  "browser.tabs.verticalTabs.tree.autoAttach.openedWithOwner";
+const PREF_AUTO_ATTACH_NEW_TAB_COMMAND =
+  "browser.tabs.verticalTabs.tree.autoAttach.newTabCommand";
+const PREF_AUTO_ATTACH_CONTEXT_NEW_TAB =
+  "browser.tabs.verticalTabs.tree.autoAttach.contextNewTab";
+const PREF_AUTO_ATTACH_DUPLICATED =
+  "browser.tabs.verticalTabs.tree.autoAttach.duplicated";
+const PREF_AUTO_ATTACH_SAME_SITE_ORPHAN =
+  "browser.tabs.verticalTabs.tree.autoAttach.sameSiteOrphan";
+const PREF_AUTO_ATTACH_OPENED_FROM_EXTERNAL =
+  "browser.tabs.verticalTabs.tree.autoAttach.openedFromExternal";
+const PREF_AUTO_ATTACH_OTHER =
+  "browser.tabs.verticalTabs.tree.autoAttach.other";
 const PREF_AUTO_EXPAND_ON_ATTACH =
   "browser.tabs.verticalTabs.tree.autoExpand.onAttach";
 const PREF_CLOSE_PARENT_BEHAVIOR =
   "browser.tabs.verticalTabs.tree.closeParentBehavior";
+const PREF_CLOSE_PARENT_BEHAVIOR_COLLAPSED =
+  "browser.tabs.verticalTabs.tree.closeParentBehavior.collapsed";
 const PREF_MAX_DEPTH = "browser.tabs.verticalTabs.tree.maxDepth";
 const PREF_SUCCESSOR_CONTROL =
   "browser.tabs.verticalTabs.tree.successorControl";
@@ -487,6 +503,152 @@ export const TreeTabsService = {
     }
   },
 
+  // Apply a per-trigger positional placement mode:
+  // 0 root (end), 1 first child, 2 last child, 3 next sibling, 4 last sibling,
+  // 5 independent root right after the anchor's tree.
+  _applyTriggerPlacement(state, tab, anchor, mode, window) {
+    if (mode === 0 || !anchor || anchor.pinned) {
+      this.detachTab(tab);
+      return;
+    }
+    if (mode === 1) {
+      this.attachTab(tab, anchor, { index: 0 });
+      return;
+    }
+    if (mode === 2) {
+      this.attachTab(tab, anchor);
+      return;
+    }
+    if (mode === 3) {
+      this._placeNextSibling(state, tab, anchor, window);
+      return;
+    }
+    if (mode === 4) {
+      const parent = state.nodes.get(anchor)?.parent || null;
+      if (parent) {
+        this.attachTab(tab, parent);
+      } else {
+        this.detachTab(tab);
+      }
+      return;
+    }
+    if (mode === 5) {
+      this.detachTab(tab);
+      const rootAncestor = this._getRootAncestor(state, anchor);
+      const rootIndex = state.roots.indexOf(rootAncestor);
+      if (rootIndex !== -1) {
+        const currentIndex = state.roots.indexOf(tab);
+        let targetIndex = rootIndex + 1;
+        if (currentIndex !== -1 && currentIndex < targetIndex) {
+          targetIndex -= 1;
+        }
+        this.moveTabSubtree(tab, targetIndex);
+      }
+      return;
+    }
+    this.detachTab(tab);
+  },
+
+  _resolveTriggerPolicy(info, window) {
+    const opener = info.opener || info.openerTab || null;
+    const current = info.currentTab || window?.gBrowser?.selectedTab || null;
+
+    if (info.duplicate && opener) {
+      const mode = getIntPref(PREF_AUTO_ATTACH_DUPLICATED, -1);
+      return mode >= 0
+        ? { mode, anchor: opener }
+        : { mode: 3, anchor: opener };
+    }
+    if (info.nextSiblingOf) {
+      const mode = getIntPref(PREF_AUTO_ATTACH_CONTEXT_NEW_TAB, -1);
+      return mode >= 0
+        ? { mode, anchor: info.nextSiblingOf }
+        : { mode: 3, anchor: info.nextSiblingOf };
+    }
+    if (info.fromExternal) {
+      const mode = getIntPref(PREF_AUTO_ATTACH_OPENED_FROM_EXTERNAL, -1);
+      if (mode >= 0) {
+        return { mode, anchor: current };
+      }
+      return null;
+    }
+    if (opener && !opener.pinned) {
+      const mode = getIntPref(PREF_AUTO_ATTACH_OPENED_WITH_OWNER, -1);
+      if (mode >= 0) {
+        return { mode, anchor: opener };
+      }
+      return null;
+    }
+    const isNewTabCommand =
+      !opener &&
+      !info.fromExternal &&
+      !info.bulk &&
+      (!info.url ||
+        info.url === "about:newtab" ||
+        info.url === "about:home" ||
+        info.url === "about:blank");
+    if (isNewTabCommand) {
+      const mode = getIntPref(PREF_AUTO_ATTACH_NEW_TAB_COMMAND, -1);
+      if (mode >= 0) {
+        return { mode, anchor: current };
+      }
+      return null;
+    }
+    if (!opener) {
+      const sameSiteBase = this._getSameSiteBase(info, window);
+      if (sameSiteBase) {
+        const mode = getIntPref(PREF_AUTO_ATTACH_SAME_SITE_ORPHAN, -1);
+        if (mode >= 0) {
+          return { mode, anchor: sameSiteBase };
+        }
+        return null;
+      }
+      if (!info.bulk) {
+        const mode = getIntPref(PREF_AUTO_ATTACH_OTHER, -1);
+        if (mode >= 0) {
+          return { mode, anchor: current };
+        }
+      }
+    }
+    return null;
+  },
+
+  getTriggerStripAnchor(opener, currentTab, info = {}) {
+    const window = this._getWindowForTab(opener || currentTab);
+    if (!this.isActive(window)) {
+      return null;
+    }
+    const resolved = this._resolveTriggerPolicy(
+      { ...info, opener, currentTab },
+      window
+    );
+    if (!resolved) {
+      return undefined;
+    }
+    const { mode, anchor } = resolved;
+    if (mode === 0 || !anchor || anchor.pinned) {
+      return null;
+    }
+    if (mode === 1) {
+      return anchor;
+    }
+    if (mode === 2 || mode === 3) {
+      return this.getSubtreeEndAnchor(anchor);
+    }
+    if (mode === 4) {
+      const parent = this.getParent(anchor);
+      return parent ? this.getSubtreeEndAnchor(parent) : null;
+    }
+    if (mode === 5) {
+      const { state } = this._getStateForTab(anchor);
+      const rootAncestor = state
+        ? this._getRootAncestor(state, anchor)
+        : anchor;
+      return this.getSubtreeEndAnchor(rootAncestor);
+    }
+    return null;
+  },
+
   onTabOpened(tab, info = {}) {
     if (!this._isEnabled()) {
       return;
@@ -501,13 +663,19 @@ export const TreeTabsService = {
       return;
     }
 
-    if (info.duplicate && info.opener) {
-      this._placeNextSibling(state, tab, info.opener, window);
-      return;
-    }
-
-    if (info.nextSiblingOf) {
-      this._placeNextSibling(state, tab, info.nextSiblingOf, window);
+    const effectiveInfo = {
+      ...info,
+      opener: info.opener || info.openerTab || tab.openerTab,
+    };
+    const triggerPolicy = this._resolveTriggerPolicy(effectiveInfo, window);
+    if (triggerPolicy) {
+      this._applyTriggerPlacement(
+        state,
+        tab,
+        triggerPolicy.anchor,
+        triggerPolicy.mode,
+        window
+      );
       return;
     }
 
@@ -608,6 +776,10 @@ export const TreeTabsService = {
   getNewTabAnchor(opener, currentTab, info = {}) {
     if (!this.isActive(this._getWindowForTab(opener || currentTab))) {
       return null;
+    }
+    const triggerAnchor = this.getTriggerStripAnchor(opener, currentTab, info);
+    if (triggerAnchor !== undefined) {
+      return triggerAnchor;
     }
     const autoAttach = getIntPref(PREF_AUTO_ATTACH, 1);
     let base = null;
@@ -1209,10 +1381,13 @@ export const TreeTabsService = {
     }
     let behavior = getIntPref(PREF_CLOSE_PARENT_BEHAVIOR, 0);
     if (userTriggered && node.children.length && node.collapsed) {
-      // A collapsed subtree reads as one item on the strip, so a close the
-      // user asked for there takes all of it. Programmatic closes see only
-      // the one tab and use the configured behaviour instead.
-      behavior = 2;
+      const collapsedOverride = getIntPref(
+        PREF_CLOSE_PARENT_BEHAVIOR_COLLAPSED,
+        -1
+      );
+      // A collapsed subtree reads as one item on the strip by default (-1 ->
+      // close whole subtree), unless overridden by closeParentBehavior.collapsed.
+      behavior = collapsedOverride >= 0 ? collapsedOverride : 2;
     }
     return behavior;
   },

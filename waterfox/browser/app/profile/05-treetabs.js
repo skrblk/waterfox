@@ -12,6 +12,18 @@ pref("browser.tabs.verticalTabs.tree.migrated", false);
 // How a freshly opened tab joins the tree: 0 always a root, 1 child of its
 // opener, 2 sibling of the current tab.
 pref("browser.tabs.verticalTabs.tree.autoAttach", 1);
+
+// Per-trigger placement overrides (-1 inherit default, 0 root at end,
+// 1 first child, 2 last child, 3 next sibling, 4 last sibling,
+// 5 independent root right after the current tree).
+pref("browser.tabs.verticalTabs.tree.autoAttach.openedWithOwner", -1);
+pref("browser.tabs.verticalTabs.tree.autoAttach.newTabCommand", -1);
+pref("browser.tabs.verticalTabs.tree.autoAttach.contextNewTab", -1);
+pref("browser.tabs.verticalTabs.tree.autoAttach.duplicated", -1);
+pref("browser.tabs.verticalTabs.tree.autoAttach.sameSiteOrphan", -1);
+pref("browser.tabs.verticalTabs.tree.autoAttach.openedFromExternal", -1);
+pref("browser.tabs.verticalTabs.tree.autoAttach.other", -1);
+
 pref("browser.tabs.verticalTabs.tree.autoCollapse.onSelect", false);
 // Expand a collapsed parent when a tab is attached under it.
 pref("browser.tabs.verticalTabs.tree.autoExpand.onAttach", true);
@@ -19,9 +31,17 @@ pref("browser.tabs.verticalTabs.tree.autoExpand.onAttach", true);
 // What happens to children when their parent closes: 0 promote the first
 // child, 1 promote them all, 2 close the whole subtree, 3 detach to roots,
 // 4 replace the parent with a group tab.
-// A collapsed parent always closes its whole subtree, and with 0 a parent
-// closed as the last child promotes all of its children instead.
+// A collapsed parent always closes its whole subtree unless overridden by
+// closeParentBehavior.collapsed (-1 always close subtree, or 0-4).
 pref("browser.tabs.verticalTabs.tree.closeParentBehavior", 0);
+pref("browser.tabs.verticalTabs.tree.closeParentBehavior.collapsed", -1);
+
+// Whether automatically created group tabs auto-close when emptied.
+pref("browser.tabs.verticalTabs.tree.groupTab.temporaryByDefault", true);
+
+// Disable switchToTabHavingURI tab reuse/jumping:
+// 0 default, 1 disable for about: and moz-extension: pages, 2 disable for all.
+pref("browser.tabs.disableSwitchToTab", 0);
 
 pref("browser.tabs.verticalTabs.tree.sticky.activeTab", false);
 pref("browser.tabs.verticalTabs.tree.propagateMutedState", true);
