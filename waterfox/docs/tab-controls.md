@@ -12,6 +12,13 @@ strip order while preserving any internal parent-child structure inside the
 selection. Holding `Alt` (or `Ctrl`) while dropping detaches the selected roots
 to top level.
 
+Dragging a parent tab onto the body of one of its own descendants (controlled by
+`browser.tabs.verticalTabs.tree.moveSoloTabOnDropParentToDescendant`, enabled by
+default) previews swap mode, promotes the parent's children into the parent's
+former slot without losing sibling structure, and attaches only the dragged
+parent beneath the target descendant. Setting the preference to `false` turns
+dropping a parent onto its own descendant into a no-op.
+
 ## Colored group membership and rules
 
 The tab-group menu provides two independent group properties:

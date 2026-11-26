@@ -44,3 +44,7 @@ pref("browser.tabs.verticalTabs.tree.doubleClickBehavior", 0);
 
 // Pixels of indent added per nesting level.
 pref("browser.tabs.verticalTabs.tree.indentPx", 16);
+
+// Dropping a parent tab onto one of its own descendants promotes its children
+// and attaches only the dragged parent under that descendant (#4360).
+pref("browser.tabs.verticalTabs.tree.moveSoloTabOnDropParentToDescendant", true);

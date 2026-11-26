@@ -15,6 +15,13 @@ release. [Releases](https://github.com/skrblk/waterfox/releases) of this fork ar
 named after the upstream release they are built on plus a letter, and carry the
 changes as a patch series.
 
+- **Parent tabs can be swapped under their own descendants by dragging.**
+  Dragging a parent tab onto the body of a child or deeper descendant in
+  vertical tree tabs previews a swap target, promotes the parent's children in
+  place, and attaches only the dragged parent beneath that descendant
+  (`browser.tabs.verticalTabs.tree.moveSoloTabOnDropParentToDescendant`,
+  enabled by default).
+
 - **Tree-tab strip updates run in a single pass and coalesce bulk operations.**
   Full strip projection computes tree levels, descendant counts, and subtree
   sound indicators in one linear pass, skips redundant DOM and CSS writes on
