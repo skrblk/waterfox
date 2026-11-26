@@ -19,6 +19,16 @@ former slot without losing sibling structure, and attaches only the dragged
 parent beneath the target descendant. Setting the preference to `false` turns
 dropping a parent onto its own descendant into a no-op.
 
+Edge-gap drags in vertical tree tabs display an indented horizontal insertion
+line (`data-tree-drop-position` + `--tree-drop-level`) showing the exact target
+slot and nesting depth before release, require a full indentation step before
+changing depth horizontally, and validate `maxDepth` and `Ctrl`/`Alt` solo-move
+modifiers during preview. `browser.tabs.verticalTabs.tree.insertDroppedTabsAt`
+selects first (`0`) vs. last (`1`) child insertion on drop,
+`browser.tabs.verticalTabs.tree.drag.stationaryStrip` keeps non-dragged rows
+stationary during drag, and `browser.tabs.verticalTabs.tree.maxVisualIndentLevel`
+caps visual indentation without blocking logical tree depth.
+
 ## Colored group membership and rules
 
 The tab-group menu provides two independent group properties:

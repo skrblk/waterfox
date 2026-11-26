@@ -254,15 +254,46 @@
 }
 
 /* Drop target */
-#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-drop-target="child"] {
-  outline: 2px solid var(--focus-outline-color);
-  outline-offset: -2px;
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-drop-target="child"] > .tab-stack > .tab-background {
+  outline: 2px solid var(--focus-outline-color, AccentColor) !important;
+  outline-offset: -2px !important;
+}
+
+#vertical-tabs[tree-tabs-enabled]:has(.tabbrowser-tab[data-tree-drop-position]) .tabbrowser-tab[data-tree-drop-target="child"] > .tab-stack > .tab-background {
+  outline: 1px solid color-mix(in srgb, var(--focus-outline-color, AccentColor) 55%, transparent) !important;
+  outline-offset: -1px !important;
+  background-color: color-mix(in srgb, var(--focus-outline-color, AccentColor) 8%, transparent) !important;
 }
 
 #vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-drop-target="swap"] > .tab-stack > .tab-background {
   outline: 2px dashed var(--focus-outline-color, AccentColor) !important;
   outline-offset: -2px !important;
   background-color: color-mix(in srgb, var(--focus-outline-color, AccentColor) 12%, transparent) !important;
+}
+
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-drop-position] {
+  position: relative !important;
+  overflow: visible !important;
+}
+
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-drop-position]::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc((var(--tree-drop-level, 0) - var(--tree-level, 0)) * var(--tree-indent-unit) + var(--tab-inner-inline-margin, 4px));
+  inset-inline-end: var(--tab-inner-inline-margin, 4px);
+  height: 2.5px;
+  background-color: var(--focus-outline-color, AccentColor);
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 6;
+}
+
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-drop-position="before"]::after {
+  top: -1px;
+}
+
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-drop-position="after"]::after {
+  bottom: -1px;
 }
 
 #vertical-tabs[tree-tabs-enabled] #tabbrowser-arrowscrollbox[overflowing] > #tabbrowser-arrowscrollbox-periphery > #tabs-newtab-button {

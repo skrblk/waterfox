@@ -38,6 +38,12 @@ const PREF_EXPAND_NATIVE_GROUP =
   "browser.tabs.verticalTabs.tree.expandNativeGroupOnTreeExpand";
 const PREF_MOVE_SOLO_ON_DROP_PARENT_TO_DESCENDANT =
   "browser.tabs.verticalTabs.tree.moveSoloTabOnDropParentToDescendant";
+const PREF_INSERT_DROPPED_TABS_AT =
+  "browser.tabs.verticalTabs.tree.insertDroppedTabsAt";
+const PREF_DRAG_STATIONARY_STRIP =
+  "browser.tabs.verticalTabs.tree.drag.stationaryStrip";
+const PREF_MAX_VISUAL_INDENT_LEVEL =
+  "browser.tabs.verticalTabs.tree.maxVisualIndentLevel";
 const TAB_DROP_TYPE = "application/x-moz-tabbrowser-tab";
 const RESTORE_RETRY_TIMEOUT_MS = 10000;
 
@@ -235,6 +241,17 @@ function createTreeTabsController(window) {
       );
     },
 
+    isStationaryStripEnabled(tabContainer) {
+      return (
+        this._isEnabled(tabContainer) &&
+        Services.prefs.getBoolPref(PREF_DRAG_STATIONARY_STRIP, false)
+      );
+    },
+
+    _shouldInsertDroppedAtTop() {
+      return Services.prefs.getIntPref(PREF_INSERT_DROPPED_TABS_AT, 1) === 0;
+    },
+
     _getDraggedTab(event) {
       const dt = event?.dataTransfer;
       if (!dt || !dt.mozItemCount) {
@@ -273,8 +290,8 @@ function createTreeTabsController(window) {
 
     // The dragged tab plus the descendants that travel with it. The drop path
     // gets the expanded list from prepareDrop; the dragover preview rebuilds it
-    // from the live tree.
-    _getMovingSet(draggedTab, state) {
+    // from the live tree (and respects Ctrl/Alt solo-move modifiers).
+    _getMovingSet(draggedTab, state, event = null) {
       const moving = new Set();
       if (draggedTab) {
         moving.add(draggedTab);
@@ -290,12 +307,22 @@ function createTreeTabsController(window) {
           }
         }
       } else if (draggedTab) {
+        const detachChildren = !!(event?.ctrlKey || event?.altKey);
         const service = draggedTab.documentGlobal?.gBrowser?.TreeTabsService;
         const tabs = draggedTab.multiselected
-          ? draggedTab.documentGlobal.gBrowser.selectedElements.flatMap(item =>
-              this._collectSubtreeTabs(this._getLogicalTab(item), service)
+          ? draggedTab.documentGlobal.gBrowser.selectedElements.flatMap(
+              item => {
+                const logical = this._getLogicalTab(item);
+                return detachChildren
+                  ? logical
+                    ? [logical]
+                    : []
+                  : this._collectSubtreeTabs(logical, service);
+              }
             )
-          : this._collectSubtreeTabs(draggedTab, service);
+          : detachChildren
+            ? [draggedTab]
+            : this._collectSubtreeTabs(draggedTab, service);
         for (const item of this._toNativeMovingElements(tabs)) {
           for (const tab of item.tabs || [item]) {
             moving.add(tab);
@@ -330,11 +357,11 @@ function createTreeTabsController(window) {
     },
 
     // A vertical drag follows the next row's depth, or root at the end;
-    // horizontal movement adjusts it within the levels allowed by neighboring
-    // rows.
+    // deliberate horizontal movement (at least one full indent unit) adjusts it
+    // within the levels allowed by neighboring rows.
     _chooseLevel(service, prev, next, draggedTab, event) {
       const prevLevel = service.getLevel(prev);
-      const steps = Math.round(
+      const steps = Math.trunc(
         this._getHorizontalDrag(draggedTab, event) / this._getIndentUnit()
       );
       const minLevel = next ? service.getLevel(next) : 0;
@@ -419,25 +446,74 @@ function createTreeTabsController(window) {
     },
 
     _placementBetween(service, prev, next, draggedItem, event, movingSet) {
+      const slotRow = prev || next || null;
+      const slotEdge = prev ? "after" : next ? "before" : null;
       if (!prev) {
-        return { parent: null, insertAfter: null };
+        return {
+          parent: null,
+          insertAfter: null,
+          mode: "slot",
+          slotRow,
+          slotEdge,
+          targetLevel: 0,
+        };
       }
       const prevLevel = service.getLevel(prev);
       const level = this._chooseLevel(service, prev, next, draggedItem, event);
-      if (level > prevLevel) {
-        return { parent: prev, insertAfter: null };
-      }
+      const logicalTab = this._getLogicalTab(draggedItem);
+      const ignoreSubtreeHeight = !!(event?.ctrlKey || event?.altKey);
+      const canAttachTo = candidateParent =>
+        !candidateParent ||
+        !logicalTab ||
+        service.canAttachTab(logicalTab, candidateParent, {
+          ignoreSubtreeHeight,
+        });
 
-      const chain = [prev, ...service.getAncestors(prev)];
-      const atLevel = wanted => chain[prevLevel - wanted] || null;
-      if (level <= 0) {
-        return { parent: null, insertAfter: atLevel(0) };
+      const buildResult = targetLevel => {
+        if (targetLevel > prevLevel) {
+          return {
+            parent: prev,
+            insertAfter: null,
+            mode: "slot",
+            slotRow: prev,
+            slotEdge: "after",
+            targetLevel: prevLevel + 1,
+          };
+        }
+        const chain = [prev, ...service.getAncestors(prev)];
+        const atLevel = wanted => chain[prevLevel - wanted] || null;
+        if (targetLevel <= 0) {
+          return {
+            parent: null,
+            insertAfter: atLevel(0),
+            mode: "slot",
+            slotRow: prev,
+            slotEdge: "after",
+            targetLevel: 0,
+          };
+        }
+        const parent = atLevel(targetLevel - 1);
+        if (!parent || movingSet.has(parent)) {
+          return null;
+        }
+        return {
+          parent,
+          insertAfter: atLevel(targetLevel),
+          mode: "slot",
+          slotRow: prev,
+          slotEdge: "after",
+          targetLevel,
+        };
+      };
+
+      const minLevel = next ? service.getLevel(next) : 0;
+      for (let candidateLevel = level; candidateLevel >= minLevel; candidateLevel--) {
+        const result = buildResult(candidateLevel);
+        if (result && canAttachTo(result.parent)) {
+          return result;
+        }
       }
-      const parent = atLevel(level - 1);
-      if (!parent || movingSet.has(parent)) {
-        return null;
-      }
-      return { parent, insertAfter: atLevel(level) };
+      return buildResult(minLevel);
     },
 
     _applyPlacement(draggedTab, placement) {
@@ -560,14 +636,18 @@ function createTreeTabsController(window) {
       ) {
         return null;
       }
-      const movingSet = this._getMovingSet(logicalTab, state);
+      const service = this._getService(tabContainer);
+      const ignoreSubtreeHeight = !!(event?.ctrlKey || event?.altKey);
+      const movingSet = this._getMovingSet(logicalTab, state, event);
       const selectionRoots = state?.multiselectRoots?.length
         ? state.multiselectRoots
         : logicalTab._dragData?.treeSelection?.roots || [logicalTab];
       for (const tab of window.gBrowser.tabs) {
         if (
           !this._isPlacementCandidate(tab, movingSet) ||
-          !selectionRoots.every(root => lazy.TabIsolation.canShareTree(root, tab))
+          !selectionRoots.every(root =>
+            service.canAttachTab(root, tab, { ignoreSubtreeHeight })
+          )
         ) {
           continue;
         }
@@ -695,7 +775,7 @@ function createTreeTabsController(window) {
       ) {
         return null;
       }
-      const movingSet = this._getMovingSet(logicalTab, state);
+      const movingSet = this._getMovingSet(logicalTab, state, event);
       const parent = this.getAttachTarget(
         tabContainer,
         event,
@@ -706,17 +786,22 @@ function createTreeTabsController(window) {
         const swapParentToDescendant = service
           .getAncestors(parent)
           .includes(logicalTab);
+        const insertAtTop = this._shouldInsertDroppedAtTop();
         return {
           parent,
           swapParentToDescendant,
-          insertAfter:
-            service
-              .getChildren(parent)
-              .findLast(
-                tab =>
-                  tab != logicalTab &&
-                  (swapParentToDescendant || !movingSet.has(tab))
-              ) || null,
+          mode: "attach",
+          targetLevel:
+            service.getLevel(parent) + (swapParentToDescendant ? 0 : 1),
+          insertAfter: insertAtTop
+            ? null
+            : service
+                .getChildren(parent)
+                .findLast(
+                  tab =>
+                    tab != logicalTab &&
+                    (swapParentToDescendant || !movingSet.has(tab))
+                ) || null,
         };
       }
 
@@ -940,14 +1025,17 @@ function createTreeTabsController(window) {
           ? this._getDescendantSwapTarget(tabContainer, event, draggedTab)
           : null;
       if (swapTarget) {
+        const insertAtTop = this._shouldInsertDroppedAtTop();
         state.movingTabs = [logicalDraggedTab.splitview || logicalDraggedTab];
         state.placement = {
           parent: swapTarget,
           swapParentToDescendant: true,
-          insertAfter:
-            sourceService
-              .getChildren(swapTarget)
-              .findLast(tab => tab != logicalDraggedTab) || null,
+          mode: "attach",
+          insertAfter: insertAtTop
+            ? null
+            : sourceService
+                .getChildren(swapTarget)
+                .findLast(tab => tab != logicalDraggedTab) || null,
         };
         if (dragData) {
           dragData.dropElement = swapTarget.splitview || swapTarget;
@@ -1397,6 +1485,7 @@ function createTreeTabsController(window) {
 
       Services.prefs.addObserver(PREF_ENABLED, this);
       Services.prefs.addObserver(PREF_INDENT_PX, this);
+      Services.prefs.addObserver(PREF_MAX_VISUAL_INDENT_LEVEL, this);
       Services.prefs.addObserver(PREF_STICKY_ACTIVE_TAB, this);
       Services.obs.addObserver(this, "tree-tabs-attached");
       Services.obs.addObserver(this, "tree-tabs-detached");
@@ -1510,6 +1599,7 @@ function createTreeTabsController(window) {
 
       Services.prefs.removeObserver(PREF_ENABLED, this);
       Services.prefs.removeObserver(PREF_INDENT_PX, this);
+      Services.prefs.removeObserver(PREF_MAX_VISUAL_INDENT_LEVEL, this);
       Services.prefs.removeObserver(PREF_STICKY_ACTIVE_TAB, this);
       Services.obs.removeObserver(this, "tree-tabs-attached");
       Services.obs.removeObserver(this, "tree-tabs-detached");
@@ -2046,7 +2136,10 @@ function createTreeTabsController(window) {
       if (topic == "nsPref:changed") {
         if (data == PREF_ENABLED) {
           this._updateEnabledState();
-        } else if (data == PREF_INDENT_PX && this._isEnabled()) {
+        } else if (
+          (data == PREF_INDENT_PX || data == PREF_MAX_VISUAL_INDENT_LEVEL) &&
+          this._isEnabled()
+        ) {
           this._updateAllTabs();
         } else if (data == PREF_STICKY_ACTIVE_TAB && this._isEnabled()) {
           this._updateHiddenTabs();
@@ -3887,7 +3980,15 @@ function createTreeTabsController(window) {
       this._lastObservedBoxWidth = Math.round(containerWidth);
       const minTabContentWidth = 120;
       const maxIndent = Math.max(0, containerWidth - minTabContentWidth);
-      const maxVisualLevel = Math.floor(maxIndent / indentPx);
+      const widthVisualCap = Math.floor(maxIndent / indentPx);
+      const prefVisualCap = Services.prefs.getIntPref(
+        PREF_MAX_VISUAL_INDENT_LEVEL,
+        -1
+      );
+      const maxVisualLevel =
+        prefVisualCap >= 0
+          ? Math.min(widthVisualCap, prefVisualCap)
+          : widthVisualCap;
       const tabs = window.gBrowser.tabs;
       const snapshot = this._buildTreeRenderSnapshot(tabs);
       for (const tab of tabs) {
@@ -3912,14 +4013,20 @@ function createTreeTabsController(window) {
       const level = snapshot
         ? (snapshot.levelByTab.get(tab) ?? 0)
         : lazy.TreeTabsService.getLevel(tab);
-      const maxLevel =
-        maxVisualLevel ??
-        Math.floor(
+      let maxLevel = maxVisualLevel;
+      if (maxLevel == null) {
+        const widthCap = Math.floor(
           Math.max(
             0,
             (this._verticalTabsBox?.getBoundingClientRect().width || 250) - 120
           ) / (indentPx ?? Services.prefs.getIntPref(PREF_INDENT_PX, 16))
         );
+        const prefCap = Services.prefs.getIntPref(
+          PREF_MAX_VISUAL_INDENT_LEVEL,
+          -1
+        );
+        maxLevel = prefCap >= 0 ? Math.min(widthCap, prefCap) : widthCap;
+      }
       const clampedLevel = Math.min(level, maxLevel);
       setAttrIfChanged(tab, "data-tree-level", level);
       setStylePropIfChanged(tab, "--tree-level", clampedLevel);
@@ -4375,6 +4482,8 @@ function createTreeTabsController(window) {
       tab.querySelector(".tab-content")?.removeAttribute("data-tree-counter");
       tab.removeAttribute("data-tree-hidden");
       tab.removeAttribute("data-tree-drop-target");
+      tab.removeAttribute("data-tree-drop-position");
+      tab.style.removeProperty("--tree-drop-level");
       tab.removeAttribute("data-tree-has-sound-member");
       tab.removeAttribute("data-tree-has-muted-member");
       delete tab._treeDescendantsTooltip;
@@ -4438,6 +4547,24 @@ function createTreeTabsController(window) {
           ? "swap"
           : "child";
         this._dropTargetTab = parent;
+      }
+
+      const slotRow =
+        placement?.mode == "slot" && placement.slotRow?.isConnected
+          ? placement.slotRow
+          : null;
+      if (this._dropSlotTab && this._dropSlotTab != slotRow) {
+        this._dropSlotTab.removeAttribute("data-tree-drop-position");
+        this._dropSlotTab.style.removeProperty("--tree-drop-level");
+        this._dropSlotTab = null;
+      }
+      if (slotRow && placement.slotEdge) {
+        slotRow.dataset.treeDropPosition = placement.slotEdge;
+        slotRow.style.setProperty(
+          "--tree-drop-level",
+          String(placement.targetLevel ?? 0)
+        );
+        this._dropSlotTab = slotRow;
       }
       if (hoverTab) {
         this._scheduleDragHoverExpand(hoverTab);
@@ -4563,6 +4690,11 @@ function createTreeTabsController(window) {
       if (this._dropTargetTab) {
         this._dropTargetTab.removeAttribute("data-tree-drop-target");
         this._dropTargetTab = null;
+      }
+      if (this._dropSlotTab) {
+        this._dropSlotTab.removeAttribute("data-tree-drop-position");
+        this._dropSlotTab.style.removeProperty("--tree-drop-level");
+        this._dropSlotTab = null;
       }
       this._cancelDragHoverExpand();
       this._cancelGroupHoverExpand();

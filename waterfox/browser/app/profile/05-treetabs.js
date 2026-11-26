@@ -38,6 +38,8 @@ pref("browser.tabs.verticalTabs.tree.expandNativeGroupOnTreeExpand", true);
 
 // Deepest nesting level allowed, -1 for no limit.
 pref("browser.tabs.verticalTabs.tree.maxDepth", -1);
+// Maximum visual indentation level (does not block logical nesting), -1 for no cap.
+pref("browser.tabs.verticalTabs.tree.maxVisualIndentLevel", -1);
 
 // Double click on a tab: 0 collapse or expand, 1 close the tree, 2 nothing.
 pref("browser.tabs.verticalTabs.tree.doubleClickBehavior", 0);
@@ -48,3 +50,11 @@ pref("browser.tabs.verticalTabs.tree.indentPx", 16);
 // Dropping a parent tab onto one of its own descendants promotes its children
 // and attaches only the dragged parent under that descendant (#4360).
 pref("browser.tabs.verticalTabs.tree.moveSoloTabOnDropParentToDescendant", true);
+
+// Where a tab dropped onto another tab is inserted among its children:
+// 0 first child, 1 last child.
+pref("browser.tabs.verticalTabs.tree.insertDroppedTabsAt", 1);
+
+// Keep vertical tree rows stationary during drag instead of sliding them out
+// of the way while relying on the indented drop-line and target outline.
+pref("browser.tabs.verticalTabs.tree.drag.stationaryStrip", false);
