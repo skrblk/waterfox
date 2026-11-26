@@ -82,11 +82,13 @@ prompts can temporarily display their origin in place of a custom name.
 
 In vertical tree tabs, **Stick Tab to Edges** keeps the tab visible when its
 ordinary position scrolls above or below the viewport. Several sticky tabs stack
-at the corresponding edge, reserve scroll padding so scrolled-to rows are not
-hidden behind the stack, and display a distinct accent border and indicator on
-manually stuck tabs. This preserves their positions and relationships in the
-tree; it does not pin or reorder them. **Unstick Tab from Edges** restores
-ordinary scrolling.
+at the corresponding edge over an opaque full-strip backdrop (including leading
+tree and group indentation gutters), draw a single divider along the stack edge
+facing scrolled content, reserve scroll padding so scrolled-to rows are not
+hidden behind the stack, and display a subtle accent outline and pin indicator on
+manually stuck tabs without shifting close buttons. This preserves their
+positions and relationships in the tree; it does not pin or reorder them.
+**Unstick Tab from Edges** restores ordinary scrolling.
 
 Collapsed descendants stay hidden. Native pinned tabs use the pinned area.
 Switching to horizontal tabs retains the sticky choices for the next time
