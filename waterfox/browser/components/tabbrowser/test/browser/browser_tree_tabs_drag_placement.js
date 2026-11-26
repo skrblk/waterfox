@@ -943,3 +943,145 @@ add_task(
     });
   }
 );
+
+add_task(
+  async function test_drop_slot_indicator_insert_at_top_stationary_and_maxdepth_preview() {
+    await withTreeDragFixture(async add => {
+      const parent = add("slot-parent");
+      const first = add("slot-first", parent);
+      const second = add("slot-second", parent);
+      const moving = add("slot-moving");
+
+      // 1. Edge-gap drop shows indented drop-slot indicator and clears on drop.
+      await dragTreeTab(moving, first, {
+        edge: "before",
+        checkDrag() {
+          is(
+            parent.dataset.treeDropPosition,
+            "after",
+            "Edge gap sets data-tree-drop-position on the anchor row"
+          );
+          is(
+            parent.style.getPropertyValue("--tree-drop-level"),
+            "1",
+            "Drop-slot line is indented to the exact target depth"
+          );
+        },
+      });
+      ok(
+        !parent.hasAttribute("data-tree-drop-position"),
+        "Drop-slot indicator clears after drop"
+      );
+      Assert.deepEqual(
+        gBrowser.TreeTabsService.getChildren(parent),
+        [moving, first, second],
+        "Moving tab landed as first child in the previewed slot"
+      );
+
+      // 2. insertDroppedTabsAt = 0 inserts dropped tab as first child.
+      const newcomer = add("slot-newcomer");
+      Services.prefs.setIntPref(
+        "browser.tabs.verticalTabs.tree.insertDroppedTabsAt",
+        0
+      );
+      try {
+        await dragTreeTab(newcomer, parent, { edge: "center" });
+        Assert.deepEqual(
+          gBrowser.TreeTabsService.getChildren(parent),
+          [newcomer, moving, first, second],
+          "insertDroppedTabsAt = 0 attaches as first child"
+        );
+      } finally {
+        Services.prefs.clearUserPref(
+          "browser.tabs.verticalTabs.tree.insertDroppedTabsAt"
+        );
+      }
+
+      // 3. Stationary strip mode keeps non-dragged rows unshifted during drag.
+      Services.prefs.setBoolPref(
+        "browser.tabs.verticalTabs.tree.drag.stationaryStrip",
+        true
+      );
+      try {
+        await dragTreeTab(second, first, {
+          edge: "before",
+          checkDrag() {
+            is(
+              new DOMMatrixReadOnly(window.getComputedStyle(first).transform)
+                .m42,
+              0,
+              "Stationary strip mode keeps target rows unshifted during drag"
+            );
+          },
+        });
+        Assert.deepEqual(
+          gBrowser.TreeTabsService.getChildren(parent),
+          [newcomer, moving, second, first],
+          "Stationary strip drag still commits the exact reordered slot"
+        );
+      } finally {
+        Services.prefs.clearUserPref(
+          "browser.tabs.verticalTabs.tree.drag.stationaryStrip"
+        );
+      }
+
+      // 4. Preview respects maxDepth (including moving subtree height).
+      const deepParent = add("depth-parent");
+      const deepChild = add("depth-child", deepParent);
+      const branchRoot = add("branch-root");
+      const branchLeaf = add("branch-leaf", branchRoot);
+      Services.prefs.setIntPref("browser.tabs.verticalTabs.tree.maxDepth", 2);
+      try {
+        await dragTreeTab(branchRoot, deepChild, {
+          edge: "center",
+          checkDrag() {
+            isnot(
+              deepChild.dataset.treeDropTarget,
+              "child",
+              "Preview does not outline a parent that would exceed maxDepth"
+            );
+          },
+        });
+        isnot(
+          getTreeParent(branchRoot),
+          deepChild,
+          "Attachment exceeding maxDepth is rejected consistently"
+        );
+        is(
+          getTreeParent(branchLeaf),
+          branchRoot,
+          "Rejected branch keeps its child"
+        );
+      } finally {
+        Services.prefs.clearUserPref("browser.tabs.verticalTabs.tree.maxDepth");
+      }
+
+      // 5. maxVisualIndentLevel caps visual indentation without blocking logical nesting.
+      Services.prefs.setIntPref(
+        "browser.tabs.verticalTabs.tree.maxVisualIndentLevel",
+        1
+      );
+      try {
+        ok(
+          gBrowser.TreeTabsService.attachTab(branchRoot, deepChild),
+          "Logical nesting deeper than maxVisualIndentLevel is still allowed"
+        );
+        await waitForTreeUpdate();
+        is(
+          gBrowser.TreeTabsService.getLevel(branchLeaf),
+          3,
+          "Logical depth reaches level 3"
+        );
+        is(
+          branchLeaf.style.getPropertyValue("--tree-level"),
+          "1",
+          "Visual indentation is capped at maxVisualIndentLevel"
+        );
+      } finally {
+        Services.prefs.clearUserPref(
+          "browser.tabs.verticalTabs.tree.maxVisualIndentLevel"
+        );
+      }
+    });
+  }
+);

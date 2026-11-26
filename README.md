@@ -15,6 +15,17 @@ release. [Releases](https://github.com/skrblk/waterfox/releases) of this fork ar
 named after the upstream release they are built on plus a letter, and carry the
 changes as a patch series.
 
+- **Tree-tab drag previews show exact drop slots, respect depth limits, and fix 6.6 migration.**
+  Edge-gap drags draw an indented insertion line at the exact target depth,
+  require a full indent step before horizontal depth shifts, validate
+  `maxDepth` and `Ctrl`/`Alt` solo moves during preview, and add preferences
+  for first- vs. last-child drop insertion
+  (`browser.tabs.verticalTabs.tree.insertDroppedTabsAt`), stationary-strip
+  dragging (`browser.tabs.verticalTabs.tree.drag.stationaryStrip`), and
+  visual-only indentation caps
+  (`browser.tabs.verticalTabs.tree.maxVisualIndentLevel`). Legacy 6.6 migration
+  now translates `treeDoubleClickBehavior` by meaning and maps `maxTreeLevel`
+  to the visual cap rather than hard structural `maxDepth`.
 - **Parent tabs can be swapped under their own descendants by dragging.**
   Dragging a parent tab onto the body of a child or deeper descendant in
   vertical tree tabs previews a swap target, promotes the parent's children in

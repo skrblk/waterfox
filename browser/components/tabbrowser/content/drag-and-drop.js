@@ -2696,12 +2696,16 @@
       dragData.animDropElementIndex = newDropElementIndex;
 
       // Shift background tabs to leave a gap where the dragged tab
-      // would currently be dropped.
+      // would currently be dropped, unless stationary tree drag mode is active.
+      const stationaryTreeStrip =
+        window.TreeTabsDnD?.isStationaryStripEnabled?.(this._tabbrowserTabs);
       for (let item of tabs) {
         if (item == draggedTab) {
           continue;
         }
-        let shift = getTabShift(item, newDropElementIndex);
+        let shift = stationaryTreeStrip
+          ? 0
+          : getTabShift(item, newDropElementIndex);
         let transform = shift ? `${translateAxis}(${shift}px)` : "";
         item = elementToMove(item);
         item.style.transform = transform;
