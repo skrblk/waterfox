@@ -97,6 +97,22 @@ const TREE_CONTEXT_MENU = {
       l10nId: "waterfox-tab-context-stick-to-edges",
     },
     {
+      id: "context_outdentTree",
+      l10nId: "waterfox-tab-context-outdent-tree",
+    },
+    {
+      id: "context_indentTree",
+      l10nId: "waterfox-tab-context-indent-tree",
+    },
+    {
+      id: "context_flattenTree",
+      l10nId: "waterfox-tab-context-flatten-tree",
+    },
+    {
+      id: "context_groupTabsUnderNewGroupTab",
+      l10nId: "waterfox-tab-context-group-under-new-group-tab",
+    },
+    {
       id: "context_reloadTree",
       l10nId: "waterfox-tab-context-reload-tree",
     },
@@ -4849,6 +4865,12 @@ function createTreeTabsController(window) {
             : "waterfox-tab-context-stick-to-edges"
       );
       contextSticky.hidden = false;
+      const contextOutdentTree = document.getElementById("context_outdentTree");
+      const contextIndentTree = document.getElementById("context_indentTree");
+      const contextFlattenTree = document.getElementById("context_flattenTree");
+      const contextGroupUnderNewGroupTab = document.getElementById(
+        "context_groupTabsUnderNewGroupTab"
+      );
       const contextToggleMuteTree = document.getElementById(
         "context_toggleMuteTree"
       );
@@ -4906,6 +4928,36 @@ function createTreeTabsController(window) {
         if (hasAnyTree && hasAnyCollapsed) {
           break;
         }
+      }
+
+      const getPrecedingSibling = tab => {
+        const parent = treeService.getParent(tab);
+        const siblings = parent
+          ? treeService.getChildren(parent)
+          : treeService
+              .getRootTabs(window)
+              .filter(
+                root => !root.pinned && this._getLogicalTreeTab(root) == root
+              );
+        const idx = siblings.indexOf(tab);
+        return idx > 0 ? siblings[idx - 1] : null;
+      };
+      if (contextOutdentTree) {
+        contextOutdentTree.hidden = !contextRoots.some(
+          root => treeService.getParent(root) != null
+        );
+      }
+      if (contextIndentTree) {
+        contextIndentTree.hidden = !contextRoots.some(root => {
+          const prev = getPrecedingSibling(root);
+          return !!prev && treeService.canAttachTab(root, prev);
+        });
+      }
+      if (contextFlattenTree) {
+        contextFlattenTree.hidden = !hasDescendants;
+      }
+      if (contextGroupUnderNewGroupTab) {
+        contextGroupUnderNewGroupTab.hidden = !contextRoots.length;
       }
 
       contextReloadTree.hidden = false;
@@ -4994,6 +5046,133 @@ function createTreeTabsController(window) {
             )) {
               treeService.setSticky(tab, sticky);
               lazy.TreeTabsStore.saveTabState(tab);
+            }
+            break;
+          }
+          case "context_outdentTree": {
+            let changed = false;
+            for (const root of [...contextRoots].reverse()) {
+              const parent = treeService.getParent(root);
+              if (!parent) {
+                continue;
+              }
+              const grandparent = treeService.getParent(parent);
+              if (grandparent) {
+                if (
+                  treeService.attachTab(root, grandparent, {
+                    insertAfter: parent,
+                  })
+                ) {
+                  TreeTabsDnD._syncSubtreeStripPosition(root);
+                  changed = true;
+                }
+              } else {
+                treeService.detachTab(root);
+                const roots = treeService.getRootTabs(window);
+                const parentIdx = roots.indexOf(parent);
+                const currentIdx = roots.indexOf(root);
+                if (parentIdx >= 0) {
+                  let targetIdx = parentIdx + 1;
+                  if (currentIdx >= 0 && currentIdx < targetIdx) {
+                    targetIdx -= 1;
+                  }
+                  treeService.moveTabSubtree(root, targetIdx);
+                }
+                TreeTabsDnD._syncSubtreeStripPosition(root);
+                changed = true;
+              }
+            }
+            if (changed) {
+              Services.obs.notifyObservers(
+                { wrappedJSObject: { window } },
+                "tree-tabs-structure-changed"
+              );
+            }
+            break;
+          }
+          case "context_indentTree": {
+            let changed = false;
+            for (const root of contextRoots) {
+              const parent = treeService.getParent(root);
+              const siblings = parent
+                ? treeService.getChildren(parent)
+                : treeService
+                    .getRootTabs(window)
+                    .filter(
+                      candidate =>
+                        !candidate.pinned &&
+                        this._getLogicalTreeTab(candidate) == candidate
+                    );
+              const idx = siblings.indexOf(root);
+              const prev = idx > 0 ? siblings[idx - 1] : null;
+              if (prev && treeService.attachTab(root, prev)) {
+                TreeTabsDnD._syncSubtreeStripPosition(root);
+                changed = true;
+              }
+            }
+            if (changed) {
+              Services.obs.notifyObservers(
+                { wrappedJSObject: { window } },
+                "tree-tabs-structure-changed"
+              );
+            }
+            break;
+          }
+          case "context_flattenTree": {
+            let changed = false;
+            for (const root of contextRoots) {
+              const descendants = treeService.getDescendants(root);
+              if (!descendants.length) {
+                continue;
+              }
+              treeService.expandSubtree(root);
+              const targetParent = treeService.getParent(root);
+              let anchor = root;
+              for (const desc of descendants) {
+                treeService.expandSubtree(desc);
+                if (targetParent) {
+                  treeService.attachTab(desc, targetParent, {
+                    insertAfter: anchor,
+                    suppressAutoExpand: true,
+                  });
+                } else {
+                  treeService.detachTab(desc);
+                  const roots = treeService.getRootTabs(window);
+                  const anchorIdx = roots.indexOf(anchor);
+                  const currentIdx = roots.indexOf(desc);
+                  if (anchorIdx >= 0) {
+                    let targetIdx = anchorIdx + 1;
+                    if (currentIdx >= 0 && currentIdx < targetIdx) {
+                      targetIdx -= 1;
+                    }
+                    treeService.moveTabSubtree(desc, targetIdx);
+                  }
+                }
+                TreeTabsDnD._syncSubtreeStripPosition(desc);
+                anchor = desc;
+                changed = true;
+              }
+            }
+            if (changed) {
+              Services.obs.notifyObservers(
+                { wrappedJSObject: { window } },
+                "tree-tabs-structure-changed"
+              );
+            }
+            break;
+          }
+          case "context_groupTabsUnderNewGroupTab": {
+            const groupTab = lazy.TreeTabsGroups.groupTabs(
+              window,
+              contextRoots,
+              { temporary: false }
+            );
+            if (groupTab) {
+              TreeTabsDnD._syncSubtreeStripPosition(groupTab);
+              Services.obs.notifyObservers(
+                { wrappedJSObject: { window } },
+                "tree-tabs-structure-changed"
+              );
             }
             break;
           }
