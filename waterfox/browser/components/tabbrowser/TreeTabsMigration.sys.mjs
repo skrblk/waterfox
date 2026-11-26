@@ -131,9 +131,12 @@ function migratePrefs() {
       newKey: "browser.tabs.verticalTabs.tree.autoExpand.onAttach",
       type: "bool",
     },
+    // TST treeDoubleClickBehavior: 0 nothing, 1 toggle collapsed, 3 close,
+    // 4 toggle sticky. Native doubleClickBehavior: 0 toggle, 1 close, 2 nothing.
     "browser.sidebar.treeDoubleClickBehavior": {
       newKey: "browser.tabs.verticalTabs.tree.doubleClickBehavior",
       type: "int",
+      valueMap: { 0: 2, 1: 0, 3: 1, 4: 2 },
     },
     "browser.sidebar.stickyActiveTab": {
       newKey: "browser.tabs.verticalTabs.tree.sticky.activeTab",
@@ -154,8 +157,9 @@ function migratePrefs() {
       type: "int",
       valueMap: { 0: 1, 1: 3, 2: 2, 3: 0, 4: 3, 5: 4, 6: 1 },
     },
+    // TST maxTreeLevel capped visual indentation only, not logical nesting.
     "browser.sidebar.maxTreeLevel": {
-      newKey: "browser.tabs.verticalTabs.tree.maxDepth",
+      newKey: "browser.tabs.verticalTabs.tree.maxVisualIndentLevel",
       type: "int",
     },
   };

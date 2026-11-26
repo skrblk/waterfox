@@ -202,8 +202,8 @@ add_task(function test_migrate_prefs_copies_known_old_values() {
     Services.prefs.getIntPref(
       "browser.tabs.verticalTabs.tree.doubleClickBehavior"
     ),
-    1,
-    "doubleClickBehavior migrated"
+    0,
+    "doubleClickBehavior old toggle-collapse (1) maps to native toggle (0)"
   );
   Assert.equal(
     Services.prefs.getBoolPref(
@@ -220,9 +220,16 @@ add_task(function test_migrate_prefs_copies_known_old_values() {
     "closeParentBehavior old promote-first value maps to 0"
   );
   Assert.equal(
-    Services.prefs.getIntPref("browser.tabs.verticalTabs.tree.maxDepth"),
+    Services.prefs.getIntPref(
+      "browser.tabs.verticalTabs.tree.maxVisualIndentLevel"
+    ),
     8,
-    "maxDepth migrated"
+    "maxTreeLevel migrates to visual indent cap instead of hard maxDepth"
+  );
+  Assert.equal(
+    Services.prefs.prefHasUserValue("browser.tabs.verticalTabs.tree.maxDepth"),
+    false,
+    "hard maxDepth is not restricted by legacy visual maxTreeLevel"
   );
   Assert.equal(
     Services.prefs.getIntPref(TREE_PREF_AUTO_ATTACH),
