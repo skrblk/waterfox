@@ -33,6 +33,12 @@ selects first (`0`) vs. last (`1`) child insertion on drop,
 stationary during drag, and `browser.tabs.verticalTabs.tree.maxVisualIndentLevel`
 caps visual indentation without blocking logical tree depth.
 
+The vertical tree tab context menu also provides direct structural commands:
+**Promote Tab Up One Level**, **Indent Under Previous Tab**, **Flatten Tree**
+(which works on both root and non-root subtrees for partial flattening), and
+**Attach Under New Group Tab** (wrapping the tab or selected branches under a
+new permanent internal `TreeTabsGroups` tab).
+
 ## Colored group membership and rules
 
 The tab-group menu provides two independent group properties:
