@@ -836,3 +836,110 @@ add_task(
     });
   }
 );
+
+add_task(
+  async function test_drop_parent_onto_descendant_swaps_and_promotes_children() {
+    await withTreeDragFixture(async add => {
+      const before = add("swap-before");
+      const parent = add("swap-parent");
+      const firstChild = add("swap-first-child", parent);
+      const secondChild = add("swap-second-child", parent);
+      const grandchild = add("swap-grandchild", secondChild);
+      const after = add("swap-after");
+
+      // Direct child swap with sibling preservation: drag parent onto secondChild.
+      await dragTreeTab(parent, secondChild, {
+        edge: "center",
+        checkDrag(data) {
+          is(
+            data.dropElement,
+            secondChild,
+            "Native drag targets the descendant row"
+          );
+          is(
+            secondChild.dataset.treeDropTarget,
+            "swap",
+            "Hovering a parent over its descendant previews swap mode"
+          );
+        },
+      });
+
+      is(getTreeParent(firstChild), null, "First child is promoted to root");
+      is(
+        getTreeParent(secondChild),
+        null,
+        "Target descendant is promoted to root"
+      );
+      is(
+        getTreeParent(grandchild),
+        secondChild,
+        "Descendant keeps its own child"
+      );
+      is(
+        getTreeParent(parent),
+        secondChild,
+        "Former parent becomes a child of the target descendant"
+      );
+      Assert.deepEqual(
+        gBrowser.TreeTabsService.getChildren(secondChild),
+        [grandchild, parent],
+        "Former parent appends beneath the target descendant's existing children"
+      );
+      assertTreeDragOrder(
+        [before, firstChild, secondChild, grandchild, parent, after],
+        "Strip order stays in preorder after parent-to-descendant swap"
+      );
+
+      // Deeper descendant swap: secondChild -> grandchild -> (none), now drag secondChild onto grandchild.
+      await dragTreeTab(secondChild, grandchild, {
+        edge: "center",
+        checkDrag() {
+          is(
+            grandchild.dataset.treeDropTarget,
+            "swap",
+            "Dragging onto a child previews swap"
+          );
+        },
+      });
+      is(getTreeParent(grandchild), null, "Grandchild promotes to root");
+      is(getTreeParent(parent), null, "Former sibling promotes alongside it");
+      is(
+        getTreeParent(secondChild),
+        grandchild,
+        "Former parent attaches under grandchild"
+      );
+
+      // Disabling the pref turns parent-onto-descendant drop into a safe no-op.
+      Services.prefs.setBoolPref(
+        "browser.tabs.verticalTabs.tree.moveSoloTabOnDropParentToDescendant",
+        false
+      );
+      try {
+        await dragTreeTab(grandchild, secondChild, {
+          edge: "center",
+          checkDrag() {
+            isnot(
+              secondChild.dataset.treeDropTarget,
+              "swap",
+              "Swap preview is disabled when the pref is false"
+            );
+          },
+        });
+        is(
+          getTreeParent(grandchild),
+          null,
+          "Parent stays root when swap pref is disabled"
+        );
+        is(
+          getTreeParent(secondChild),
+          grandchild,
+          "Child stays attached when swap pref is disabled"
+        );
+      } finally {
+        Services.prefs.clearUserPref(
+          "browser.tabs.verticalTabs.tree.moveSoloTabOnDropParentToDescendant"
+        );
+      }
+    });
+  }
+);
