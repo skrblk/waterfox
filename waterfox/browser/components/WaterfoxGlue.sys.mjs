@@ -14,6 +14,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   TabGrouping: "resource:///modules/TabGrouping.sys.mjs",
   TreeTabsStore: "resource:///modules/TreeTabsStore.sys.mjs",
   TreeTabsUI: "resource:///modules/TreeTabsUI.sys.mjs",
+  TreeTabsWorkspaces: "resource:///modules/TreeTabsWorkspaces.sys.mjs",
   UICustomizations: "resource:///modules/UICustomizations.sys.mjs",
   WaterfoxBlockerExtensionDetector:
     "resource:///modules/WaterfoxBlockerExtensionDetector.sys.mjs",
@@ -144,6 +145,7 @@ export const WaterfoxGlue = {
         lazy.TabGrouping.onWindowOpened(subject);
         lazy.UICustomizations.onWindowOpened(subject);
         lazy.TreeTabsUI.onWindowOpened(subject);
+        lazy.TreeTabsWorkspaces.onWindowOpened(subject);
         break;
     }
   },

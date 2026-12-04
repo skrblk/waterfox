@@ -15,6 +15,11 @@ release. [Releases](https://github.com/skrblk/waterfox/releases) of this fork ar
 named after the upstream release they are built on plus a letter, and carry the
 changes as a patch series.
 
+- **Vertical tree tabs include a horizontal workspace strip.** Create, rename,
+  switch, merge, or close named workspaces inside a browser window without
+  closing inactive tab sets or pinned tabs, move a tab together with its tree
+  branch and group to another workspace, and keep each tab group within a single
+  workspace across window restoration.
 - **Tabs inherited into a group are visually distinguished from founding members.**
   Tabs that enter a group automatically through an opener or automatic new-tab
   grouping carry a group-tinted inset marker (`data-group-inherited`) in
