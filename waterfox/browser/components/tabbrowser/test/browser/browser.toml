@@ -122,3 +122,5 @@ tags = "vertical-tabs"
 ["browser_tree_tabs_sticky.js"]
 
 ["browser_tree_tabs_group_inherited.js"]
+
+["browser_tree_tabs_workspaces.js"]
