@@ -9,7 +9,7 @@
  *   Unique ID of the tab group.
  * @property {string} name
  *   User-defined name of the tab group.
- * @property {"blue"|"purple"|"cyan"|"orange"|"yellow"|"pink"|"green"|"gray"|"red"} color
+ * @property {"blue"|"purple"|"cyan"|"orange"|"yellow"|"pink"|"green"|"gray"|"red"|"teal"|"indigo"|"magenta"|"coral"|"lime"|"brown"|"slate"} color
  *   User-selected color name for the tab group's label/icons.
  * @property {boolean} collapsed
  *   Whether the tab group is collapsed or expanded in the tab strip.

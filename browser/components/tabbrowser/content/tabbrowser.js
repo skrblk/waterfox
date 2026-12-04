@@ -5219,6 +5219,9 @@
 
       const inheritedGroup = !skipGroupPolicy ? (logicalGroup ?? tabGroup) : null;
       if (inheritedGroup && tab.group === inheritedGroup) {
+        if (openerTab?.group === inheritedGroup) {
+          SessionStore.setCustomTabValue(tab, "waterfox-group-inherited", inheritedGroup.id);
+        }
         tab._initialGroupPolicyState = {
           group: inheritedGroup,
           initialSpec: uriString || "",

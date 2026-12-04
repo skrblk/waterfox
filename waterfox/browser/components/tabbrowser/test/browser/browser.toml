@@ -120,3 +120,5 @@ tags = "vertical-tabs"
 ["browser_tree_tabs_split_view.js"]
 
 ["browser_tree_tabs_sticky.js"]
+
+["browser_tree_tabs_workspaces.js"]

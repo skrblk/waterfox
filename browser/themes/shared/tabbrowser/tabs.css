@@ -132,6 +132,63 @@ tab-group[noncontiguous] {
   --tab-group-color-gray: #5e6a77;
   --tab-group-color-gray-invert: #99a6b4;
   --tab-group-color-gray-pale: #f2f9ff;
+  --tab-group-color-teal: #126d66;
+  --tab-group-color-teal-invert: #a1e4dc;
+  --tab-group-color-teal-pale: #e4f6f2;
+  --tab-group-color-indigo: #424a91;
+  --tab-group-color-indigo-invert: #adb4f1;
+  --tab-group-color-indigo-pale: #edf0ff;
+  --tab-group-color-magenta: #9a286f;
+  --tab-group-color-magenta-invert: #f2aad9;
+  --tab-group-color-magenta-pale: #fdebf6;
+  --tab-group-color-coral: #a74237;
+  --tab-group-color-coral-invert: #ffb6a7;
+  --tab-group-color-coral-pale: #fff0ea;
+  --tab-group-color-lime: #4b670b;
+  --tab-group-color-lime-invert: #cee77b;
+  --tab-group-color-lime-pale: #f3f8df;
+  --tab-group-color-brown: #755033;
+  --tab-group-color-brown-invert: #dfba96;
+  --tab-group-color-brown-pale: #f7ede3;
+  --tab-group-color-slate: #4b5864;
+  --tab-group-color-slate-invert: #bcc7d0;
+  --tab-group-color-slate-pale: #ecf1f5;
+
+  --tab-group-teal: light-dark(#126d66, #a1e4dc);
+  --tab-group-teal-hover: light-dark(#0d5a55, #86d5cb);
+  --tab-group-teal-invert: light-dark(#a1e4dc, #126d66);
+  --tab-group-teal-text: light-dark(white, #163b37);
+  --tab-group-teal-text-invert: light-dark(#163b37, white);
+  --tab-group-indigo: light-dark(#424a91, #adb4f1);
+  --tab-group-indigo-hover: light-dark(#353d7a, #9aa3e8);
+  --tab-group-indigo-invert: light-dark(#adb4f1, #424a91);
+  --tab-group-indigo-text: light-dark(white, #242a5d);
+  --tab-group-indigo-text-invert: light-dark(#242a5d, white);
+  --tab-group-magenta: light-dark(#9a286f, #f2aad9);
+  --tab-group-magenta-hover: light-dark(#821d5d, #e994cb);
+  --tab-group-magenta-invert: light-dark(#f2aad9, #9a286f);
+  --tab-group-magenta-text: light-dark(white, #5c1745);
+  --tab-group-magenta-text-invert: light-dark(#5c1745, white);
+  --tab-group-coral: light-dark(#a74237, #ffb6a7);
+  --tab-group-coral-hover: light-dark(#8c3229, #f59f90);
+  --tab-group-coral-invert: light-dark(#ffb6a7, #a74237);
+  --tab-group-coral-text: light-dark(white, #62261f);
+  --tab-group-coral-text-invert: light-dark(#62261f, white);
+  --tab-group-lime: light-dark(#4b670b, #cee77b);
+  --tab-group-lime-hover: light-dark(#3e5607, #bddb65);
+  --tab-group-lime-invert: light-dark(#cee77b, #4b670b);
+  --tab-group-lime-text: light-dark(white, #293d05);
+  --tab-group-lime-text-invert: light-dark(#293d05, white);
+  --tab-group-brown: light-dark(#755033, #dfba96);
+  --tab-group-brown-hover: light-dark(#604128, #d2a985);
+  --tab-group-brown-invert: light-dark(#dfba96, #755033);
+  --tab-group-brown-text: light-dark(white, #442b1b);
+  --tab-group-brown-text-invert: light-dark(#442b1b, white);
+  --tab-group-slate: light-dark(#4b5864, #bcc7d0);
+  --tab-group-slate-hover: light-dark(#3b4751, #abb9c5);
+  --tab-group-slate-invert: light-dark(#bcc7d0, #4b5864);
+  --tab-group-slate-text: light-dark(white, #26323d);
+  --tab-group-slate-text-invert: light-dark(#26323d, white);
 
   --tab-group-label-text-dark: var(--color-gray-100);
   /* 5px of padding-block are adding to .tabbrowser-tab */
@@ -2165,8 +2222,8 @@ tab-group {
 
   .tab-group-editor-swatches {
     display: flex;
-    flex-flow: row nowrap;
-    justify-content: space-between;
+    flex-flow: row wrap;
+    gap: var(--space-small);
     margin: var(--panel-menuitem-margin);
     padding-block: var(--panel-menuitem-padding-block);
   }

@@ -5,6 +5,7 @@
 /* Default per level indent. The UI overrides this inline from the
    browser.tabs.verticalTabs.tree.indentPx pref when it updates the tabs. */
 #vertical-tabs[tree-tabs-enabled] {
+  flex-direction: column;
   --tree-indent-unit: 16px;
   --tree-twisty-size: var(--icon-size-xsmall);
   --tree-twisty-gap: var(--space-small);
@@ -35,6 +36,51 @@
         );
     }
   }
+}
+
+#vertical-tabs[tree-tabs-enabled] #waterfox-tree-workspaces {
+  display: flex;
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px;
+  border-block-end: 1px solid var(--border-color-deemphasized);
+  gap: 2px;
+}
+
+#waterfox-tree-workspaces[hidden] {
+  display: none !important;
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace-list {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace,
+#waterfox-tree-workspaces .waterfox-tree-workspace-add {
+  flex: 0 0 auto;
+  min-width: 24px;
+  max-width: 120px;
+  padding-inline: 6px;
+  border-radius: var(--border-radius-small);
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace[aria-pressed="true"] {
+  background-color: var(--tab-background-color-selected);
+  color: var(--tab-selected-textcolor);
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs {
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+#vertical-tabs[tree-tabs-enabled] tab-group[data-workspace-hidden] {
+  display: none;
 }
 
 /* Collapsed vertical tabs have no room for indentation or twisties. */
@@ -155,6 +201,16 @@
 
 #vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"][expanded] .tabbrowser-tab[data-tree-user-sticky]:is(:hover, [selected]) .tab-content::after {
   opacity: 0.78;
+}
+
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-group-inherited] .tab-background::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-inline-start: 2px solid light-dark(var(--tab-group-color), var(--tab-group-color-invert));
+  border-radius: inherit;
+  background-color: color-mix(in srgb, light-dark(var(--tab-group-color), var(--tab-group-color-invert)) 8%, transparent);
+  pointer-events: none;
 }
 
 /* Disclosure control */
