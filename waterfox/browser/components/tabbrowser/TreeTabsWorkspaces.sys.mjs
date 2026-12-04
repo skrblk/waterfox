@@ -52,6 +52,7 @@ class WorkspaceController {
     this.applying = false;
     this.pendingWorkspace = null;
     this.lastSelected = new Map();
+    this.creating = false;
     this.row = null;
     this.tabs = null;
     this.enabled = false;
@@ -331,29 +332,33 @@ class WorkspaceController {
   }
 
   async create() {
-    if (this.state.workspaces.length >= 100) {
+    if (this.creating || this.state.workspaces.length >= 100) {
       return;
     }
+    this.creating = true;
     const id = Services.uuid.generateUUID().toString();
-    const name = await this.window.document.l10n.formatValue(
-      "waterfox-tree-workspace-name",
-      { number: this.state.workspaces.length + 1 }
-    );
-    this.state.workspaces.push({
-      id,
-      name,
-    });
-    this.pendingWorkspace = id;
-    let tab;
     try {
-      tab = this.browser.addTab("about:newtab", {
+      const name = await this.window.document.l10n.formatValue(
+        "waterfox-tree-workspace-name",
+        { number: this.state.workspaces.length + 1 }
+      );
+      if (this.window.closed) {
+        return;
+      }
+      this.state.workspaces.push({ id, name });
+      this.pendingWorkspace = id;
+      const tab = this.browser.addTab("about:newtab", {
         triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
       });
+      lazy.SessionStore.setCustomTabValue(tab, TAB_KEY, id);
+      this.switchTo(id, tab);
+    } catch (error) {
+      this.state.workspaces = this.state.workspaces.filter(item => item.id != id);
+      Cu.reportError(error);
     } finally {
       this.pendingWorkspace = null;
+      this.creating = false;
     }
-    lazy.SessionStore.setCustomTabValue(tab, TAB_KEY, id);
-    this.switchTo(id, tab);
   }
 
   moveCurrentTab(id) {
