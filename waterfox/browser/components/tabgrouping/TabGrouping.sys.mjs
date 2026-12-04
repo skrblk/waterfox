@@ -7,6 +7,7 @@ const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   clearTimeout: "resource://gre/modules/Timer.sys.mjs",
   setTimeout: "resource://gre/modules/Timer.sys.mjs",
+  SessionStore: "resource:///modules/sessionstore/SessionStore.sys.mjs",
 });
 
 ChromeUtils.defineLazyGetter(lazy, "logger", () =>
@@ -247,6 +248,13 @@ export const TabGrouping = {
       this._log("Grouping new tab into the source group");
       gBrowser.moveTabToExistingGroup(newTab, sourceTab.group);
       this._applyPlacement(newTab, sourceTab, gBrowser);
+      if (newTab.group === sourceTab.group) {
+        lazy.SessionStore.setCustomTabValue(
+          newTab,
+          "waterfox-group-inherited",
+          sourceTab.group.id
+        );
+      }
       const win = newTab.documentGlobal;
       if (
         newTab.group === sourceTab.group &&

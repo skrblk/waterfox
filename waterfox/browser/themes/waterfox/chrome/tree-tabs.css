@@ -157,6 +157,16 @@
   opacity: 0.78;
 }
 
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-group-inherited] .tab-background::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-inline-start: 2px solid light-dark(var(--tab-group-color), var(--tab-group-color-invert));
+  border-radius: inherit;
+  background-color: color-mix(in srgb, light-dark(var(--tab-group-color), var(--tab-group-color-invert)) 8%, transparent);
+  pointer-events: none;
+}
+
 /* Disclosure control */
 .tab-tree-disclosure {
   display: none;
