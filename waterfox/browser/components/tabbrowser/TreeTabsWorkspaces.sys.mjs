@@ -167,10 +167,19 @@ class WorkspaceController {
         break;
       case "TabPinned":
       case "TabUnpinned":
-      case "TabGrouped":
       case "TabUngrouped":
       case "SSTabRestored":
         if (!this.restoring) {
+          this.window.setTimeout(() => this.apply(), 0);
+        }
+        break;
+      case "TabGrouped":
+        if (!this.restoring) {
+          const group = event.target.group;
+          const owner = group?.tabs.includes(this.browser.selectedTab)
+            ? this.browser.selectedTab
+            : group?.tabs[0];
+          this.normalizeGroup(group, this.membership(owner));
           this.window.setTimeout(() => this.apply(), 0);
         }
         break;
@@ -186,6 +195,17 @@ class WorkspaceController {
     }
     const id = lazy.SessionStore.getCustomTabValue(tab, TAB_KEY);
     return this.state.workspaces.some(item => item.id == id) ? id : "default";
+  }
+
+  normalizeGroup(group, id) {
+    if (!group || !this.state.workspaces.some(item => item.id == id)) {
+      return;
+    }
+    for (const tab of group.tabs) {
+      if (!tab.pinned && this.membership(tab) != id) {
+        lazy.SessionStore.setCustomTabValue(tab, TAB_KEY, id);
+      }
+    }
   }
 
   save() {
@@ -366,8 +386,16 @@ class WorkspaceController {
     if (!tab || tab.pinned || id == this.state.active) {
       return;
     }
-    const descendants = lazy.TreeTabsService.getDescendants(tab);
-    for (const member of [tab, ...descendants]) {
+    const members = new Set([tab]);
+    for (const member of members) {
+      for (const child of lazy.TreeTabsService.getDescendants(member)) {
+        members.add(child);
+      }
+      for (const grouped of member.group?.tabs || []) {
+        members.add(grouped);
+      }
+    }
+    for (const member of members) {
       if (!member.pinned) {
         lazy.SessionStore.setCustomTabValue(member, TAB_KEY, id);
       }
@@ -414,6 +442,12 @@ class WorkspaceController {
     }
     this.applying = true;
     try {
+      for (const group of this.browser.tabGroups) {
+        const first = group.tabs.find(tab => !tab.pinned);
+        if (first) {
+          this.normalizeGroup(group, this.membership(first));
+        }
+      }
       const available = tab =>
         !!tab &&
         this.browser.tabs.includes(tab) &&
