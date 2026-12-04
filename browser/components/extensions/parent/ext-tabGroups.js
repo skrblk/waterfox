@@ -10,6 +10,28 @@ ChromeUtils.defineESModuleGetters(this, {
 var { ExtensionError } = ExtensionUtils;
 
 const spellColour = color => (color === "grey" ? "gray" : color);
+const STANDARD_COLORS = new Set([
+  "blue",
+  "purple",
+  "cyan",
+  "orange",
+  "yellow",
+  "pink",
+  "green",
+  "gray",
+  "red",
+]);
+const EXTENDED_COLORS = new Map([
+  ["teal", "cyan"],
+  ["indigo", "blue"],
+  ["magenta", "pink"],
+  ["coral", "red"],
+  ["lime", "green"],
+  ["brown", "orange"],
+  ["slate", "gray"],
+]);
+const standardColor = color =>
+  EXTENDED_COLORS.get(color) || (STANDARD_COLORS.has(color) ? color : "gray");
 
 /**
  * Validates whether the tab group can move to the specified index.
@@ -78,7 +100,7 @@ this.tabGroups = class extends ExtensionAPIPersistent {
       .filter(
         group =>
           (collapsed == null || group.collapsed === collapsed) &&
-          (color == null || group.color === color) &&
+          (color == null || standardColor(group.color) === color) &&
           (title == null || glob.matches(group.name))
       );
   }
@@ -100,7 +122,10 @@ this.tabGroups = class extends ExtensionAPIPersistent {
     return {
       collapsed: !!group.collapsed,
       /** Internally we use "gray", but Chrome uses "grey" @see spellColour. */
-      color: group.color === "gray" ? "grey" : group.color,
+      color:
+        standardColor(group.color) === "gray"
+          ? "grey"
+          : standardColor(group.color),
       id: getExtTabGroupIdForInternalTabGroupId(group.id),
       title: group.name,
       windowId: windowTracker.getId(group.documentGlobal),

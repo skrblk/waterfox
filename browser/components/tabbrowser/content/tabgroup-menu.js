@@ -35,6 +35,13 @@
       "green",
       "gray",
       "red",
+      "teal",
+      "indigo",
+      "magenta",
+      "coral",
+      "lime",
+      "brown",
+      "slate",
     ];
 
     static MESSAGE_IDS = {
@@ -47,6 +54,13 @@
       green: "tab-group-editor-color-selector2-green",
       gray: "tab-group-editor-color-selector2-gray",
       red: "tab-group-editor-color-selector2-red",
+      teal: "tab-group-editor-color-selector2-teal",
+      indigo: "tab-group-editor-color-selector2-indigo",
+      magenta: "tab-group-editor-color-selector2-magenta",
+      coral: "tab-group-editor-color-selector2-coral",
+      lime: "tab-group-editor-color-selector2-lime",
+      brown: "tab-group-editor-color-selector2-brown",
+      slate: "tab-group-editor-color-selector2-slate",
     };
 
     static AI_ICON = "chrome://global/skin/icons/highlights.svg";

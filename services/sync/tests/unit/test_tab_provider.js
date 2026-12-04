@@ -57,3 +57,45 @@ add_task(async function test_getAllTabs() {
   ).tabs;
   equal(tabs[0].urlHistory[0], "http://foo.com/");
 });
+
+add_task(function test_group_colors_are_compatible_with_sync() {
+  const cases = [
+    ["teal", "cyan"],
+    ["indigo", "blue"],
+    ["magenta", "pink"],
+    ["coral", "red"],
+    ["lime", "green"],
+    ["brown", "orange"],
+    ["slate", "gray"],
+    ["gray", "gray"],
+    ["grey", "gray"],
+    ["#126d66", "cyan"],
+    ["#755033", "orange"],
+    ["#4b5864", "gray"],
+    ["#f00", "red"],
+    ["#00ff00", "green"],
+    ["rgb(0, 0, 255)", "blue"],
+    ["hsl(205 80% 40%)", "cyan"],
+    ["rebeccapurple", "purple"],
+    ["#808080", "gray"],
+    ["unknown", "gray"],
+  ];
+  const tabGroups = cases.map(([color], index) => ({
+    id: `group-${index}`,
+    label: `Group ${index}`,
+    color,
+    collapsed: false,
+  }));
+  const groups = TabProvider._collectReferencedTabGroups(
+    new Set(tabGroups.map(group => group.id)),
+    [{ gBrowser: { tabGroups } }]
+  );
+
+  cases.forEach(([input, expected], index) => {
+    equal(
+      groups.get(`group-${index}`).color,
+      expected,
+      `Mapped ${input} to nearest Sync group color`
+    );
+  });
+});
