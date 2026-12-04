@@ -23,6 +23,134 @@ import { BridgedEngine } from "resource://services-sync/bridged_engine.sys.mjs";
 
 const FAR_FUTURE = 4102405200000; // 2100/01/01
 
+const SYNC_GROUP_COLORS = new Set([
+  "blue",
+  "purple",
+  "cyan",
+  "orange",
+  "yellow",
+  "pink",
+  "green",
+  "gray",
+  "red",
+]);
+
+const EXTENDED_GROUP_COLOR_CODES = Object.freeze({
+  teal: "#126d66",
+  indigo: "#424a91",
+  magenta: "#9a286f",
+  coral: "#a74237",
+  lime: "#4b670b",
+  brown: "#755033",
+  slate: "#4b5864",
+});
+
+// Chromatic --color-*-70 tokens gamut-mapped into sRGB Oklch (L, C, cos H, sin H).
+const SYNC_CHROMATIC_PALETTE = Object.freeze([
+  ["blue", 0.48, 0.195796, -0.173648, -0.984808],
+  ["purple", 0.48, 0.2, 0.707107, -0.707107],
+  ["cyan", 0.48, 0.081966, -0.906308, -0.422618],
+  ["orange", 0.48, 0.1269, 0.642788, 0.766044],
+  ["yellow", 0.51, 0.104223, 0, 1],
+  ["pink", 0.48, 0.194589, 1, 0],
+  ["green", 0.48, 0.150971, -0.819152, 0.573576],
+  ["red", 0.48, 0.191859, 0.965926, 0.258819],
+]);
+
+function parseColorChannels(color) {
+  if (/^#[0-9a-f]{3}$/i.test(color)) {
+    return [...color.slice(1)].map(value => parseInt(value + value, 16));
+  }
+  if (/^#[0-9a-f]{6}$/i.test(color)) {
+    return [1, 3, 5].map(index => parseInt(color.slice(index, index + 2), 16));
+  }
+  const match =
+    /^rgb\(\s*(\d{1,3})(?:\s*,\s*|\s+)(\d{1,3})(?:\s*,\s*|\s+)(\d{1,3})\s*\)$/i.exec(
+      color
+    );
+  if (match) {
+    const channels = match.slice(1).map(Number);
+    return channels.every(value => value <= 255) ? channels : null;
+  }
+  if (typeof InspectorUtils?.colorToRGBA == "function") {
+    const parsed = InspectorUtils.colorToRGBA(color);
+    if (parsed && parsed.a > 0) {
+      return [parsed.r, parsed.g, parsed.b];
+    }
+  }
+  return null;
+}
+
+function syncGroupColor(color) {
+  if (typeof color != "string") {
+    return "gray";
+  }
+  if (color === "grey") {
+    return "gray";
+  }
+  if (SYNC_GROUP_COLORS.has(color)) {
+    return color;
+  }
+  const resolved = Object.hasOwn(EXTENDED_GROUP_COLOR_CODES, color)
+    ? EXTENDED_GROUP_COLOR_CODES[color]
+    : color.trim();
+
+  const channels = parseColorChannels(resolved);
+  if (!channels) {
+    return "gray";
+  }
+
+  const [red, green, blue] = channels.map(value => {
+    const channel = value / 255;
+    return channel <= 0.04045
+      ? channel / 12.92
+      : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  const light = Math.cbrt(
+    0.4122214708 * red + 0.5363325363 * green + 0.0514459929 * blue
+  );
+  const medium = Math.cbrt(
+    0.2119034982 * red + 0.6806995451 * green + 0.1073969566 * blue
+  );
+  const short = Math.cbrt(
+    0.0883024619 * red + 0.2817188376 * green + 0.6299787005 * blue
+  );
+  const a =
+    1.9779984951 * light - 2.428592205 * medium + 0.4505937099 * short;
+  const b =
+    0.0259040371 * light + 0.7827717662 * medium - 0.808675766 * short;
+  const chroma = Math.hypot(a, b);
+  // Achromatic and near-neutral tones (including slate and default gray) map to gray.
+  if (chroma < 0.035) {
+    return "gray";
+  }
+
+  const lightness =
+    0.2104542553 * light + 0.793617785 * medium - 0.0040720468 * short;
+  const unitA = a / chroma;
+  const unitB = b / chroma;
+  let nearest = "gray";
+  let smallestDistance = Infinity;
+  for (const [
+    name,
+    targetLightness,
+    targetChroma,
+    targetUnitA,
+    targetUnitB,
+  ] of SYNC_CHROMATIC_PALETTE) {
+    const distance =
+      0.25 * (lightness - targetLightness) ** 2 +
+      0.25 * (chroma - targetChroma) ** 2 +
+      (unitA - targetUnitA) ** 2 +
+      (unitB - targetUnitB) ** 2;
+    if (distance < smallestDistance) {
+      nearest = name;
+      smallestDistance = distance;
+    }
+  }
+  return nearest;
+}
+
 const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
@@ -476,7 +604,7 @@ export const TabProvider = {
             new lazy.TabGroup({
               id: group.id,
               name: group.label,
-              color: group.color,
+              color: syncGroupColor(group.color),
               collapsed: group.collapsed,
             })
           );

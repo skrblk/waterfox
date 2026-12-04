@@ -15,6 +15,12 @@ release. [Releases](https://github.com/skrblk/waterfox/releases) of this fork ar
 named after the upstream release they are built on plus a letter, and carry the
 changes as a patch series.
 
+- **Tab groups offer seven additional palette colors with perceptual Sync and extension mapping.**
+  Adds **Teal**, **Indigo**, **Magenta**, **Coral**, **Lime**, **Brown**, and
+  **Slate** to the tab-group editor swatches alongside the nine built-in colors,
+  and maps extended or custom CSS group colors to their nearest standard
+  9-color Sync and WebExtension `tabGroups` counterparts in sRGB-gamut-mapped
+  Oklch space (keeping low-chroma tones on `gray`).
 - **Vertical tree tabs include a horizontal workspace strip.** Create, rename,
   switch, merge, or close named workspaces inside a browser window without
   closing inactive tab sets or pinned tabs, move a tab together with its tree
