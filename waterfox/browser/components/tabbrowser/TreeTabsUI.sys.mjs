@@ -8,6 +8,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   OpenInTabsUtils:
     "moz-src:///browser/components/tabbrowser/OpenInTabsUtils.sys.mjs",
   PlacesUIUtils: "moz-src:///browser/components/places/PlacesUIUtils.sys.mjs",
+  SessionStore: "resource:///modules/sessionstore/SessionStore.sys.mjs",
   TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
   TreeTabsBookmarks: "resource:///modules/TreeTabsBookmarks.sys.mjs",
   TreeTabsGroups: "resource:///modules/TreeTabsGroups.sys.mjs",
@@ -2112,8 +2113,42 @@ function createTreeTabsController(window) {
           });
           this._scheduleNativeGroupReconcile();
           break;
-        case "TabGrouped":
-        case "TabUngrouped":
+        case "TabGrouped": {
+          const tab = event.target;
+          if (tab?.tagName === "tab") {
+            const inherited = lazy.SessionStore.getCustomTabValue(
+              tab,
+              "waterfox-group-inherited"
+            );
+            if (inherited && inherited !== tab.group?.id) {
+              lazy.SessionStore.deleteCustomTabValue(
+                tab,
+                "waterfox-group-inherited"
+              );
+              tab.removeAttribute("data-group-inherited");
+            } else if (this._isEnabled()) {
+              setAttrIfChanged(
+                tab,
+                "data-group-inherited",
+                inherited && inherited === tab.group?.id ? "true" : null
+              );
+            }
+          }
+          this._scheduleNativeGroupReconcile();
+          break;
+        }
+        case "TabUngrouped": {
+          const tab = event.target;
+          if (tab?.tagName === "tab") {
+            lazy.SessionStore.deleteCustomTabValue(
+              tab,
+              "waterfox-group-inherited"
+            );
+            tab.removeAttribute("data-group-inherited");
+          }
+          this._scheduleNativeGroupReconcile();
+          break;
+        }
         case "TabGroupMoved":
           this._scheduleNativeGroupReconcile();
           break;
@@ -4144,6 +4179,14 @@ function createTreeTabsController(window) {
       }
       const clampedLevel = Math.min(level, maxLevel);
       setAttrIfChanged(tab, "data-tree-level", level);
+      const inheritedGroup =
+        tab.group &&
+        lazy.SessionStore.getCustomTabValue(tab, "waterfox-group-inherited");
+      setAttrIfChanged(
+        tab,
+        "data-group-inherited",
+        inheritedGroup && inheritedGroup === tab.group.id ? "true" : null
+      );
       setStylePropIfChanged(tab, "--tree-level", clampedLevel);
 
       // The pair's wrapper takes the indent of its tree-bearing first pane;
@@ -4587,6 +4630,7 @@ function createTreeTabsController(window) {
 
     _clearTab(tab) {
       tab.removeAttribute("data-tree-level");
+      tab.removeAttribute("data-group-inherited");
       tab.removeAttribute("data-tree-parent");
       tab.removeAttribute("data-tree-has-children");
       tab.removeAttribute("data-tree-collapsed");

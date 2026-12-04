@@ -15,6 +15,11 @@ release. [Releases](https://github.com/skrblk/waterfox/releases) of this fork ar
 named after the upstream release they are built on plus a letter, and carry the
 changes as a patch series.
 
+- **Tabs inherited into a group are visually distinguished from founding members.**
+  Tabs that enter a group automatically through an opener or automatic new-tab
+  grouping carry a group-tinted inset marker (`data-group-inherited`) in
+  vertical tree tabs, cleared whenever a tab is ungrouped or manually moved to
+  another group.
 - **Configurable default group-tab closing behavior, unchecked on parent close.**
   Adds Settings controls under **Browser layout → Tree tabs** and a **Use as
   default** button on internal group tabs (`group-tab.xhtml`) for when automatic
