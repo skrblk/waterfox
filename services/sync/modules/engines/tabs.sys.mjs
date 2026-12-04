@@ -23,6 +23,28 @@ import { BridgedEngine } from "resource://services-sync/bridged_engine.sys.mjs";
 
 const FAR_FUTURE = 4102405200000; // 2100/01/01
 
+const SYNC_GROUP_COLORS = Object.freeze({
+  blue: "blue",
+  purple: "purple",
+  cyan: "cyan",
+  orange: "orange",
+  yellow: "yellow",
+  pink: "pink",
+  green: "green",
+  gray: "gray",
+  red: "red",
+  teal: "cyan",
+  indigo: "blue",
+  magenta: "pink",
+  coral: "red",
+  lime: "green",
+  brown: "orange",
+  slate: "gray",
+});
+
+const syncGroupColor = color =>
+  Object.hasOwn(SYNC_GROUP_COLORS, color) ? SYNC_GROUP_COLORS[color] : "gray";
+
 const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
@@ -476,7 +498,7 @@ export const TabProvider = {
             new lazy.TabGroup({
               id: group.id,
               name: group.label,
-              color: group.color,
+              color: syncGroupColor(group.color),
               collapsed: group.collapsed,
             })
           );
