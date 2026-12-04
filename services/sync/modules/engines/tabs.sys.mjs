@@ -23,27 +23,116 @@ import { BridgedEngine } from "resource://services-sync/bridged_engine.sys.mjs";
 
 const FAR_FUTURE = 4102405200000; // 2100/01/01
 
-const SYNC_GROUP_COLORS = Object.freeze({
-  blue: "blue",
-  purple: "purple",
-  cyan: "cyan",
-  orange: "orange",
-  yellow: "yellow",
-  pink: "pink",
-  green: "green",
-  gray: "gray",
-  red: "red",
-  teal: "cyan",
-  indigo: "blue",
-  magenta: "pink",
-  coral: "red",
-  lime: "green",
-  brown: "orange",
-  slate: "gray",
+const SYNC_GROUP_COLORS = new Set([
+  "blue",
+  "purple",
+  "cyan",
+  "orange",
+  "yellow",
+  "pink",
+  "green",
+  "gray",
+  "red",
+]);
+
+const EXTENDED_GROUP_COLOR_CODES = Object.freeze({
+  teal: "#126d66",
+  indigo: "#424a91",
+  magenta: "#9a286f",
+  coral: "#a74237",
+  lime: "#4b670b",
+  brown: "#755033",
+  slate: "#4b5864",
 });
 
-const syncGroupColor = color =>
-  Object.hasOwn(SYNC_GROUP_COLORS, color) ? SYNC_GROUP_COLORS[color] : "gray";
+// Match the normal --color-*-70 tokens and --tab-group-color-gray in tabs.css.
+const SYNC_GROUP_PALETTE = [
+  ["blue", 0.48, 0.2, 260],
+  ["purple", 0.48, 0.2, 315],
+  ["cyan", 0.48, 0.2, 205],
+  ["orange", 0.48, 0.2, 50],
+  ["yellow", 0.51, 0.23, 90],
+  ["pink", 0.48, 0.2, 360],
+  ["green", 0.48, 0.2, 145],
+  ["gray", 0.518853927, 0.025269962, 250.424917],
+  ["red", 0.48, 0.2, 15],
+].map(([name, lightness, chroma, hue]) => {
+  const radians = (hue * Math.PI) / 180;
+  return [
+    name,
+    lightness,
+    chroma * Math.cos(radians),
+    chroma * Math.sin(radians),
+  ];
+});
+
+function syncGroupColor(color) {
+  if (typeof color != "string") {
+    return "gray";
+  }
+  if (SYNC_GROUP_COLORS.has(color)) {
+    return color;
+  }
+  if (Object.hasOwn(EXTENDED_GROUP_COLOR_CODES, color)) {
+    color = EXTENDED_GROUP_COLOR_CODES[color];
+  }
+
+  let channels;
+  if (/^#[0-9a-f]{3}$/i.test(color)) {
+    channels = [...color.slice(1)].map(value => parseInt(value + value, 16));
+  } else if (/^#[0-9a-f]{6}$/i.test(color)) {
+    channels = [1, 3, 5].map(index =>
+      parseInt(color.slice(index, index + 2), 16)
+    );
+  } else {
+    const match =
+      /^rgb\(\s*(\d{1,3})[\s,]+(\d{1,3})[\s,]+(\d{1,3})\s*\)$/i.exec(
+        color
+      );
+    if (!match) {
+      return "gray";
+    }
+    channels = match.slice(1).map(Number);
+    if (channels.some(value => value > 255)) {
+      return "gray";
+    }
+  }
+
+  const [red, green, blue] = channels.map(value => {
+    const channel = value / 255;
+    return channel <= 0.04045
+      ? channel / 12.92
+      : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  const light = Math.cbrt(
+    0.4122214708 * red + 0.5363325363 * green + 0.0514459929 * blue
+  );
+  const medium = Math.cbrt(
+    0.2119034982 * red + 0.6806995451 * green + 0.1073969566 * blue
+  );
+  const short = Math.cbrt(
+    0.0883024619 * red + 0.2817188376 * green + 0.6299787005 * blue
+  );
+  const a =
+    1.9779984951 * light - 2.428592205 * medium + 0.4505937099 * short;
+  const b =
+    0.0259040371 * light + 0.7827717662 * medium - 0.808675766 * short;
+  const lightness =
+    0.2104542553 * light + 0.793617785 * medium - 0.0040720468 * short;
+  let nearest = "gray";
+  let smallestDistance = Infinity;
+  for (const [name, targetLightness, targetA, targetB] of SYNC_GROUP_PALETTE) {
+    const distance =
+      (lightness - targetLightness) ** 2 +
+      (a - targetA) ** 2 +
+      (b - targetB) ** 2;
+    if (distance < smallestDistance) {
+      nearest = name;
+      smallestDistance = distance;
+    }
+  }
+  return nearest;
+}
 
 const lazy = {};
 

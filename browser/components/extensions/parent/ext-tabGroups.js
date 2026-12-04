@@ -14,8 +14,8 @@ const STANDARD_COLORS = new Set([
   "blue", "purple", "cyan", "orange", "yellow", "pink", "green", "gray", "red",
 ]);
 const EXTENDED_COLORS = new Map([
-  ["teal", "cyan"], ["indigo", "blue"], ["magenta", "pink"],
-  ["coral", "red"], ["lime", "green"], ["brown", "orange"], ["slate", "gray"],
+  ["teal", "gray"], ["indigo", "blue"], ["magenta", "pink"],
+  ["coral", "red"], ["lime", "green"], ["brown", "gray"], ["slate", "gray"],
 ]);
 const standardColor = color => EXTENDED_COLORS.get(color) || (STANDARD_COLORS.has(color) ? color : "gray");
 

@@ -15,7 +15,7 @@ add_task(async function tabsGroups_query() {
           active: true,
         });
         browser.test.onMessage.addListener(async (_msg, tests) => {
-          for (let { query, expected } of tests) {
+          for (let { query, expected, expectedColor } of tests) {
             let groups = await browser.tabGroups.query(query);
             let titles = groups.map(group => group.title);
             browser.test.assertEq(
@@ -23,6 +23,15 @@ add_task(async function tabsGroups_query() {
               titles.sort().join(),
               `Expected groups for query - ${JSON.stringify(query)}`
             );
+            if (expectedColor) {
+              for (let group of groups) {
+                browser.test.assertEq(
+                  expectedColor,
+                  group.color,
+                  `Expected extension color for ${group.title}`
+                );
+              }
+            }
           }
           browser.test.sendMessage("done");
         });
@@ -115,6 +124,16 @@ add_task(async function tabsGroups_query() {
       query: { color: "red", windowId },
       expected: [0, 2],
     },
+  ]);
+  await ext.awaitMessage("done");
+
+  groups[1].color = "teal";
+  groups[4].color = "brown";
+  ext.sendMessage("runTests", [
+    { query: { color: "grey" }, expected: [1, 4, 6], expectedColor: "grey" },
+    { query: { color: "blue" }, expected: [] },
+    { query: { title: "1" }, expected: [1], expectedColor: "grey" },
+    { query: { title: "4" }, expected: [4], expectedColor: "grey" },
   ]);
   await ext.awaitMessage("done");
 
