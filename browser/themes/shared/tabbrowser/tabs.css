@@ -2774,6 +2774,16 @@ tab-group {
   position: relative;
   z-index: 2;
   pointer-events: none;
+
+  #tabbrowser-tabs[orient="vertical"] > & {
+    width: calc(100% - 8px);
+    height: 2.5px;
+    margin-inline: 4px;
+    margin-block-end: -2.5px;
+    background: var(--focus-outline-color, AccentColor);
+    border-radius: 999px;
+    z-index: 6;
+  }
 }
 
 .dragfeedback-tab {

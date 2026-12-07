@@ -55,6 +55,7 @@
       this.addEventListener("focusout", this);
       this.addEventListener("contextmenu", this);
       this.addEventListener("dragstart", this);
+      this.addEventListener("dragenter", this);
       this.addEventListener("dragover", this);
       this.addEventListener("drop", this);
       this.addEventListener("dragend", this);
@@ -719,6 +720,10 @@
 
     on_dragstart(event) {
       this.tabDragAndDrop.handle_dragstart(event);
+    }
+
+    on_dragenter(event) {
+      this.tabDragAndDrop.handle_dragover(event);
     }
 
     on_dragover(event) {

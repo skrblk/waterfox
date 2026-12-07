@@ -875,6 +875,77 @@ function createTreeTabsController(window) {
       );
     },
 
+    _previewExternalDropPlacement(event) {
+      const tabContainer = window.gBrowser.tabContainer;
+      const service = this._getService(tabContainer);
+      if (
+        !this._isEnabled(tabContainer) ||
+        !event?.dataTransfer ||
+        this._getDraggedTab(event) ||
+        !Services.droppedLinkHandler.canDropLink(event, true) ||
+        this._isDropIntoPinnedArea(tabContainer, event)
+      ) {
+        return null;
+      }
+      const rawTarget = tabContainer.tabDragAndDrop?._getDragTarget?.(event, {
+        ignoreSides: false,
+      });
+      if (rawTarget && window.gBrowser.isTabGroupLabel?.(rawTarget)) {
+        return { mode: "group", group: rawTarget.group || null, parent: null };
+      }
+      const movingSet = new Set();
+      const candidates = Array.from(window.gBrowser.tabs).filter(tab =>
+        this._isPlacementCandidate(tab, movingSet)
+      );
+      if (!candidates.length) {
+        return {
+          parent: null,
+          insertAfter: null,
+          mode: "slot",
+          slotRow: null,
+          slotEdge: null,
+          targetLevel: 0,
+        };
+      }
+      let prev = null;
+      let next = null;
+      for (const tab of candidates) {
+        const rect = this._getRowBounds(tab);
+        if (!rect.height) {
+          continue;
+        }
+        if (
+          event.clientY >= rect.top + rect.height / 4 &&
+          event.clientY <= rect.bottom - rect.height / 4
+        ) {
+          return {
+            parent: tab,
+            swapParentToDescendant: false,
+            mode: "attach",
+            targetLevel: service.getLevel(tab) + 1,
+            insertAfter: this._shouldInsertDroppedAtTop()
+              ? null
+              : service.getChildren(tab).at(-1) || null,
+          };
+        }
+        if (rect.top + rect.height / 2 <= event.clientY) {
+          prev = tab;
+        } else {
+          next = tab;
+          break;
+        }
+      }
+      const between = this._placementBetween(
+        service,
+        prev,
+        next,
+        null,
+        null,
+        movingSet
+      );
+      return between ? { ...between, prevRow: prev, nextRow: next } : null;
+    },
+
     _previewDropParent(event, draggedTab) {
       this._lastPreviewParent =
         this._previewDropPlacement(event, draggedTab)?.parent || null;
@@ -1662,6 +1733,9 @@ function createTreeTabsController(window) {
       this._newTabActionButton?.addEventListener("popupshowing", this);
 
       if (this._verticalTabsBox) {
+        for (const type of ["dragenter", "dragover", "dragleave", "drop"]) {
+          this._verticalTabsBox.addEventListener(type, this);
+        }
         this._resizeObserver = new window.ResizeObserver(() => {
           if (!this._isEnabled()) {
             return;
@@ -1772,6 +1846,11 @@ function createTreeTabsController(window) {
       this._newTabActionButton?.removeEventListener("command", this);
       this._newTabActionButton?.removeEventListener("popupshowing", this);
       this._newTabActionButton = null;
+      if (this._verticalTabsBox) {
+        for (const type of ["dragenter", "dragover", "dragleave", "drop"]) {
+          this._verticalTabsBox.removeEventListener(type, this);
+        }
+      }
       this._resizeObserver?.disconnect();
       this._resizeObserver = null;
       this._orientationObserver?.disconnect();
@@ -2237,21 +2316,71 @@ function createTreeTabsController(window) {
         case "keyup":
           this._handleKeyEvent(event);
           break;
+        case "dragenter":
         case "dragover":
           if (!this._isEnabled()) {
             this._clearDropTarget();
             return;
           }
+          if (
+            event.currentTarget == this._verticalTabsBox &&
+            !this._tabContainer.contains(event.target)
+          ) {
+            if (
+              this._tabContainer?.verticalMode &&
+              !TreeTabsDnD._getDraggedTab(event) &&
+              Services.droppedLinkHandler.canDropLink(event, true)
+            ) {
+              event.preventDefault();
+              event.stopPropagation();
+              const allowed = event.dataTransfer?.effectAllowed;
+              if (
+                allowed &&
+                ![
+                  "all",
+                  "uninitialized",
+                  "link",
+                  "copyLink",
+                  "linkMove",
+                ].includes(allowed)
+              ) {
+                event.dataTransfer.dropEffect = allowed.includes("copy")
+                  ? "copy"
+                  : "move";
+              }
+              this._updateDropTarget(event);
+            }
+            return;
+          }
+          if (event.type == "dragenter") {
+            return;
+          }
           this._updateDropTarget(event);
           break;
         case "dragleave":
+          if (
+            event.currentTarget == this._verticalTabsBox &&
+            this._verticalTabsBox.contains(event.relatedTarget)
+          ) {
+            return;
+          }
           TreeTabsDnD._lastPreviewParent = null;
           this._clearDropTarget();
-          if (!this._tabContainer.contains(event.relatedTarget)) {
+          if (
+            !this._tabContainer.contains(event.relatedTarget) &&
+            !this._verticalTabsBox?.contains(event.relatedTarget)
+          ) {
             window.setTimeout(() => this._restoreDragAutoExpandedTabs());
           }
           break;
         case "drop":
+          if (
+            event.currentTarget == this._verticalTabsBox &&
+            !this._tabContainer.contains(event.target)
+          ) {
+            this._maybeInterceptLinkDrop(event);
+            return;
+          }
           if (event.eventPhase == Event.CAPTURING_PHASE) {
             this._maybeInterceptLinkDrop(event);
             return;
@@ -3261,17 +3390,42 @@ function createTreeTabsController(window) {
         return;
       }
 
+      const placement = TreeTabsDnD._previewExternalDropPlacement(event);
+      if (placement?.mode == "group" && placement.group) {
+        this._openDroppedLinksInGroup(event, placement.group);
+        return;
+      }
+
       const target = this._tabContainer.tabDragAndDrop?._getDragTarget?.(
         event,
         { ignoreSides: true }
       );
       const isGroupLabel = window.gBrowser.isTabGroupLabel?.(target);
-      const targetTab = target?.classList?.contains("tabbrowser-tab")
-        ? target
-        : null;
+      const targetTab =
+        placement?.mode == "attach" && placement.parent
+          ? placement.parent
+          : target?.classList?.contains("tabbrowser-tab")
+            ? target
+            : null;
       const targetGroup = target?.group || targetTab?.group || null;
       if (isGroupLabel && targetGroup) {
         this._openDroppedLinksInGroup(event, targetGroup);
+        return;
+      }
+
+      if (placement?.mode == "slot") {
+        const dropped = this._readDroppedLinks(event);
+        if (!dropped) {
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        this._clearDropTarget();
+        this._openDroppedLinksAtSlot({
+          ...dropped,
+          inBackground: this._getDropInBackground(event),
+          placement,
+        });
         return;
       }
 
@@ -3382,6 +3536,66 @@ function createTreeTabsController(window) {
           );
           TreeTabsDnD._syncSubtreeStripPosition(tab);
           previousChild = tab;
+          firstTab ||= tab;
+        }
+        if (firstTab && !inBackground) {
+          window.gBrowser.selectedTab = firstTab;
+        }
+      } finally {
+        this._restoreDragAutoExpandedTabs();
+      }
+    },
+
+    async _openDroppedLinksAtSlot({
+      inBackground,
+      placement,
+      policyContainer,
+      triggeringPrincipal,
+      urls,
+    }) {
+      const parent =
+        placement?.parent?.isConnected && !placement.parent.closing
+          ? this._getLogicalTreeTab(placement.parent)
+          : null;
+      const contiguousGroup = row =>
+        row?.group && !row.group.noncontiguous ? row.group : null;
+      const targetGroup =
+        parent?.group ||
+        (contiguousGroup(placement?.prevRow) &&
+        contiguousGroup(placement?.prevRow) ==
+          contiguousGroup(placement?.nextRow)
+          ? contiguousGroup(placement.prevRow)
+          : null);
+      const userContextId =
+        Number(
+          (parent || window.gBrowser.selectedTab)?.getAttribute(
+            "usercontextid"
+          ) || 0
+        ) || 0;
+      try {
+        if (!(await this._confirmDroppedLinks(urls))) {
+          return;
+        }
+        let insertAfter =
+          placement?.insertAfter?.isConnected && !placement.insertAfter.closing
+            ? placement.insertAfter
+            : null;
+        let firstTab = null;
+        for (const url of urls) {
+          const tab = window.gBrowser.addTab(url, {
+            triggeringPrincipal,
+            policyContainer,
+            allowThirdPartyFixup: true,
+            ...(parent ? { openerBrowser: parent.linkedBrowser } : {}),
+            ...(targetGroup ? { tabGroup: targetGroup } : {}),
+            userContextId,
+          });
+          TreeTabsDnD._applyPlacement(tab, {
+            parent,
+            insertAfter,
+          });
+          TreeTabsDnD._syncSubtreeStripPosition(tab);
+          insertAfter = tab;
           firstTab ||= tab;
         }
         if (firstTab && !inBackground) {
@@ -4679,7 +4893,7 @@ function createTreeTabsController(window) {
       }
       const placement = draggedTab
         ? TreeTabsDnD._previewDropPlacement(event, draggedTab)
-        : null;
+        : TreeTabsDnD._previewExternalDropPlacement(event);
       const parent = placement?.parent || null;
       TreeTabsDnD._lastPreviewParent = parent;
       const nativeTarget =

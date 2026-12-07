@@ -1243,3 +1243,106 @@ add_task(
     }
   }
 );
+
+add_task(
+  async function test_external_file_and_link_drop_preview_and_slot_insertion() {
+    await withTreeDragFixture(async add => {
+      const parent = add("ext-parent");
+      const child = add("ext-child", parent);
+
+      const tmpFile = Services.dirsvc.get("TmpD", Ci.nsIFile);
+      tmpFile.append("waterfox-tree-external-drop.txt");
+      tmpFile.createUnique(Ci.nsIFile.NORMAL_FILE_TYPE, 0o600);
+      registerCleanupFunction(() => {
+        if (tmpFile.exists()) {
+          tmpFile.remove(false);
+        }
+      });
+      const expectedFileSpec = Services.io.newFileURI(tmpFile).spec;
+
+      const parentRect = parent.getBoundingClientRect();
+      const childRect = child.getBoundingClientRect();
+
+      // 1. Wayland file-manager dragover ("Files" type before files list is populated, copyMove effectAllowed)
+      //    over the center of a tab shows the child drop-target outline.
+      const hoverDt = new DataTransfer();
+      hoverDt.mozSetDataAt("application/x-moz-file", tmpFile, 0);
+      hoverDt.effectAllowed = "copyMove";
+      const centerEvent = new DragEvent("dragover", {
+        bubbles: true,
+        cancelable: true,
+        clientX: Math.round(parentRect.left + 12),
+        clientY: Math.round(parentRect.top + parentRect.height / 2),
+        dataTransfer: hoverDt,
+      });
+      gBrowser.tabContainer.dispatchEvent(centerEvent);
+      ok(centerEvent.defaultPrevented, "External file dragover is accepted");
+      is(
+        hoverDt.dropEffect,
+        "copy",
+        "copyMove file-manager drag negotiates a compatible copy dropEffect"
+      );
+      is(
+        parent.dataset.treeDropTarget,
+        "child",
+        "Hovering a tab body during an external file drag outlines the target tab"
+      );
+
+      // 2. Edge-gap dragover between parent and child shows the indented drop-slot highlight.
+      const slotEvent = new DragEvent("dragover", {
+        bubbles: true,
+        cancelable: true,
+        clientX: Math.round(childRect.left + 12),
+        clientY: Math.round(childRect.top + 2),
+        dataTransfer: hoverDt,
+      });
+      gBrowser.tabContainer.dispatchEvent(slotEvent);
+      is(
+        parent.dataset.treeDropPosition,
+        "after",
+        "External file dragover on an edge gap highlights the exact insertion slot"
+      );
+      is(
+        parent.style.getPropertyValue("--tree-drop-level"),
+        "1",
+        "External file drop-slot indicator is indented to the target tree depth"
+      );
+
+      // 3. Dropping the local file at that slot opens file:// directly at the previewed tree position.
+      const dropEvent = new DragEvent("drop", {
+        bubbles: true,
+        cancelable: true,
+        clientX: Math.round(childRect.left + 12),
+        clientY: Math.round(childRect.top + 2),
+        dataTransfer: hoverDt,
+      });
+      gBrowser.tabContainer.dispatchEvent(dropEvent);
+
+      await waitForTreeCondition(
+        () =>
+          Array.from(gBrowser.tabs).some(
+            t => t.linkedBrowser?.currentURI?.spec == expectedFileSpec
+          ),
+        "Dropped local file opened in a new tab"
+      );
+      const droppedTab = Array.from(gBrowser.tabs).find(
+        t => t.linkedBrowser?.currentURI?.spec == expectedFileSpec
+      );
+      is(
+        gBrowser.TreeTabsService.getParent(droppedTab),
+        parent,
+        "File dropped into a child slot attaches under the previewed parent"
+      );
+      Assert.deepEqual(
+        gBrowser.TreeTabsService.getChildren(parent),
+        [droppedTab, child],
+        "Dropped file tab is placed at the exact previewed child slot"
+      );
+      ok(
+        !parent.hasAttribute("data-tree-drop-position") &&
+          !parent.hasAttribute("data-tree-drop-target"),
+        "External drop clears all tree drop indicators"
+      );
+    });
+  }
+);
