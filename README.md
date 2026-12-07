@@ -10,10 +10,10 @@ Waterfox is a customisable browser based on Mozilla Firefox. This repository con
 
 ## Changes in this fork
 
-This repository is Waterfox with a few changes on top of the newest upstream
-release. [Releases](https://github.com/skrblk/waterfox/releases) of this fork are
-named after the upstream release they are built on plus a letter, and carry the
-changes as a patch series.
+This repository is Waterfox with a few changes on top of the upstream
+release it tracks. [Releases](https://github.com/skrblk/waterfox/releases) of this fork are
+named after the upstream release they are built on plus `.v.1` (and `.v.1.<N>`
+for subsequent updates on the same base), and carry the changes as a patch series.
 
 - **Tab groups offer seven additional palette colors with perceptual Sync and extension mapping.**
   Adds **Teal**, **Indigo**, **Magenta**, **Coral**, **Lime**, **Brown**, and
