@@ -15,6 +15,8 @@ release it tracks. [Releases](https://github.com/skrblk/waterfox/releases) of th
 named after the upstream release they are built on plus `.v.1` (and `.v.1.<N>`
 for subsequent updates on the same base), and carry the changes as a patch series.
 
+- **External file-manager and link drags into vertical tree tabs show drop highlights and insert at slots.**
+  Accepts Wayland/GTK file-manager drags (`Files` / `application/x-moz-file` with `copyMove` actions and `text/uri-list` CRLF payloads), uses window-relative viewport coordinates across the full vertical tab width, previews target-tab outlines and indented between-row drop-slot lines for external files and links, and opens files or links dropped into a tree slot or empty sidebar strip space directly at that tree position.
 - **Vertical tree tabs and a right-hand sidebar are enabled by default.**
   New profiles start with the revamped sidebar positioned on the right
   (`sidebar.position_start` = `false`), vertical tabs active

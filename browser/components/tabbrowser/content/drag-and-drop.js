@@ -96,6 +96,19 @@
       }
       event.preventDefault();
       event.stopPropagation();
+      if (dropEffect == "link" && event.dataTransfer) {
+        const allowed = event.dataTransfer.effectAllowed;
+        if (
+          allowed &&
+          !["all", "uninitialized", "link", "copyLink", "linkMove"].includes(
+            allowed
+          )
+        ) {
+          event.dataTransfer.dropEffect = allowed.includes("copy")
+            ? "copy"
+            : "move";
+        }
+      }
 
       var arrowScrollbox = this._tabbrowserTabs.arrowScrollbox;
 
@@ -161,6 +174,14 @@
       this.finishAnimateTabMove();
 
       if (dropEffect == "link") {
+        if (
+          this._tabbrowserTabs.verticalMode &&
+          window.TreeTabsDnD?._isEnabled?.(this._tabbrowserTabs)
+        ) {
+          ind.hidden = true;
+          window.TreeTabsDnD.updateDragOver(this._tabbrowserTabs, event);
+          return;
+        }
         let target = this._getDragTarget(event, {
           ignoreSides: true,
         });
@@ -233,7 +254,7 @@
         } else {
           let itemRect = children[newIndex].getBoundingClientRect();
           if (this._tabbrowserTabs.verticalMode) {
-            newMargin = rect.top - itemRect.bottom;
+            newMargin = itemRect.top - rect.top;
           } else if (this._rtlMode) {
             newMargin = rect.right - itemRect.right;
           } else {
@@ -1063,18 +1084,15 @@
       let isBeforeMiddle;
 
       let elementForSize = elementToMove(item);
+      let rect = elementForSize.getBoundingClientRect();
       if (this._tabbrowserTabs.verticalMode) {
-        let middle =
-          elementForSize.screenY +
-          elementForSize.getBoundingClientRect().height / 2;
-        isBeforeMiddle = event.screenY < middle;
+        let middle = rect.top + rect.height / 2;
+        isBeforeMiddle = event.clientY < middle;
       } else {
-        let middle =
-          elementForSize.screenX +
-          elementForSize.getBoundingClientRect().width / 2;
+        let middle = rect.left + rect.width / 2;
         isBeforeMiddle = this._rtlMode
-          ? event.screenX > middle
-          : event.screenX < middle;
+          ? event.clientX > middle
+          : event.clientX < middle;
       }
       return item.elementIndex + (isBeforeMiddle ? 0 : 1);
     }
@@ -1119,28 +1137,28 @@
         target = target.parentNode;
       }
       if (target && ignoreSides) {
-        let { width, height } = target.getBoundingClientRect();
-
-        let xMin = target.screenX + width * 0.25;
-        let xMax = target.screenX + width * 0.75;
-        if (isTab(target) && target.splitview) {
-          let [lTab, rTab] = window.RTL_UI
-            ? target.splitview.tabs.reverse()
-            : target.splitview.tabs;
-          xMin = lTab.screenX + lTab.getBoundingClientRect().width * 0.25;
-          xMax = rTab.screenX + rTab.getBoundingClientRect().width * 0.75;
-        }
-
-        let yMin = target.screenY + height * 0.25;
-        let yMax = target.screenY + height * 0.75;
-
-        if (
-          event.screenX < xMin ||
-          event.screenX > xMax ||
-          ((event.screenY < yMin || event.screenY > yMax) &&
-            this._tabbrowserTabs.verticalMode)
-        ) {
-          return null;
+        let rect = target.getBoundingClientRect();
+        if (this._tabbrowserTabs.verticalMode) {
+          let yMin = rect.top + rect.height * 0.25;
+          let yMax = rect.bottom - rect.height * 0.25;
+          if (event.clientY < yMin || event.clientY > yMax) {
+            return null;
+          }
+        } else {
+          let xMin = rect.left + rect.width * 0.25;
+          let xMax = rect.right - rect.width * 0.25;
+          if (isTab(target) && target.splitview) {
+            let [lTab, rTab] = window.RTL_UI
+              ? [...target.splitview.tabs].reverse()
+              : target.splitview.tabs;
+            let lRect = lTab.getBoundingClientRect();
+            let rRect = rTab.getBoundingClientRect();
+            xMin = lRect.left + lRect.width * 0.25;
+            xMax = rRect.right - rRect.width * 0.25;
+          }
+          if (event.clientX < xMin || event.clientX > xMax) {
+            return null;
+          }
         }
       }
       return target;
