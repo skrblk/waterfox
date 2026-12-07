@@ -65,6 +65,11 @@ add_task(function test_sticky_snapshot_preserves_tree_and_tab_state() {
   TreeTabsService.setSticky(newParent, false);
   Assert.ok(!TreeTabsService.isSticky(newParent), "Unstick clears only the target");
   Assert.ok(TreeTabsService.isSticky(newChild), "Child remains sticky independently");
+  assertSameTabSet(
+    TreeTabsService.getStickyTabs(destination),
+    [newChild],
+    "getStickyTabs returns only active sticky tabs for the window"
+  );
 });
 
 add_task(function test_invariant_rejects_cycles() {

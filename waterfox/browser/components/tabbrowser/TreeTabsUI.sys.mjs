@@ -579,11 +579,39 @@ function createTreeTabsController(window) {
 
     _getRowBounds(tab) {
       const row = tab.splitview || tab;
-      const rect = row.getBoundingClientRect();
+      const rect =
+        window.windowUtils?.getBoundsWithoutFlushing?.(row) ||
+        row.getBoundingClientRect();
       if (row._moveTogetherSelectedTabsData) {
         return {
           top: rect.top,
           bottom: rect.bottom,
+          height: rect.height,
+        };
+      }
+      if (!window.gBrowser?.tabContainer?.hasAttribute("movingtab")) {
+        return {
+          top: rect.top,
+          bottom: rect.bottom,
+          height: rect.height,
+        };
+      }
+      const inlineTransform = row.style?.transform || "";
+      if (!inlineTransform || inlineTransform == "none") {
+        return {
+          top: rect.top,
+          bottom: rect.bottom,
+          height: rect.height,
+        };
+      }
+      const match = /^translateY\(([+-]?(?:\d+\.?\d*|\.\d+))px\)$/.exec(
+        inlineTransform.trim()
+      );
+      if (match) {
+        const dy = Number(match[1]) || 0;
+        return {
+          top: rect.top - dy,
+          bottom: rect.bottom - dy,
           height: rect.height,
         };
       }
@@ -2172,6 +2200,9 @@ function createTreeTabsController(window) {
           }
           break;
         case "TabUnpinned":
+          this._updateUserStickyTab(event.target);
+          this._scheduleStickyTabs();
+          break;
         case "TabGroupCollapse":
         case "TabGroupExpand":
           this._scheduleStickyTabs();
@@ -3159,7 +3190,9 @@ function createTreeTabsController(window) {
       this._maybeAutoCollapseOnSelect(event);
       this._maybeScheduleSwitchingExpand(event.target);
       this._revealSelectedTab(event.target);
-      this._updateHiddenTabs();
+      if (this._isStickyActiveTabEnabled()) {
+        this._updateHiddenTabs();
+      }
     },
 
     _handleTabAttrModified(event) {
@@ -4756,32 +4789,53 @@ function createTreeTabsController(window) {
       const enabledVertical = !!(
         this._isEnabled() && this._tabContainer?.verticalMode
       );
-      for (const tab of window.gBrowser?.tabs || []) {
-        this._updateUserStickyTab(tab);
-      }
       if (!enabledVertical) {
+        for (const tab of lazy.TreeTabsService.getStickyTabs(window)) {
+          this._updateUserStickyTab(tab);
+        }
         this._clearStickyTabs();
         return;
       }
       const selected = this._isStickyActiveTabEnabled()
         ? this._getLogicalTreeTab(window.gBrowser.selectedTab)
         : null;
+      const stickyTabs = lazy.TreeTabsService.getStickyTabs(window);
+      if (!stickyTabs.length && !selected) {
+        if (this._stickyRows.size || this._stickyEntries.length) {
+          this._clearStickyTabs();
+        }
+        return;
+      }
+      const stickySet = new Set(stickyTabs);
+      if (selected) {
+        stickySet.add(selected);
+      }
       const rows = [];
+      const seenRows = new Set();
       for (const tab of window.gBrowser.tabs) {
+        const mainPane = tab.splitview?.tabs?.[0] || tab;
+        if (
+          !stickySet.has(tab) &&
+          !stickySet.has(mainPane)
+        ) {
+          continue;
+        }
         if (
           tab.pinned ||
           tab.closing ||
           tab.hidden ||
-          tab.dataset.treeHidden == "true" ||
-          (tab.splitview && tab.splitview.tabs[0] != tab) ||
-          (!this._isStickyTreeTab(tab) && tab != selected)
+          tab.dataset.treeHidden == "true"
         ) {
           continue;
         }
         const row = tab.splitview || tab;
+        if (seenRows.has(row)) {
+          continue;
+        }
+        seenRows.add(row);
         const rect = row.getBoundingClientRect();
         if (rect.height) {
-          rows.push({ row, tab, rect });
+          rows.push({ row, tab: mainPane, rect });
         }
       }
       if (!rows.length) {
@@ -4938,6 +4992,9 @@ function createTreeTabsController(window) {
           String(placement.targetLevel ?? 0)
         );
         this._dropSlotTab = slotRow;
+        this._verticalTabsBox?.setAttribute("data-tree-has-drop-slot", "true");
+      } else {
+        this._verticalTabsBox?.removeAttribute("data-tree-has-drop-slot");
       }
       if (hoverTab) {
         this._scheduleDragHoverExpand(hoverTab);
@@ -5069,6 +5126,7 @@ function createTreeTabsController(window) {
         this._dropSlotTab.style.removeProperty("--tree-drop-level");
         this._dropSlotTab = null;
       }
+      this._verticalTabsBox?.removeAttribute("data-tree-has-drop-slot");
       this._cancelDragHoverExpand();
       this._cancelGroupHoverExpand();
     },
