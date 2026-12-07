@@ -88,6 +88,8 @@ pref("browser.startup.upgradeDialog.enabled", true);
 
 pref("sidebar.revamp", true);
 pref("sidebar.revamp.defaultLauncherVisible", true);
+pref("sidebar.position_start", false);
+pref("sidebar.verticalTabs", true);
 pref("sidebar.autoHide", false);
 pref("sidebar.main.defaultTools", "aichat,syncedtabs,history,bookmarks,opentabs,feeds");
 pref("sidebar.newTool.migration.feeds", "{}");

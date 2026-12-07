@@ -10,6 +10,23 @@ registerCleanupFunction(() => {
 });
 
 add_task(async function test_tabs_group_renders() {
+  const defaults = Services.prefs.getDefaultBranch("");
+  is(
+    defaults.getBoolPref("sidebar.position_start"),
+    false,
+    "The sidebar sits on the right by default"
+  );
+  is(
+    defaults.getBoolPref("sidebar.verticalTabs"),
+    true,
+    "Vertical tabs are enabled by default"
+  );
+  is(
+    defaults.getBoolPref("browser.tabs.verticalTabs.tree.enabled"),
+    true,
+    "Vertical tree tabs are enabled by default"
+  );
+
   let tab = await openPrefsTab("tabsBrowsing");
   let doc = tab.linkedBrowser.contentDocument;
 
@@ -21,6 +38,16 @@ add_task(async function test_tabs_group_renders() {
     ?.querySelector("moz-select");
   ok(select, "The tab bar position select renders");
   is(select.value, "topabove", "The tab bar sits at the top by default");
+  await TestUtils.waitForCondition(
+    () => select.disabled,
+    "The position select disables while vertical tabs are on by default"
+  );
+
+  await SpecialPowers.pushPrefEnv({ set: [["sidebar.verticalTabs", false]] });
+  await TestUtils.waitForCondition(
+    () => !select.disabled,
+    "The position select enables with horizontal tabs"
+  );
 
   let prefChanged = TestUtils.waitForPrefChange("browser.tabs.toolbarposition");
   select.value = "bottombelow";
@@ -32,15 +59,10 @@ add_task(async function test_tabs_group_renders() {
     "Choosing a bottom position writes the pref"
   );
 
-  await SpecialPowers.pushPrefEnv({ set: [["sidebar.verticalTabs", true]] });
-  await TestUtils.waitForCondition(
-    () => select.disabled,
-    "The position select disables while vertical tabs are on"
-  );
   await SpecialPowers.popPrefEnv();
   await TestUtils.waitForCondition(
-    () => !select.disabled,
-    "The position select enables again with horizontal tabs"
+    () => select.disabled,
+    "The position select disables again while vertical tabs are on"
   );
 
   BrowserTestUtils.removeTab(tab);
