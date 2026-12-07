@@ -15,6 +15,11 @@ release it tracks. [Releases](https://github.com/skrblk/waterfox/releases) of th
 named after the upstream release they are built on plus `.v.1` (and `.v.1.<N>`
 for subsequent updates on the same base), and carry the changes as a patch series.
 
+- **Vertical tree tabs and a right-hand sidebar are enabled by default.**
+  New profiles start with the revamped sidebar positioned on the right
+  (`sidebar.position_start` = `false`), vertical tabs active
+  (`sidebar.verticalTabs` = `true`), and native tree tabs enabled
+  (`browser.tabs.verticalTabs.tree.enabled` = `true`).
 - **Tab groups offer seven additional palette colors with perceptual Sync and extension mapping.**
   Adds **Teal**, **Indigo**, **Magenta**, **Coral**, **Lime**, **Brown**, and
   **Slate** to the tab-group editor swatches alongside the nine built-in colors,

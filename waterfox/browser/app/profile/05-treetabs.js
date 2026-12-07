@@ -4,9 +4,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
-// Native tree tabs, shown only while vertical tabs are on. Off by default;
+// Native tree tabs, shown while vertical tabs are on. On by default;
 // the master switch lives beside Mozilla's own sidebar.verticalTabs pref.
-pref("browser.tabs.verticalTabs.tree.enabled", false);
+pref("browser.tabs.verticalTabs.tree.enabled", true);
 pref("browser.tabs.verticalTabs.tree.migrated", false);
 
 // How a freshly opened tab joins the tree: 0 always a root, 1 child of its
