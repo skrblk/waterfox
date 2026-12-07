@@ -154,6 +154,23 @@ export const TreeTabsService = {
     return this._isEnabled() && Boolean(this._getNode(tab)?.sticky);
   },
 
+  getStickyTabs(window) {
+    if (!this._isEnabled()) {
+      return [];
+    }
+    const state = this._getStateForWindow(window);
+    if (!state) {
+      return [];
+    }
+    const sticky = [];
+    for (const [tab, node] of state.nodes) {
+      if (node?.sticky && tab && !tab.closing) {
+        sticky.push(tab);
+      }
+    }
+    return sticky;
+  },
+
   setSticky(tab, sticky) {
     if (!this._isEnabled() || !tab) {
       return;

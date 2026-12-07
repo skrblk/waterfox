@@ -97,6 +97,10 @@ class WorkspaceController {
   }
 
   destroy() {
+    if (this.applyTimer) {
+      this.window.clearTimeout(this.applyTimer);
+      this.applyTimer = null;
+    }
     const container = this.browser.tabContainer;
     for (const type of [
       "TabOpen",
@@ -163,7 +167,7 @@ class WorkspaceController {
             const id = this.pendingWorkspace || this.membership(opener);
             lazy.SessionStore.setCustomTabValue(tab, TAB_KEY, id);
           }
-          this.window.setTimeout(() => this.apply(), 0);
+          this.scheduleApply();
         }
         break;
       }
@@ -187,7 +191,7 @@ class WorkspaceController {
           }
         }
         if (!this.restoring) {
-          this.window.setTimeout(() => this.apply(), 0);
+          this.scheduleApply();
         }
         break;
       case "TabPinned":
@@ -195,7 +199,7 @@ class WorkspaceController {
       case "TabUngrouped":
       case "SSTabRestored":
         if (!this.restoring) {
-          this.window.setTimeout(() => this.apply(), 0);
+          this.scheduleApply();
         }
         break;
       case "TabGrouped":
@@ -205,7 +209,7 @@ class WorkspaceController {
             ? this.browser.selectedTab
             : group?.tabs[0];
           this.normalizeGroup(group, this.membership(owner));
-          this.window.setTimeout(() => this.apply(), 0);
+          this.scheduleApply();
         }
         break;
       case "unload":
@@ -296,10 +300,27 @@ class WorkspaceController {
     this.box.prepend(this.row);
   }
 
+  scheduleApply() {
+    if (this.applyTimer || this.restoring) {
+      return;
+    }
+    this.applyTimer = this.window.setTimeout(() => {
+      this.applyTimer = null;
+      this.apply();
+    }, 0);
+  }
+
   render() {
     if (!this.row) {
       return;
     }
+    const sig = `${this.state.active}|${this.state.workspaces
+      .map(w => `${w.id}:${w.name || ""}`)
+      .join("\x1f")}`;
+    if (this._renderedSig === sig && this.tabs?.childElementCount === this.state.workspaces.length) {
+      return;
+    }
+    this._renderedSig = sig;
     const document = this.window.document;
     this.tabs.replaceChildren();
     for (const item of this.state.workspaces) {

@@ -315,7 +315,7 @@
   outline-offset: -2px !important;
 }
 
-#vertical-tabs[tree-tabs-enabled]:has(.tabbrowser-tab[data-tree-drop-position]) .tabbrowser-tab[data-tree-drop-target="child"] > .tab-stack > .tab-background {
+#vertical-tabs[tree-tabs-enabled][data-tree-has-drop-slot] .tabbrowser-tab[data-tree-drop-target="child"] > .tab-stack > .tab-background {
   outline: 1px solid color-mix(in srgb, var(--focus-outline-color, AccentColor) 55%, transparent) !important;
   outline-offset: -1px !important;
   background-color: color-mix(in srgb, var(--focus-outline-color, AccentColor) 8%, transparent) !important;
