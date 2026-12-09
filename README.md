@@ -15,6 +15,7 @@ release it tracks. [Releases](https://github.com/skrblk/waterfox/releases) of th
 named after the upstream release they are built on plus `.v.1` (and `.v.1.<N>`
 for subsequent updates on the same base), and carry the changes as a patch series.
 
+- **Vertical tree-tab `dragover` resolves drop targets in `O(1)` / `O(log N)` without duplicate passes or post-mutation flushes.** Deduplicates `dragover` handling across capture, native drag-and-drop, and outer `#vertical-tabs` listeners, resolves hovered row targets in `O(1)` and flow neighbors via sticky-aware `O(log N)` binary search instead of scanning all tabs, dirty-checks drop attributes before mutating the DOM, and reads non-flushing vertical bounds in `_getDropIndex` and `_getDragTarget`.
 - **Sticky-tab rendering reads the existing window state.** Fixes a missing accessor call in `TreeTabsService.getStickyTabs()` that threw a JavaScript exception during sticky-tab updates while tree tabs were enabled.
 - **Workspace refreshes preserve the selected pinned tab.** Pinning a tab and opening or closing background tabs keep the pinned page selected; explicitly switching workspaces still selects a tab in the chosen workspace.
 - **Workspace menus keep the restored workspace state.** Restoring unchanged workspace names and IDs rebuilds their menu bindings, so renaming a workspace afterward updates and saves the restored workspace.
