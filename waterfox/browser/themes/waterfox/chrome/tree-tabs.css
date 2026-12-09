@@ -62,11 +62,45 @@
 
 #waterfox-tree-workspaces .waterfox-tree-workspace,
 #waterfox-tree-workspaces .waterfox-tree-workspace-add {
+  appearance: none;
   flex: 0 0 auto;
   min-width: 24px;
+  min-height: 24px;
   max-width: 120px;
-  padding-inline: 6px;
+  padding: 3px 6px;
+  border: 0;
   border-radius: var(--border-radius-small);
+  background-color: transparent;
+  color: inherit;
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace:not([aria-pressed="true"]):hover,
+#waterfox-tree-workspaces .waterfox-tree-workspace-add:hover {
+  background-color: var(--toolbarbutton-hover-background);
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace:not([aria-pressed="true"]):hover:active,
+#waterfox-tree-workspaces .waterfox-tree-workspace-add:hover:active {
+  background-color: var(--toolbarbutton-active-background);
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  list-style-image: url("chrome://global/skin/icons/plus.svg");
+  -moz-context-properties: fill;
+  fill: currentColor;
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace-add > .toolbarbutton-icon {
+  width: 16px;
+  height: 16px;
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace-add > .toolbarbutton-text {
+  display: none;
 }
 
 #waterfox-tree-workspaces .waterfox-tree-workspace[aria-pressed="true"] {

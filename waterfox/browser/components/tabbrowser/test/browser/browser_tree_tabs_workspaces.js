@@ -237,3 +237,42 @@ add_task(async function test_workspace_refresh_preserves_pinned_selection() {
     await disableTreeTabs();
   }
 });
+
+add_task(async function test_workspace_add_button_renders_visible_icon() {
+  await enableTreeTabs();
+  const win = await BrowserTestUtils.openNewBrowserWindow();
+  try {
+    const row = await TestUtils.waitForCondition(
+      () => win.document.querySelector("#waterfox-tree-workspaces:not([hidden])"),
+      "Waiting for workspace strip"
+    );
+    await win.document.l10n.translateFragment(row);
+    const add = row.querySelector(".waterfox-tree-workspace-add");
+    ok(add, "Workspace add button exists");
+    const style = win.getComputedStyle(add);
+    ok(
+      style.listStyleImage.includes("plus.svg"),
+      `Add button uses visible plus.svg icon (got ${style.listStyleImage})`
+    );
+    const icon = add.querySelector(".toolbarbutton-icon");
+    ok(icon, "Add button renders its toolbarbutton icon element");
+    const iconRect = icon.getBoundingClientRect();
+    ok(
+      iconRect.width >= 12 && iconRect.height >= 12,
+      `Add button icon has visible dimensions (${iconRect.width}x${iconRect.height})`
+    );
+    is(
+      add.getAttribute("aria-label"),
+      "New workspace",
+      "Add button exposes localized aria-label"
+    );
+    is(
+      add.getAttribute("tooltiptext"),
+      "New workspace",
+      "Add button exposes localized tooltiptext"
+    );
+  } finally {
+    await BrowserTestUtils.closeWindow(win);
+    await disableTreeTabs();
+  }
+});
