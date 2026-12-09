@@ -10,7 +10,7 @@ const { SessionFile } = ChromeUtils.importESModule(
 const { SessionWriter } = ChromeUtils.importESModule(
   "resource:///modules/sessionstore/SessionWriter.sys.mjs"
 );
-const { SessionTabRecords } = ChromeUtils.importESModule(
+const { SessionTabRecords, SessionTabRecordWriter } = ChromeUtils.importESModule(
   "resource:///modules/sessionstore/SessionTabRecords.sys.mjs"
 );
 const { Paths } = SessionFile;
@@ -284,10 +284,10 @@ add_task(async function test_restart_writer_reuses_existing_disk_records() {
   Assert.equal(
     (await IOUtils.stat(path)).lastModified,
     1000000,
-    "Fresh writer after restart must reuse existing non-empty SHA-256 record files without rewriting"
+    "Fresh writer after restart must reuse valid SHA-256 record files without rewriting"
   );
 
-  // A truncated/corrupt leftover file on disk must not be trusted on init.
+  // A truncated leftover file on disk must not be trusted on init.
   await IOUtils.write(path, new Uint8Array([1, 2, 3, 4]));
   SessionWriter.init("recovery", false, Paths, {
     maxUpgradeBackups: 3,
@@ -301,6 +301,103 @@ add_task(async function test_restart_writer_reuses_existing_disk_records() {
     "Truncated record file must be rewritten on next checkpoint"
   );
   Assert.deepEqual((await SessionFile.read()).parsed, state);
+});
+
+add_task(async function test_restart_writer_repairs_corrupt_records() {
+  await resetWriter();
+  const state = closedState("available for repair");
+  await SessionWriter.write(state);
+  const path = await recordPath();
+  const wrongPayload = { entries: [{ url: "https://wrong.example/" }] };
+
+  for (const corrupt of [
+    () => IOUtils.writeJSON(path, wrongPayload, { compress: true }),
+    () => IOUtils.write(path, new Uint8Array(64).fill(1)),
+  ]) {
+    await corrupt();
+    Assert.greater((await IOUtils.stat(path)).size, 12);
+    const writer = new SessionTabRecordWriter(Paths.tabRecords);
+    const { checkpoint } = await writer.prepare(state);
+    const expanded = await SessionTabRecords.expand(checkpoint, Paths.tabRecords);
+    Assert.ok(!expanded.incomplete, "The next checkpoint repairs the record");
+    Assert.deepEqual(expanded.state, state);
+  }
+});
+
+add_task(async function test_restart_writer_validates_only_referenced_records() {
+  await resetWriter();
+  const state = closedState("shared valid payload");
+  await SessionWriter.write(state);
+  const path = await recordPath();
+  const unusedPath = PathUtils.join(
+    Paths.tabRecords,
+    "f".repeat(64) + ".jsonlz4"
+  );
+  await IOUtils.write(unusedPath, new Uint8Array(64).fill(1));
+  await IOUtils.setModificationTime(path, 1000000);
+  state.windows[0]._closedTabs.push(
+    structuredClone(state.windows[0]._closedTabs[0])
+  );
+
+  const reads = [];
+  const originalRead = IOUtils.read;
+  IOUtils.read = async (file, options) => {
+    reads.push(file);
+    return originalRead.call(IOUtils, file, options);
+  };
+  try {
+    const writer = new SessionTabRecordWriter(Paths.tabRecords);
+    await writer.prepare(state);
+    await writer.prepare(structuredClone(state));
+    Assert.deepEqual(reads, [path], "Validate each referenced record only once");
+  } finally {
+    IOUtils.read = originalRead;
+  }
+  Assert.equal((await IOUtils.stat(path)).lastModified, 1000000);
+});
+
+add_task(async function test_restart_writer_repairs_disappeared_record() {
+  await resetWriter();
+  const state = closedState("record removed before reuse");
+  await SessionWriter.write(state);
+  const path = await recordPath();
+  const writer = new SessionTabRecordWriter(Paths.tabRecords);
+  await writer.prepare(closedState("initialize with a different payload"));
+  await IOUtils.remove(path);
+
+  const { checkpoint } = await writer.prepare(state);
+  const expanded = await SessionTabRecords.expand(checkpoint, Paths.tabRecords);
+  Assert.ok(!expanded.incomplete, "A listed but missing record must be rewritten");
+  Assert.deepEqual(expanded.state, state);
+});
+
+add_task(async function test_restart_writer_retries_failed_record_repair() {
+  await resetWriter();
+  const state = closedState("retry available payload");
+  await SessionWriter.write(state);
+  const path = await recordPath();
+  await IOUtils.write(path, new Uint8Array(64).fill(1));
+  const writer = new SessionTabRecordWriter(Paths.tabRecords);
+  const originalWrite = IOUtils.write;
+  IOUtils.write = async (file, ...args) => {
+    if (file == path) {
+      throw new Error("Record repair blocked");
+    }
+    return originalWrite.call(IOUtils, file, ...args);
+  };
+  try {
+    await Assert.rejects(writer.prepare(state), /Record repair blocked/);
+  } finally {
+    IOUtils.write = originalWrite;
+  }
+
+  const { checkpoint } = await writer.prepare(state);
+  const expanded = await SessionTabRecords.expand(checkpoint, Paths.tabRecords);
+  Assert.ok(
+    !expanded.incomplete,
+    "Failed repair must not cache an invalid record"
+  );
+  Assert.deepEqual(expanded.state, state);
 });
 
 add_task(async function test_repeated_policies_and_principals_deduplicated() {

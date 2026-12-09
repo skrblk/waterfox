@@ -568,22 +568,7 @@ export class SessionTabRecordWriter {
     const children = await IOUtils.getChildren(this.#directory, {
       ignoreAbsent: true,
     });
-    const files = new Set();
-    for (const path of children) {
-      const name = PathUtils.filename(path);
-      files.add(name);
-      const match = /^([0-9a-f]{64})\.jsonlz4$/.exec(name);
-      if (!match) {
-        continue;
-      }
-      try {
-        const info = await IOUtils.stat(path);
-        if (info.type === "regular" && info.size > 12) {
-          this.#written.add(match[1]);
-        }
-      } catch {}
-    }
-    this.#files = files;
+    this.#files = new Set(children.map(path => PathUtils.filename(path)));
   }
 
   async prepare(state) {
@@ -672,8 +657,20 @@ export class SessionTabRecordWriter {
         const data = new TextEncoder().encode(JSON.stringify(compactedPayload));
         id = await digest(data);
         if (!this.#written.has(id) && !queuedIds.has(id)) {
-          queuedIds.add(id);
-          toWrite.push({ id, data });
+          const name = id + ".jsonlz4";
+          if (this.#files.has(name)) {
+            try {
+              const path = PathUtils.join(this.#directory, name);
+              const existing = await IOUtils.read(path, { decompress: true });
+              if ((await digest(existing)) == id) {
+                this.#written.add(id);
+              }
+            } catch {}
+          }
+          if (!this.#written.has(id)) {
+            queuedIds.add(id);
+            toWrite.push({ id, data });
+          }
         }
         this.#cache.set(key, { id, rawPayload });
       }
