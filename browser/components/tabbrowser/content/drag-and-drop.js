@@ -1084,7 +1084,13 @@
       let isBeforeMiddle;
 
       let elementForSize = elementToMove(item);
-      let rect = elementForSize.getBoundingClientRect();
+      let cachedRect =
+        this._tabbrowserTabs.verticalMode &&
+        window.windowUtils?.getBoundsWithoutFlushing?.(elementForSize);
+      let rect =
+        cachedRect && (cachedRect.height > 0 || cachedRect.width > 0)
+          ? cachedRect
+          : elementForSize.getBoundingClientRect();
       if (this._tabbrowserTabs.verticalMode) {
         let middle = rect.top + rect.height / 2;
         isBeforeMiddle = event.clientY < middle;
@@ -1137,7 +1143,13 @@
         target = target.parentNode;
       }
       if (target && ignoreSides) {
-        let rect = target.getBoundingClientRect();
+        let cachedRect =
+          this._tabbrowserTabs.verticalMode &&
+          window.windowUtils?.getBoundsWithoutFlushing?.(target);
+        let rect =
+          cachedRect && (cachedRect.height > 0 || cachedRect.width > 0)
+            ? cachedRect
+            : target.getBoundingClientRect();
         if (this._tabbrowserTabs.verticalMode) {
           let yMin = rect.top + rect.height * 0.25;
           let yMax = rect.bottom - rect.height * 0.25;
