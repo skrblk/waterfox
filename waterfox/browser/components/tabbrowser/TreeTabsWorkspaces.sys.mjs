@@ -540,22 +540,40 @@ class WorkspaceController {
       }
     }
 
+    if (await this.browser.runBeforeUnloadForTabs(tabsToClose)) {
+      return false;
+    }
+    if (this.window.closed || this.state.workspaces.length <= 1) {
+      return false;
+    }
+    const currentIndex = this.state.workspaces.findIndex(
+      entry => entry.id == id
+    );
+    if (currentIndex < 0) {
+      return false;
+    }
+    const currentTabs = this.browser.tabs.filter(
+      tab => !tab.pinned && !tab.closing && this.membership(tab) == id
+    );
+    const checkedTabs = new Set(tabsToClose);
+    if (
+      currentTabs.length != checkedTabs.size ||
+      currentTabs.some(tab => !checkedTabs.has(tab))
+    ) {
+      return false;
+    }
+
     const nextWorkspace =
       this.state.active != id
         ? this.state.active
-        : this.state.workspaces[index > 0 ? index - 1 : 1]?.id;
+        : this.state.workspaces[currentIndex > 0 ? currentIndex - 1 : 1]?.id;
     if (!nextWorkspace) {
       return false;
     }
     if (this.state.active == id) {
       this.switchTo(nextWorkspace);
     }
-    const currentIndex = this.state.workspaces.findIndex(
-      entry => entry.id == id
-    );
-    if (currentIndex >= 0) {
-      this.state.workspaces.splice(currentIndex, 1);
-    }
+    this.state.workspaces.splice(currentIndex, 1);
     this.lastSelected.delete(id);
     this.save();
 
@@ -563,7 +581,7 @@ class WorkspaceController {
       tab => !tab.pinned && !tab.closing && tab !== this.browser.selectedTab && tabsToClose.includes(tab)
     );
     if (liveRemovals.length) {
-      this.browser.removeTabs(liveRemovals);
+      this.browser.removeTabs(liveRemovals, { skipPermitUnload: true });
     }
     this.apply();
     return true;
