@@ -72,6 +72,47 @@ add_task(function test_sticky_snapshot_preserves_tree_and_tab_state() {
   );
 });
 
+add_task(function test_sticky_tabs_are_scoped_to_live_window_state() {
+  setupTreeService();
+  const win = createMockWindow();
+  const otherWindow = createMockWindow();
+  assertSameTabSet(
+    TreeTabsService.getStickyTabs(win),
+    [],
+    "A window without tree state has no sticky tabs"
+  );
+  Assert.ok(
+    !TreeTabsService._windowStates.has(win),
+    "Reading sticky tabs does not create window state"
+  );
+
+  const sticky = createMockTab(win);
+  const closing = createMockTab(win);
+  createMockTab(win);
+  const otherSticky = createMockTab(otherWindow);
+  TreeTabsService.setSticky(sticky, true);
+  TreeTabsService.setSticky(closing, true);
+  TreeTabsService.setSticky(otherSticky, true);
+  closing.closing = true;
+  assertSameTabSet(
+    TreeTabsService.getStickyTabs(win),
+    [sticky],
+    "Only live sticky tabs from the requested window are returned"
+  );
+  TreeTabsService.setSticky(sticky, false);
+  assertSameTabSet(
+    TreeTabsService.getStickyTabs(win),
+    [],
+    "Unsticking the last live sticky tab leaves no sticky tabs"
+  );
+  Services.prefs.setBoolPref(TREE_PREF_ENABLED, false);
+  assertSameTabSet(
+    TreeTabsService.getStickyTabs(otherWindow),
+    [],
+    "Disabled tree tabs have no active sticky tabs"
+  );
+});
+
 add_task(function test_invariant_rejects_cycles() {
   setupTreeService();
 
