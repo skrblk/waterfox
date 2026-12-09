@@ -599,10 +599,10 @@ class WorkspaceController {
       }
       lazy.SessionStore.setCustomTabValue(preferredTab, TAB_KEY, id);
     }
-    this.apply(preferredTab);
+    this.apply(preferredTab, { selectWorkspaceTab: true });
   }
 
-  apply(preferredTab = null) {
+  apply(preferredTab = null, { selectWorkspaceTab = false } = {}) {
     if (!this.enabled || this.restoring || this.applying) {
       return;
     }
@@ -632,7 +632,7 @@ class WorkspaceController {
       if (
         target &&
         (target == preferredTab ||
-          this.browser.selectedTab.pinned ||
+          (selectWorkspaceTab && this.browser.selectedTab.pinned) ||
           this.membership(this.browser.selectedTab) != this.state.active)
       ) {
         this.browser.selectedTab = target;

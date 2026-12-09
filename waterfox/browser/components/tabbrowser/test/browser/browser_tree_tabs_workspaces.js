@@ -101,3 +101,73 @@ add_task(async function test_workspace_strip_lifecycle_and_groups() {
     await disableTreeTabs();
   }
 });
+
+add_task(async function test_workspace_refresh_preserves_pinned_selection() {
+  await enableTreeTabs();
+  const win = await BrowserTestUtils.openNewBrowserWindow();
+  try {
+    const { TreeTabsWorkspaces } = ChromeUtils.importESModule(
+      "resource:///modules/TreeTabsWorkspaces.sys.mjs"
+    );
+    TreeTabsWorkspaces.onWindowOpened(win);
+    const controller = TreeTabsWorkspaces.getController(win);
+    await BrowserTestUtils.waitForCondition(
+      () => controller.enabled && !controller.applyTimer,
+      "Workspace controller is ready"
+    );
+
+    const pinned = win.gBrowser.selectedTab;
+    const ordinary = BrowserTestUtils.addTab(win.gBrowser, "about:blank");
+    win.gBrowser.pinTab(pinned);
+    await BrowserTestUtils.waitForCondition(
+      () => !controller.applyTimer,
+      "Pinning has finished refreshing the workspace"
+    );
+    is(win.gBrowser.selectedTab, pinned, "Pinning keeps the active tab selected");
+
+    const background = BrowserTestUtils.addTab(win.gBrowser, "about:blank");
+    await BrowserTestUtils.waitForCondition(
+      () => !controller.applyTimer,
+      "Opening a background tab has refreshed the workspace"
+    );
+    is(
+      win.gBrowser.selectedTab,
+      pinned,
+      "A background open does not replace the selected pinned tab"
+    );
+    await BrowserTestUtils.removeTab(background);
+    await BrowserTestUtils.waitForCondition(
+      () => !controller.applyTimer,
+      "Closing a background tab has refreshed the workspace"
+    );
+    is(
+      win.gBrowser.selectedTab,
+      pinned,
+      "A background close does not replace the selected pinned tab"
+    );
+
+    await controller.create();
+    const secondId = controller.state.active;
+    const secondTab = win.gBrowser.selectedTab;
+    isnot(secondTab, pinned, "Creating a workspace selects its new tab");
+    await BrowserTestUtils.switchTab(win.gBrowser, pinned);
+    controller.switchTo("default");
+    is(
+      win.gBrowser.selectedTab,
+      ordinary,
+      "An explicit workspace switch still selects the destination tab"
+    );
+    ok(secondTab.hidden, "The inactive workspace tab is hidden");
+
+    await BrowserTestUtils.switchTab(win.gBrowser, pinned);
+    controller.switchTo(secondId);
+    is(
+      win.gBrowser.selectedTab,
+      secondTab,
+      "Switching back from a pinned tab restores the workspace selection"
+    );
+  } finally {
+    await BrowserTestUtils.closeWindow(win);
+    await disableTreeTabs();
+  }
+});
