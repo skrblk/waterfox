@@ -145,6 +145,7 @@ class WorkspaceController {
         this.state = parseState(
           lazy.SessionStore.getCustomWindowValue(this.window, WINDOW_KEY)
         );
+        this._renderedSig = null;
         if (
           !this.browser.tabs.some(
             tab => !tab.pinned && this.membership(tab) == this.state.active

@@ -3,6 +3,72 @@
 
 "use strict";
 
+add_task(async function test_workspace_menus_follow_restored_state() {
+  await enableTreeTabs();
+  const win = await BrowserTestUtils.openNewBrowserWindow();
+  try {
+    const { TreeTabsWorkspaces } = ChromeUtils.importESModule(
+      "resource:///modules/TreeTabsWorkspaces.sys.mjs"
+    );
+    const { SessionStore } = ChromeUtils.importESModule(
+      "resource:///modules/sessionstore/SessionStore.sys.mjs"
+    );
+    TreeTabsWorkspaces.onWindowOpened(win);
+    const controller = TreeTabsWorkspaces.getController(win);
+    await BrowserTestUtils.waitForCondition(
+      () => controller.enabled && !controller.applyTimer,
+      "Workspace controller is ready"
+    );
+    const list = win.document.querySelector(".waterfox-tree-workspace-list");
+    const previousButton = list.firstElementChild;
+    const previousItem = controller.state.workspaces[0];
+    controller.apply();
+    is(
+      list.firstElementChild,
+      previousButton,
+      "An ordinary refresh reuses unchanged workspace buttons"
+    );
+
+    controller.save();
+    controller.handleEvent({ type: "SSWindowRestoring" });
+    controller.handleEvent({ type: "SSWindowRestored" });
+    const currentItem = controller.state.workspaces[0];
+    isnot(currentItem, previousItem, "Restoration replaced the state objects");
+
+    const openMenu = controller.openMenu;
+    let menuItem;
+    try {
+      controller.openMenu = (_event, item) => {
+        menuItem = item;
+      };
+      list.firstElementChild.dispatchEvent(
+        new win.MouseEvent("contextmenu", { bubbles: true, cancelable: true })
+      );
+    } finally {
+      controller.openMenu = openMenu;
+    }
+    is(menuItem, currentItem, "The workspace menu uses the restored item");
+    menuItem.name = "Restored workspace";
+    controller.save();
+    controller.render();
+    is(
+      JSON.parse(
+        SessionStore.getCustomWindowValue(win, "waterfox:tree-workspaces")
+      ).workspaces[0].name,
+      "Restored workspace",
+      "A name edited through the menu item is saved in the current state"
+    );
+    is(
+      list.firstElementChild.getAttribute("label"),
+      "Restored workspace",
+      "The workspace button reflects the edited name"
+    );
+  } finally {
+    await BrowserTestUtils.closeWindow(win);
+    await disableTreeTabs();
+  }
+});
+
 add_task(async function test_workspace_strip_lifecycle_and_groups() {
   await enableTreeTabs();
   const win = await BrowserTestUtils.openNewBrowserWindow();
