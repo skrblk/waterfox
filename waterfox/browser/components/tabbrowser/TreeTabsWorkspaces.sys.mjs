@@ -6,6 +6,7 @@ const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   SessionStore: "resource:///modules/sessionstore/SessionStore.sys.mjs",
   TreeTabsService: "resource:///modules/TreeTabsService.sys.mjs",
+  TreeTabsUI: "resource:///modules/TreeTabsUI.sys.mjs",
 });
 
 const PREF_ENABLED = "browser.tabs.verticalTabs.tree.enabled";
@@ -262,14 +263,16 @@ class WorkspaceController {
       if (this.row) {
         this.row.hidden = true;
       }
-      for (const tab of this.browser.tabs) {
-        if (this.ownsHidden(tab)) {
-          this.browser.showTab(tab);
+      lazy.TreeTabsUI.withFinalTreeRender(this.window, () => {
+        for (const tab of this.browser.tabs) {
+          if (this.ownsHidden(tab)) {
+            this.browser.showTab(tab);
+          }
         }
-      }
-      for (const group of this.browser.tabGroups) {
-        group.removeAttribute("data-workspace-hidden");
-      }
+        for (const group of this.browser.tabGroups) {
+          group.removeAttribute("data-workspace-hidden");
+        }
+      });
     }
   }
 
@@ -637,58 +640,86 @@ class WorkspaceController {
     }
     this.applying = true;
     try {
-      for (const group of this.browser.tabGroups) {
-        const first = group.tabs.find(tab => !tab.pinned);
-        if (first) {
-          this.normalizeGroup(group, this.membership(first));
-        }
-      }
-      const available = tab =>
-        !!tab &&
-        this.browser.tabs.includes(tab) &&
-        !tab.pinned &&
-        !tab.closing &&
-        this.membership(tab) == this.state.active &&
-        (this.ownsHidden(tab) || !tab.hidden);
-      const target =
-        (available(preferredTab) && preferredTab) ||
-        (available(this.lastSelected.get(this.state.active)) &&
-          this.lastSelected.get(this.state.active)) ||
-        this.browser.tabs.find(available);
-      if (target && this.ownsHidden(target)) {
-        this.browser.showTab(target);
-      }
-      if (
-        target &&
-        (target == preferredTab ||
-          (selectWorkspaceTab && this.browser.selectedTab.pinned) ||
-          this.membership(this.browser.selectedTab) != this.state.active)
-      ) {
-        this.browser.selectedTab = target;
-      }
-      if (target) {
-        this.lastSelected.set(this.state.active, target);
-      }
-      for (const tab of this.browser.tabs) {
-        if (tab.pinned || tab.closing) {
-          continue;
-        }
-        if (this.membership(tab) == this.state.active) {
-          if (this.ownsHidden(tab)) {
-            this.browser.showTab(tab);
+      lazy.TreeTabsUI.withFinalTreeRender(this.window, () => {
+        const activeId = this.state.active;
+        const workspaceIds = new Set(this.state.workspaces.map(item => item.id));
+        const fallbackId = this.fallbackWorkspaceId();
+        const cachedMembership = new Map();
+        const membershipOf = tab => {
+          if (!tab || tab.pinned) {
+            return activeId;
           }
-        } else if (!tab.hidden && !tab.selected) {
-          this.browser.hideTab(tab, HIDDEN_BY);
+          let id = cachedMembership.get(tab);
+          if (id === undefined) {
+            const raw = lazy.SessionStore.getCustomTabValue(tab, TAB_KEY);
+            id = workspaceIds.has(raw) ? raw : fallbackId;
+            cachedMembership.set(tab, id);
+          }
+          return id;
+        };
+
+        for (const group of this.browser.tabGroups) {
+          const first = group.tabs.find(tab => !tab.pinned);
+          if (first) {
+            const targetId = membershipOf(first);
+            for (const tab of group.tabs) {
+              if (!tab.pinned && membershipOf(tab) != targetId) {
+                lazy.SessionStore.setCustomTabValue(tab, TAB_KEY, targetId);
+                cachedMembership.set(tab, targetId);
+              }
+            }
+          }
         }
-      }
-      for (const group of this.browser.tabGroups) {
-        group.toggleAttribute(
-          "data-workspace-hidden",
-          group.tabs.length > 0 &&
-            group.tabs.every(tab => this.ownsHidden(tab))
-        );
-      }
-      this.render();
+
+        const tabs = this.browser.tabs;
+        const tabSet = new Set(tabs);
+        const available = tab =>
+          !!tab &&
+          tabSet.has(tab) &&
+          !tab.pinned &&
+          !tab.closing &&
+          membershipOf(tab) == activeId &&
+          (this.ownsHidden(tab) || !tab.hidden);
+        const target =
+          (available(preferredTab) && preferredTab) ||
+          (available(this.lastSelected.get(activeId)) &&
+            this.lastSelected.get(activeId)) ||
+          tabs.find(available);
+        if (target && this.ownsHidden(target)) {
+          this.browser.showTab(target);
+        }
+        if (
+          target &&
+          (target == preferredTab ||
+            (selectWorkspaceTab && this.browser.selectedTab.pinned) ||
+            membershipOf(this.browser.selectedTab) != activeId)
+        ) {
+          this.browser.selectedTab = target;
+        }
+        if (target) {
+          this.lastSelected.set(activeId, target);
+        }
+        for (const tab of tabs) {
+          if (tab.pinned || tab.closing) {
+            continue;
+          }
+          if (membershipOf(tab) == activeId) {
+            if (this.ownsHidden(tab)) {
+              this.browser.showTab(tab);
+            }
+          } else if (!tab.hidden && !tab.selected) {
+            this.browser.hideTab(tab, HIDDEN_BY);
+          }
+        }
+        for (const group of this.browser.tabGroups) {
+          group.toggleAttribute(
+            "data-workspace-hidden",
+            group.tabs.length > 0 &&
+              group.tabs.every(tab => this.ownsHidden(tab))
+          );
+        }
+        this.render();
+      });
     } finally {
       this.applying = false;
     }

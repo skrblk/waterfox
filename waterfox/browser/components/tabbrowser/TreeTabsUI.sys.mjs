@@ -3012,8 +3012,12 @@ function createTreeTabsController(window) {
         return;
       }
 
-      // Hidden tabs keep their tree links; only the rendering changes.
-      this._updateAllTabs();
+      // Hidden tabs keep their tree links; only sticky-row layout depends on
+      // external TabHide/TabShow visibility changes.
+      if (this._deferTreeRender()) {
+        return;
+      }
+      this._scheduleStickyTabs();
     },
 
     _handleTabPinned(tab) {
@@ -4521,6 +4525,20 @@ function createTreeTabsController(window) {
       };
     },
 
+    _getVerticalTabsWidth() {
+      const box = this._verticalTabsBox;
+      if (!box) {
+        return 250;
+      }
+      const cached = window.windowUtils?.getBoundsWithoutFlushing?.(box);
+      return (
+        cached?.width ||
+        this._lastObservedBoxWidth ||
+        box.getBoundingClientRect().width ||
+        250
+      );
+    },
+
     _updateAllTabs() {
       if (this._deferTreeRender()) {
         return;
@@ -4534,8 +4552,7 @@ function createTreeTabsController(window) {
         "--tree-indent-unit",
         `${indentPx}px`
       );
-      const containerWidth =
-        this._verticalTabsBox?.getBoundingClientRect().width || 250;
+      const containerWidth = this._getVerticalTabsWidth();
       this._lastObservedBoxWidth = Math.round(containerWidth);
       const minTabContentWidth = 120;
       const maxIndent = Math.max(0, containerWidth - minTabContentWidth);
@@ -4575,10 +4592,8 @@ function createTreeTabsController(window) {
       let maxLevel = maxVisualLevel;
       if (maxLevel == null) {
         const widthCap = Math.floor(
-          Math.max(
-            0,
-            (this._verticalTabsBox?.getBoundingClientRect().width || 250) - 120
-          ) / (indentPx ?? Services.prefs.getIntPref(PREF_INDENT_PX, 16))
+          Math.max(0, this._getVerticalTabsWidth() - 120) /
+            (indentPx ?? Services.prefs.getIntPref(PREF_INDENT_PX, 16))
         );
         const prefCap = Services.prefs.getIntPref(
           PREF_MAX_VISUAL_INDENT_LEVEL,

@@ -252,6 +252,10 @@ var ctrlTab = {
   },
 
   get tabList() {
+    if (this._recentlyUsedSortNeeded) {
+      this._recentlyUsedSortNeeded = false;
+      this._sortRecentlyUsedTabs();
+    }
     return this._recentlyUsedTabs;
   },
 
@@ -265,6 +269,7 @@ var ctrlTab = {
   uninit: function ctrlTab_uninit() {
     if (this._recentlyUsedTabs) {
       this._recentlyUsedTabs = null;
+      this._recentlyUsedSortNeeded = false;
       this._init(false);
     }
   },
@@ -463,6 +468,11 @@ var ctrlTab = {
 
     // If the tab is already in the list, remove it before re-inserting it.
     this.detachTab(aTab);
+
+    if (aPos != null && this._recentlyUsedSortNeeded) {
+      this._recentlyUsedSortNeeded = false;
+      this._sortRecentlyUsedTabs();
+    }
 
     if (aPos == 0) {
       this._recentlyUsedTabs.unshift(aTab);
@@ -686,7 +696,7 @@ var ctrlTab = {
         break;
       case "TabShow":
         this.attachTab(event.target);
-        this._sortRecentlyUsedTabs();
+        this._recentlyUsedSortNeeded = true;
         break;
       case "keydown":
         this.onKeyDown(event);
@@ -757,6 +767,7 @@ var ctrlTab = {
     );
   },
   _initRecentlyUsedTabs() {
+    this._recentlyUsedSortNeeded = false;
     this._recentlyUsedTabs = Array.prototype.filter.call(
       gBrowser.tabs,
       tab => !tab.closing && !tab.hidden
