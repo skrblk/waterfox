@@ -16,6 +16,7 @@ named after the upstream release they are built on plus `.v.1` (and `.v.1.<N>`
 for subsequent updates on the same base), and carry the changes as a patch series.
 
 - **Sticky-tab rendering reads the existing window state.** Fixes a missing accessor call in `TreeTabsService.getStickyTabs()` that threw a JavaScript exception during sticky-tab updates while tree tabs were enabled.
+- **Workspace refreshes preserve the selected pinned tab.** Pinning a tab and opening or closing background tabs keep the pinned page selected; explicitly switching workspaces still selects a tab in the chosen workspace.
 - **Vertical tree-tab dragover, tab selection, sticky-tab, and workspace updates avoid full-strip reflows.**
   Reads non-flushing frame bounds and inline `translateY` offsets during `dragover`, replaces `#vertical-tabs:has([data-tree-drop-position])` with a direct `[data-tree-has-drop-slot]` state attribute, skips full-strip hidden/sticky scans on `TabSelect` when `sticky.activeTab` is off or no tabs are sticky, and coalesces burst workspace `apply()` / `render()` passes.
 - **External file-manager and link drags into vertical tree tabs show drop highlights and insert at slots.**
