@@ -294,9 +294,15 @@ class WorkspaceController {
     this.row.append(this.tabs);
     const add = document.createXULElement("toolbarbutton");
     add.className = "waterfox-tree-workspace-add";
-    add.setAttribute("label", "+");
     document.l10n.setAttributes(add, "waterfox-tree-workspace-add");
     add.addEventListener("command", () => this.create());
+    this.row.addEventListener("contextmenu", event => {
+      if (event.target?.closest?.(".waterfox-tree-workspace")) {
+        return;
+      }
+      event.preventDefault();
+      this.openMenu(event, null);
+    });
     this.row.append(add);
     this.box.prepend(this.row);
   }
@@ -356,22 +362,26 @@ class WorkspaceController {
       menuitem.addEventListener("command", action);
       popup.append(menuitem);
     };
-    addItem("waterfox-tree-workspace-rename", () => this.rename(item));
-    if (item.id != this.state.active) {
-      addItem("waterfox-tree-workspace-move-tab", () =>
-        this.moveCurrentTab(item.id)
-      );
-    }
-    if (this.state.workspaces.length > 1) {
+    if (item) {
+      addItem("waterfox-tree-workspace-rename", () => this.rename(item));
       if (item.id != this.state.active) {
-        addItem("waterfox-tree-workspace-merge", () =>
-          this.mergeWorkspace(item.id, this.state.active)
+        addItem("waterfox-tree-workspace-move-tab", () =>
+          this.moveCurrentTab(item.id)
         );
       }
-      addItem("waterfox-tree-workspace-close", () =>
-        this.closeWorkspace(item.id)
-      );
+      if (this.state.workspaces.length > 1) {
+        if (item.id != this.state.active) {
+          addItem("waterfox-tree-workspace-merge", () =>
+            this.mergeWorkspace(item.id, this.state.active)
+          );
+        }
+        addItem("waterfox-tree-workspace-close", () =>
+          this.closeWorkspace(item.id)
+        );
+      }
+      popup.append(document.createXULElement("menuseparator"));
     }
+    addItem("waterfox-tree-workspace-new", () => this.create());
     popup.addEventListener("popuphidden", () => popup.remove(), { once: true });
     document.getElementById("mainPopupSet").append(popup);
     popup.openPopupAtScreen(event.screenX, event.screenY, true);
