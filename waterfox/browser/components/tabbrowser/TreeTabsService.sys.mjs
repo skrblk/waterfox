@@ -158,7 +158,7 @@ export const TreeTabsService = {
     if (!this._isEnabled()) {
       return [];
     }
-    const state = this._getStateForWindow(window);
+    const state = this._getWindowState(window);
     if (!state) {
       return [];
     }
