@@ -70,9 +70,13 @@ ChromeUtils.defineESModuleGetters(lazy, {
 
 function withFinalTreeRender(window, callback) {
   if (typeof window?.document?.getElementById == "function") {
+    let treeTabsUI;
     try {
-      return lazy.TreeTabsUI.withFinalTreeRender(window, callback);
+      treeTabsUI = lazy.TreeTabsUI;
     } catch {}
+    if (treeTabsUI) {
+      return treeTabsUI.withFinalTreeRender(window, callback);
+    }
   }
   return callback();
 }
