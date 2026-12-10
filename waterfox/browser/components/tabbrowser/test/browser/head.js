@@ -213,6 +213,23 @@ async function openTabContextMenu(tab) {
   return menu;
 }
 
+async function activateTabContextItem(menu, item) {
+  const hidden = BrowserTestUtils.waitForPopupEvent(menu, "hidden");
+  const popup = item.closest("menupopup");
+  if (popup && popup != menu) {
+    const parentMenu = popup.parentElement;
+    if (parentMenu && popup.state != "open") {
+      const subShown = BrowserTestUtils.waitForPopupEvent(popup, "shown");
+      parentMenu.openMenu(true);
+      await subShown;
+    }
+    popup.activateItem(item);
+  } else {
+    menu.activateItem(item);
+  }
+  await hidden;
+}
+
 async function closeTabContextMenu() {
   const menu = document.getElementById("tabContextMenu");
   if (!menu || menu.state == "closed") {

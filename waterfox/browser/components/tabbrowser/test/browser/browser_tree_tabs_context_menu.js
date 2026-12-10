@@ -34,9 +34,7 @@ add_task(async function test_tree_tabs_context_menu_commands() {
   ok(!collapseItem.hidden, "Collapse This Tree is visible when expanded");
   ok(expandItem.hidden, "Expand This Tree is hidden while expanded");
 
-  let hidden = BrowserTestUtils.waitForPopupEvent(menu, "hidden");
-  menu.activateItem(collapseItem);
-  await hidden;
+  await activateTabContextItem(menu, collapseItem);
 
   await waitForTreeCondition(
     () => gBrowser.TreeTabsService.isCollapsed(parentTab),
@@ -54,9 +52,7 @@ add_task(async function test_tree_tabs_context_menu_commands() {
   );
   ok(!expandItem.hidden, "Expand This Tree is visible when collapsed");
 
-  hidden = BrowserTestUtils.waitForPopupEvent(menu, "hidden");
-  menu.activateItem(closeDescendantsItem);
-  await hidden;
+  await activateTabContextItem(menu, closeDescendantsItem);
 
   await waitForTreeCondition(
     () =>
@@ -124,9 +120,7 @@ add_task(async function test_tree_tabs_context_menu_copy_links() {
   ok(!copyTreeItem.hidden, "Copy Tree is visible for a tree");
   ok(!copyDescendantsItem.hidden, "Copy Descendants is visible for a tree");
 
-  let hidden = BrowserTestUtils.waitForPopupEvent(menu, "hidden");
-  menu.activateItem(copyTreeItem);
-  await hidden;
+  await activateTabContextItem(menu, copyTreeItem);
 
   is(
     SpecialPowers.getClipboardData("text/plain"),
@@ -140,9 +134,7 @@ add_task(async function test_tree_tabs_context_menu_copy_links() {
   );
 
   menu = await openTabContextMenu(parentTab);
-  hidden = BrowserTestUtils.waitForPopupEvent(menu, "hidden");
-  menu.activateItem(copyDescendantsItem);
-  await hidden;
+  await activateTabContextItem(menu, copyDescendantsItem);
 
   const copiedDescendants = SpecialPowers.getClipboardData("text/plain");
   is(
@@ -186,9 +178,7 @@ add_task(async function test_recursive_and_native_tree_context_actions() {
   const unloadTree = document.getElementById("context_unloadTree");
 
   let menu = await openTabContextMenu(rootTab);
-  let hidden = BrowserTestUtils.waitForPopupEvent(menu, "hidden");
-  menu.activateItem(collapseRecursive);
-  await hidden;
+  await activateTabContextItem(menu, collapseRecursive);
   await waitForTreeCondition(
     () =>
       gBrowser.TreeTabsService.isCollapsed(rootTab) &&
@@ -201,9 +191,7 @@ add_task(async function test_recursive_and_native_tree_context_actions() {
   );
 
   menu = await openTabContextMenu(rootTab);
-  hidden = BrowserTestUtils.waitForPopupEvent(menu, "hidden");
-  menu.activateItem(expandRecursive);
-  await hidden;
+  await activateTabContextItem(menu, expandRecursive);
   await waitForTreeCondition(
     () =>
       !gBrowser.TreeTabsService.isCollapsed(rootTab) &&
@@ -219,9 +207,7 @@ add_task(async function test_recursive_and_native_tree_context_actions() {
   };
   try {
     menu = await openTabContextMenu(rootTab);
-    hidden = BrowserTestUtils.waitForPopupEvent(menu, "hidden");
-    menu.activateItem(unloadTree);
-    await hidden;
+    await activateTabContextItem(menu, unloadTree);
     Assert.deepEqual(
       unloadedTabs,
       [rootTab, childTab, grandchildTab],
@@ -261,9 +247,7 @@ add_task(async function test_structural_tree_context_menu_actions() {
     let menu = await openTabContextMenu(childB);
     const indentItem = document.getElementById("context_indentTree");
     ok(indentItem && !indentItem.hidden, "Indent Under Previous Tab is visible");
-    let hidden = BrowserTestUtils.waitForPopupEvent(menu, "hidden");
-    menu.activateItem(indentItem);
-    await hidden;
+    await activateTabContextItem(menu, indentItem);
     is(getTreeParent(childB), childA, "childB indented under childA");
     is(getTreeParent(grandB), childB, "childB kept its own child");
 
@@ -271,9 +255,7 @@ add_task(async function test_structural_tree_context_menu_actions() {
     menu = await openTabContextMenu(childA);
     const flattenItem = document.getElementById("context_flattenTree");
     ok(flattenItem && !flattenItem.hidden, "Flatten Tree is visible on non-root parent");
-    hidden = BrowserTestUtils.waitForPopupEvent(menu, "hidden");
-    menu.activateItem(flattenItem);
-    await hidden;
+    await activateTabContextItem(menu, flattenItem);
     is(getTreeParent(childA), root, "childA remains under root");
     is(getTreeParent(childB), root, "childB flattened to root's level");
     is(getTreeParent(grandB), root, "grandB flattened to root's level");
@@ -282,18 +264,14 @@ add_task(async function test_structural_tree_context_menu_actions() {
     menu = await openTabContextMenu(childB);
     const outdentItem = document.getElementById("context_outdentTree");
     ok(outdentItem && !outdentItem.hidden, "Promote Tab Up One Level is visible");
-    hidden = BrowserTestUtils.waitForPopupEvent(menu, "hidden");
-    menu.activateItem(outdentItem);
-    await hidden;
+    await activateTabContextItem(menu, outdentItem);
     is(getTreeParent(childB), null, "childB promoted to root");
 
     // 4. Attach Under New Group Tab on childB.
     menu = await openTabContextMenu(childB);
     const groupItem = document.getElementById("context_groupTabsUnderNewGroupTab");
     ok(groupItem && !groupItem.hidden, "Attach Under New Group Tab is visible");
-    hidden = BrowserTestUtils.waitForPopupEvent(menu, "hidden");
-    menu.activateItem(groupItem);
-    await hidden;
+    await activateTabContextItem(menu, groupItem);
     createdGroupTab = getTreeParent(childB);
     ok(
       createdGroupTab && TreeTabsGroups.isGroupTab(createdGroupTab),

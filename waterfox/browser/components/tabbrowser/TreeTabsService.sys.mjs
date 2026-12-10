@@ -1350,7 +1350,7 @@ export const TreeTabsService = {
     return descendants;
   },
 
-  collapseAll(window) {
+  collapseAll(window, { activeWorkspaceOnly = false } = {}) {
     if (!this._isEnabled()) {
       return;
     }
@@ -1359,6 +1359,9 @@ export const TreeTabsService = {
       return;
     }
     for (const node of state.nodes.values()) {
+      if (activeWorkspaceOnly && node.tab.hidden) {
+        continue;
+      }
       if (node.children.length && !node.collapsed) {
         node.collapsed = true;
         this._notify("tree-tabs-subtree-collapsed-changed", {
@@ -1369,7 +1372,7 @@ export const TreeTabsService = {
     }
   },
 
-  expandAll(window) {
+  expandAll(window, { activeWorkspaceOnly = false } = {}) {
     if (!this._isEnabled()) {
       return;
     }
@@ -1378,6 +1381,9 @@ export const TreeTabsService = {
       return;
     }
     for (const node of state.nodes.values()) {
+      if (activeWorkspaceOnly && node.tab.hidden) {
+        continue;
+      }
       if (node.collapsed) {
         node.collapsed = false;
         this._notify("tree-tabs-subtree-collapsed-changed", {
