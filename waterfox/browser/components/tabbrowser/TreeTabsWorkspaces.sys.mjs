@@ -1213,12 +1213,10 @@ class WorkspaceController {
     if (!nextWorkspace) {
       return false;
     }
-    if (this.state.active == id) {
+    const wasActive = this.state.active == id;
+    if (wasActive) {
       this.switchTo(nextWorkspace);
     }
-    this.state.workspaces.splice(currentIndex, 1);
-    this.lastSelected.delete(id);
-    this.save();
 
     const liveRemovals = this.browser.tabs.filter(
       tab =>
@@ -1229,6 +1227,23 @@ class WorkspaceController {
     );
     if (liveRemovals.length) {
       this.browser.removeTabs(liveRemovals, { skipPermitUnload: true });
+    }
+    const survivingTabs = this.browser.tabs.filter(
+      tab => !tab.pinned && !tab.closing && this.membership(tab) == id
+    );
+    if (survivingTabs.length) {
+      if (wasActive && this.state.active == nextWorkspace) {
+        this.switchTo(id, survivingTabs[0]);
+      } else {
+        this.apply();
+      }
+      return false;
+    }
+    const finalIndex = this.state.workspaces.findIndex(entry => entry.id == id);
+    if (finalIndex >= 0) {
+      this.state.workspaces.splice(finalIndex, 1);
+      this.lastSelected.delete(id);
+      this.save();
     }
     this.apply();
     return true;
