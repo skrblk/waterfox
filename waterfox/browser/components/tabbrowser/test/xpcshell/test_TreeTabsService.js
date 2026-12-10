@@ -40,6 +40,80 @@ registerCleanupFunction(() => {
   resetTreeTestPrefs();
 });
 
+add_task(function test_explicit_close_preserves_survivors_under_parent_policies() {
+  for (const closeParentBehavior of [0, 1, 2, 3, 4]) {
+    setupTreeService({ closeParentBehavior });
+    const win = createMockWindow();
+    const grandparent = createMockTab(win);
+    const parent = createMockTab(win);
+    const first = createMockTab(win);
+    const second = createMockTab(win);
+    const grandchild = createMockTab(win);
+    TreeTabsService.attachTab(parent, grandparent);
+    TreeTabsService.attachTab(first, parent);
+    TreeTabsService.attachTab(second, parent);
+    TreeTabsService.attachTab(grandchild, first);
+    TreeTabsService.setSticky(first, true);
+
+    const requested = [];
+    const observer = (_subject, topic) => requested.push(topic);
+    Services.obs.addObserver(observer, "tree-tabs-close-requested");
+    Services.obs.addObserver(observer, "tree-tabs-group-replace-requested");
+    try {
+      TreeTabsService.withExplicitClose(
+        [parent, first, second, grandchild],
+        () => {
+          Assert.equal(TreeTabsService.getParent(first), parent);
+          assertSameTabSet(
+            TreeTabsService.getTabsClosingWith(parent),
+            [parent],
+            "The native close cannot expand the explicit set"
+          );
+          parent.closing = true;
+          TreeTabsService.onTabClosed(parent);
+        }
+      );
+      Assert.equal(TreeTabsService.getParent(first), grandparent);
+      Assert.equal(TreeTabsService.getParent(second), grandparent);
+      Assert.equal(TreeTabsService.getParent(grandchild), first);
+      Assert.ok(TreeTabsService.isSticky(first));
+      Assert.deepEqual(requested, [], "No extra close or replacement is requested");
+    } finally {
+      Services.obs.removeObserver(observer, "tree-tabs-close-requested");
+      Services.obs.removeObserver(observer, "tree-tabs-group-replace-requested");
+    }
+  }
+});
+
+add_task(function test_explicit_close_scope_nests_and_cleans_up_after_errors() {
+  setupTreeService({ closeParentBehavior: 2 });
+  const win = createMockWindow();
+  const outer = createMockTab(win);
+  const outerChild = createMockTab(win);
+  const inner = createMockTab(win);
+  const innerChild = createMockTab(win);
+  TreeTabsService.attachTab(outerChild, outer);
+  TreeTabsService.attachTab(innerChild, inner);
+
+  TreeTabsService.withExplicitClose([outer], () => {
+    Assert.throws(
+      () =>
+        TreeTabsService.withExplicitClose([outer, inner], () => {
+          Assert.equal(TreeTabsService.getTabsClosingWith(outer).length, 1);
+          Assert.equal(TreeTabsService.getTabsClosingWith(inner).length, 1);
+          throw new Error("close failed");
+        }),
+      /close failed/
+    );
+    Assert.equal(TreeTabsService.getTabsClosingWith(outer).length, 1);
+    Assert.equal(TreeTabsService.getTabsClosingWith(inner).length, 2);
+  });
+  Assert.equal(TreeTabsService.getTabsClosingWith(outer).length, 2);
+  Assert.equal(TreeTabsService.getTabsClosingWith(inner).length, 2);
+  Assert.equal(TreeTabsService.getParent(outerChild), outer);
+  Assert.equal(TreeTabsService.getParent(innerChild), inner);
+});
+
 add_task(function test_sticky_snapshot_preserves_tree_and_tab_state() {
   setupTreeService();
   const source = createMockWindow();

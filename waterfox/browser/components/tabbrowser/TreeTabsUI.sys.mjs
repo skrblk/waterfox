@@ -4300,34 +4300,45 @@ function createTreeTabsController(window) {
       }
     },
 
-    _closeTrees(roots, { descendantsOnly = false, confirm = true } = {}) {
+    async _closeTrees(roots, { descendantsOnly = false, confirm = true } = {}) {
       const tabsToClose = this._getTreeContextTabs(roots, {
         descendantsOnly,
-      }).filter(tab => tab && !tab.closing);
-      if (confirm && !this._confirmCloseTreeTabCount(tabsToClose.length)) {
+      }).filter(tab => this._ownsTab(tab) && !tab.closing && !tab.pinned);
+      if (
+        !tabsToClose.length ||
+        (confirm && !this._confirmCloseTreeTabCount(tabsToClose.length))
+      ) {
         return;
       }
-      const hasBeforeUnload = tabsToClose.some(tab =>
-        window.gBrowser._hasBeforeUnload?.(tab)
+      // Native group removal must not defer beyond the explicit-close scope.
+      const needsPreflight = tabsToClose.some(
+        tab => tab.group || window.gBrowser._hasBeforeUnload?.(tab)
       );
-      const closeRoots = () => {
-        for (const root of roots) {
-          if (descendantsOnly) {
-            lazy.TreeTabsService.closeDescendants(root);
-          } else {
-            lazy.TreeTabsService.closeTree(root);
-          }
-        }
-      };
-      this._withClosedTreeSet(tabsToClose, () => {
-        if (hasBeforeUnload) {
-          this._withFinalTreeRender(closeRoots);
-          this._removeTreeTabs(tabsToClose);
+      if (needsPreflight) {
+        if (await window.gBrowser.runBeforeUnloadForTabs(tabsToClose)) {
           return;
         }
+      }
+      if (window.closed) {
+        return;
+      }
+      const checkedTabs = new Set(tabsToClose);
+      const currentTabs = this._getTreeContextTabs(roots, {
+        descendantsOnly,
+      }).filter(tab => this._ownsTab(tab) && !tab.closing && !tab.pinned);
+      if (
+        currentTabs.length != checkedTabs.size ||
+        currentTabs.some(tab => !checkedTabs.has(tab))
+      ) {
+        return;
+      }
+      this._withClosedTreeSet(tabsToClose, () => {
         this._withFinalTreeRender(() => {
-          closeRoots();
-          this._removeTreeTabs(tabsToClose);
+          lazy.TreeTabsService.withExplicitClose(tabsToClose, () => {
+            window.gBrowser.removeTabs(tabsToClose, {
+              skipPermitUnload: needsPreflight,
+            });
+          });
         });
       });
     },

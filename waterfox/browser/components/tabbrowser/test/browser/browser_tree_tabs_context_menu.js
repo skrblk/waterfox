@@ -291,3 +291,229 @@ add_task(async function test_structural_tree_context_menu_actions() {
     }
   }
 });
+
+async function withTreeClosePermissionFixture(callback) {
+  const win = await BrowserTestUtils.openNewBrowserWindow();
+  const browser = win.gBrowser;
+  const originalHasBeforeUnload = browser._hasBeforeUnload;
+  const originalRunBeforeUnload = browser.runBeforeUnloadForTabs;
+  const originalRemoveTabs = browser.removeTabs;
+  try {
+    const { TreeTabsUI } = ChromeUtils.importESModule(
+      "resource:///modules/TreeTabsUI.sys.mjs"
+    );
+    await BrowserTestUtils.waitForCondition(
+      () => TreeTabsUI._controllers.get(win)?._initialized,
+      "The tree controller is initialized"
+    );
+    const controller = TreeTabsUI._controllers.get(win);
+    const service = browser.TreeTabsService;
+    const parent = browser.selectedTab;
+    const child = BrowserTestUtils.addTab(browser, "about:blank?close-child");
+    const grandchild = BrowserTestUtils.addTab(
+      browser,
+      "about:blank?close-grandchild"
+    );
+    service.attachTab(child, parent);
+    service.attachTab(grandchild, child);
+    const removals = [];
+    browser._hasBeforeUnload = tab => [parent, child, grandchild].includes(tab);
+    browser.removeTabs = (tabs, options) => {
+      removals.push({ tabs: [...tabs], options });
+    };
+    await callback({
+      win,
+      browser,
+      controller,
+      service,
+      parent,
+      child,
+      grandchild,
+      removals,
+      nativeRemoveTabs: originalRemoveTabs,
+    });
+  } finally {
+    browser._hasBeforeUnload = originalHasBeforeUnload;
+    browser.runBeforeUnloadForTabs = originalRunBeforeUnload;
+    browser.removeTabs = originalRemoveTabs;
+    await BrowserTestUtils.closeWindow(win);
+  }
+}
+
+add_task(async function test_tree_close_unload_veto_preserves_relationships() {
+  await enableTreeTabs();
+  try {
+    for (const descendantsOnly of [false, true]) {
+      await withTreeClosePermissionFixture(async fixture => {
+        const {
+          browser,
+          controller,
+          service,
+          parent,
+          child,
+          grandchild,
+          removals,
+        } = fixture;
+        let preflights = 0;
+        browser.runBeforeUnloadForTabs = async tabs => {
+          preflights++;
+          is(
+            tabs.length,
+            descendantsOnly ? 2 : 3,
+            "Checks the intended tree tabs"
+          );
+          is(
+            service.getParent(child),
+            parent,
+            "Preflight precedes model mutation"
+          );
+          return true;
+        };
+        await controller._closeTrees([parent], { descendantsOnly });
+        is(preflights, 1, "The command checks unload permission once");
+        is(removals.length, 0, "A veto prevents removal");
+        is(service.getParent(child), parent, "The live child keeps its parent");
+        is(
+          service.getParent(grandchild),
+          child,
+          "The live grandchild keeps its parent"
+        );
+        ok(
+          !browser.TreeTabsStore.hasActiveClosedTreeSet(fixture.win),
+          "A canceled close leaves no closed-tree transaction"
+        );
+      });
+    }
+  } finally {
+    await disableTreeTabs();
+  }
+});
+
+add_task(async function test_tree_close_revalidates_approved_targets() {
+  await enableTreeTabs();
+  try {
+    for (const changed of [false, true]) {
+      await withTreeClosePermissionFixture(async fixture => {
+        const {
+          browser,
+          controller,
+          service,
+          parent,
+          child,
+          grandchild,
+          removals,
+        } = fixture;
+        browser.runBeforeUnloadForTabs = async () => {
+          if (changed) {
+            service.detachTab(child);
+          }
+          return false;
+        };
+        await controller._closeTrees([parent]);
+        if (changed) {
+          is(
+            removals.length,
+            0,
+            "A changed tree invalidates the checked close set"
+          );
+          is(
+            service.getParent(grandchild),
+            child,
+            "The detached branch keeps its internal links"
+          );
+        } else {
+          is(removals.length, 1, "The approved tree is removed in one batch");
+          is(
+            removals[0].tabs.length,
+            3,
+            "The approved batch contains all tree tabs"
+          );
+          ok(
+            removals[0].options.skipPermitUnload,
+            "The tab-close branch receives the existing permission result"
+          );
+        }
+      });
+    }
+  } finally {
+    await disableTreeTabs();
+  }
+});
+
+add_task(async function test_tree_close_native_window_veto_preserves_tree() {
+  await enableTreeTabs();
+  await SpecialPowers.pushPrefEnv({
+    set: [["browser.tabs.closeWindowWithLastTab", true]],
+  });
+  try {
+    await withTreeClosePermissionFixture(async fixture => {
+      const { win, browser, controller, service, parent, child, grandchild } =
+        fixture;
+      const originalCloseWindow = win.closeWindow;
+      let windowCloseRequests = 0;
+      try {
+        browser.removeTabs = fixture.nativeRemoveTabs;
+        browser.runBeforeUnloadForTabs = async () => false;
+        service.setSticky(parent, true);
+        win.closeWindow = () => {
+          windowCloseRequests++;
+          is(service.getParent(child), parent, "Window prompts see the live tree");
+          return false;
+        };
+        await controller._closeTrees([parent]);
+        is(windowCloseRequests, 1, "Native removal reaches its window-close path");
+        ok(!win.closed, "The window veto leaves the window open");
+        is(service.getParent(child), parent, "The live child keeps its parent");
+        is(service.getParent(grandchild), child, "The grandchild keeps its parent");
+        ok(service.isSticky(parent), "The surviving root keeps its sticky state");
+        ok(!browser.TreeTabsStore.hasActiveClosedTreeSet(win));
+      } finally {
+        win.closeWindow = originalCloseWindow;
+      }
+    });
+  } finally {
+    await SpecialPowers.popPrefEnv();
+    await disableTreeTabs();
+  }
+});
+
+add_task(async function test_tree_close_native_group_keeps_undo_scope() {
+  await enableTreeTabs();
+  try {
+    await withTreeClosePermissionFixture(async fixture => {
+      const { win, browser, controller, parent, child, grandchild } = fixture;
+      const survivor = BrowserTestUtils.addTab(browser, "about:blank?survivor");
+      browser.selectedTab = survivor;
+      browser.addTabGroup([parent, child, grandchild]);
+      browser.removeTabs = fixture.nativeRemoveTabs;
+      browser._hasBeforeUnload = () => false;
+      let preflights = 0;
+      browser.runBeforeUnloadForTabs = async () => {
+        preflights++;
+        return false;
+      };
+      let closed = 0;
+      const onClose = event => {
+        if ([parent, child, grandchild].includes(event.target)) {
+          closed++;
+          ok(
+            browser.TreeTabsStore.hasActiveClosedTreeSet(win),
+            "Native group removals stay inside the captured undo set"
+          );
+        }
+      };
+      browser.tabContainer.addEventListener("TabClose", onClose);
+      try {
+        await controller._closeTrees([parent]);
+        is(preflights, 1, "Grouped tabs preflight even without unload flags");
+        is(closed, 3, "The explicit tree close finishes its native group batch");
+        ok(browser.tabs.includes(survivor), "The unrelated tab remains");
+        ok(!browser.TreeTabsStore.hasActiveClosedTreeSet(win));
+      } finally {
+        browser.tabContainer.removeEventListener("TabClose", onClose);
+      }
+    });
+  } finally {
+    await disableTreeTabs();
+  }
+});

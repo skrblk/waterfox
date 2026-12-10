@@ -83,6 +83,7 @@ function withFinalTreeRender(window, callback) {
 
 export const TreeTabsService = {
   _windowStates: new Map(),
+  _explicitCloseTabs: new WeakSet(),
 
   get enabled() {
     return this._isEnabled();
@@ -1024,7 +1025,7 @@ export const TreeTabsService = {
   },
 
   getTabsClosingWith(tab, info = {}) {
-    if (tab?._closingNativeGroup) {
+    if (tab?._closingNativeGroup || this._explicitCloseTabs.has(tab)) {
       return [tab];
     }
     if (!this._isEnabled()) {
@@ -1059,9 +1060,13 @@ export const TreeTabsService = {
     }
 
     let behavior;
-    if (info.adopted || tab._closingNativeGroup) {
-      // The tab moved to another window; its children stay behind, so
-      // promote them instead of applying the close behaviour.
+    if (
+      info.adopted ||
+      tab._closingNativeGroup ||
+      this._explicitCloseTabs.has(tab)
+    ) {
+      // Adoption and explicit close sets preserve surviving children instead
+      // of applying another close or replacement-group policy.
       behavior = 1;
     } else {
       behavior = this._getEffectiveCloseBehavior(
@@ -1377,6 +1382,21 @@ export const TreeTabsService = {
     this._notifyStructureChanged(window);
     window.gBrowser.removeTab(tab, { skipSessionStore });
     return true;
+  },
+
+  // Keep the intended targets scoped to one synchronous native close batch.
+  withExplicitClose(tabs, callback) {
+    const added = tabs.filter(tab => !this._explicitCloseTabs.has(tab));
+    for (const tab of added) {
+      this._explicitCloseTabs.add(tab);
+    }
+    try {
+      return callback();
+    } finally {
+      for (const tab of added) {
+        this._explicitCloseTabs.delete(tab);
+      }
+    }
   },
 
   closeTree(tab) {
