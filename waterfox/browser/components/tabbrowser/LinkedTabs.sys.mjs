@@ -420,7 +420,11 @@ export const LinkedTabs = {
         return false;
       }
     }
-    if (!owner.isConnected || owner.closing) {
+    if (
+      !owner.isConnected ||
+      owner.closing ||
+      this._tabs.get(anchor) != group
+    ) {
       return false;
     }
     if (!group) {

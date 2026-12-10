@@ -355,3 +355,102 @@ add_task(
     }
   }
 );
+
+async function withConsolidationPreflight(test) {
+  const win = await BrowserTestUtils.openNewBrowserWindow();
+  const browser = win.gBrowser;
+  const originalBeforeUnload = browser.runBeforeUnloadForTabs;
+  const pending = [];
+  const operations = [];
+  try {
+    const tabs = [];
+    for (const title of ["Anchor", "First target", "Second target"]) {
+      tabs.push(
+        await BrowserTestUtils.openNewForegroundTab(
+          browser,
+          `data:text/html,<title>${title}</title>${title}`
+        )
+      );
+    }
+    const [anchor] = tabs;
+    await BrowserTestUtils.switchTab(browser, anchor);
+    await test({
+      tabs,
+      pending,
+      pause() {
+        browser.runBeforeUnloadForTabs = () =>
+          new Promise(resolve => pending.push(resolve));
+      },
+      start(target) {
+        const operation = LinkedTabs.consolidate([anchor, target], anchor);
+        operations.push(operation);
+        return operation;
+      },
+    });
+  } finally {
+    for (const resolve of pending) {
+      resolve(false);
+    }
+    await Promise.allSettled(operations);
+    browser.runBeforeUnloadForTabs = originalBeforeUnload;
+    try {
+      await BrowserTestUtils.closeWindow(win);
+    } finally {
+      for (const [id, group] of LinkedTabs._groups) {
+        if (
+          group.owner.documentGlobal == win &&
+          [...group.entries].every(tab => tab.documentGlobal == win)
+        ) {
+          for (const tab of group.entries) {
+            LinkedTabs._tabs.delete(tab);
+          }
+          LinkedTabs._groups.delete(id);
+        }
+      }
+    }
+  }
+}
+
+add_task(async function linked_concurrent_consolidation_keeps_one_family() {
+  await withConsolidationPreflight(async ({ tabs, pending, pause, start }) => {
+    const [anchor, first, second] = tabs;
+    const secondContext = second.linkedBrowser.browsingContext.id;
+    pause();
+    const older = start(first);
+    const newer = start(second);
+    is(pending.length, 2, "Both operations wait at the unload boundary");
+    pending[0](false);
+    ok(await older, "The first operation creates the linked family");
+    pending[1](false);
+    ok(!(await newer), "A stale family snapshot requires a new attempt");
+    Assert.deepEqual(LinkedTabs.getEntries(anchor), [anchor, first]);
+    Assert.deepEqual(LinkedTabs.getEntries(first), [anchor, first]);
+    ok(!LinkedTabs.isLinked(second), "The second target remains independent");
+    is(
+      second.linkedBrowser.browsingContext.id,
+      secondContext,
+      "The refused operation leaves the target's live page intact"
+    );
+  });
+});
+
+add_task(async function linked_unlink_during_consolidation_keeps_target_page() {
+  await withConsolidationPreflight(async ({ tabs, pending, pause, start }) => {
+    const [anchor, alias, target] = tabs;
+    ok(await start(alias), "The initial linked family exists");
+    const targetContext = target.linkedBrowser.browsingContext.id;
+    pause();
+    const operation = start(target);
+    await LinkedTabs.unlink([alias]);
+    pending[0](false);
+    ok(!(await operation), "An unlinked anchor invalidates the pending operation");
+    ok(!LinkedTabs.isLinked(anchor), "The anchor stays independent");
+    ok(!LinkedTabs.isLinked(target), "The target stays independent");
+    is(
+      target.linkedBrowser.browsingContext.id,
+      targetContext,
+      "The refused operation preserves the target's live page"
+    );
+    ok(!LinkedTabs._tabs.has(target), "The target has no orphan family entry");
+  });
+});
