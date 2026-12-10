@@ -5360,7 +5360,7 @@
 
       let duplicateTabs = [];
       for (let tab of this.tabs) {
-        if (tab == aTab || tab.pinned) {
+        if (tab == aTab || tab.pinned || tab.hidden) {
           continue;
         }
         if (aTab.multiselected && tab.multiselected) {
@@ -11064,9 +11064,11 @@ var TabContextMenu = {
         this.contextTabs.map(t => t.group).filter(g => g)
       ).size;
 
-      let openGroupsToMoveTo = gBrowser.getAllTabGroups({
-        sortByLastSeenActive: true,
-      });
+      let openGroupsToMoveTo = gBrowser
+        .getAllTabGroups({
+          sortByLastSeenActive: true,
+        })
+        .filter(group => !group.hasAttribute("data-workspace-hidden"));
 
       // Determine whether or not the "current" tab group should appear in the
       // "move tab to group" context menu.

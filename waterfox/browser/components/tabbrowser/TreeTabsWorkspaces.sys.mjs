@@ -13,6 +13,8 @@ const PREF_ENABLED = "browser.tabs.verticalTabs.tree.enabled";
 const WINDOW_KEY = "waterfox:tree-workspaces";
 const TAB_KEY = "waterfox:tree-workspace-id";
 const HIDDEN_BY = "waterfox-tree-workspace";
+const TAB_DROP_TYPE = "application/x-moz-tabbrowser-tab";
+const WORKSPACE_DROP_TYPE = "application/x-waterfox-tree-workspace";
 const controllers = new WeakMap();
 
 function parseState(raw) {
@@ -65,6 +67,10 @@ class WorkspaceController {
     this.creating = false;
     this.row = null;
     this.tabs = null;
+    this.addButton = null;
+    this.countTimer = null;
+    this._lastRenderedActive = null;
+    this._draggingWorkspaceId = null;
     this.enabled = false;
     this.init();
   }
@@ -85,6 +91,7 @@ class WorkspaceController {
     }
     this.window.addEventListener("SSWindowRestoring", this, true);
     this.window.addEventListener("SSWindowRestored", this, true);
+    this.window.addEventListener("keydown", this, true);
     this.window.addEventListener("unload", this, { once: true });
     this.orientationObserver = new this.window.MutationObserver(() =>
       this.refresh()
@@ -102,6 +109,10 @@ class WorkspaceController {
       this.window.clearTimeout(this.applyTimer);
       this.applyTimer = null;
     }
+    if (this.countTimer) {
+      this.window.clearTimeout(this.countTimer);
+      this.countTimer = null;
+    }
     const container = this.browser.tabContainer;
     for (const type of [
       "TabOpen",
@@ -117,6 +128,7 @@ class WorkspaceController {
     }
     this.window.removeEventListener("SSWindowRestoring", this, true);
     this.window.removeEventListener("SSWindowRestored", this, true);
+    this.window.removeEventListener("keydown", this, true);
     Services.prefs.removeObserver(PREF_ENABLED, this);
     this.orientationObserver.disconnect();
     controllers.delete(this.window);
@@ -146,7 +158,7 @@ class WorkspaceController {
         this.state = parseState(
           lazy.SessionStore.getCustomWindowValue(this.window, WINDOW_KEY)
         );
-        this._renderedSig = null;
+        this._lastRenderedActive = null;
         if (
           !this.browser.tabs.some(
             tab => !tab.pinned && this.membership(tab) == this.state.active
@@ -157,19 +169,29 @@ class WorkspaceController {
         }
         this.apply();
         break;
+      case "keydown":
+        this.handleKeyDown(event);
+        break;
       case "TabOpen": {
         const tab = event.target;
         if (!this.restoring && !tab.pinned) {
-          const existing = lazy.SessionStore.getCustomTabValue(tab, TAB_KEY);
-          if (
-            !existing ||
-            !this.state.workspaces.some(item => item.id == existing)
-          ) {
+          let id = lazy.SessionStore.getCustomTabValue(tab, TAB_KEY);
+          if (!id || !this.state.workspaces.some(item => item.id == id)) {
             const opener = tab.openerTab || this.browser.selectedTab;
-            const id = this.pendingWorkspace || this.membership(opener);
+            id = this.pendingWorkspace || this.membership(opener);
             lazy.SessionStore.setCustomTabValue(tab, TAB_KEY, id);
           }
-          this.scheduleApply();
+          if (
+            this.enabled &&
+            !this.applying &&
+            id == this.state.active &&
+            !tab.hidden &&
+            !tab.group
+          ) {
+            this.scheduleCountUpdate();
+          } else {
+            this.scheduleApply();
+          }
         }
         break;
       }
@@ -186,16 +208,34 @@ class WorkspaceController {
           }
         }
         break;
-      case "TabClose":
+      case "TabClose": {
+        const closedTab = event.target;
         for (const [id, tab] of this.lastSelected) {
-          if (tab == event.target) {
+          if (tab == closedTab) {
             this.lastSelected.delete(id);
           }
         }
         if (!this.restoring) {
-          this.scheduleApply();
+          if (
+            this.enabled &&
+            !this.applying &&
+            (closedTab.pinned ||
+              closedTab.hidden ||
+              this.browser.tabs.some(
+                tab =>
+                  tab != closedTab &&
+                  !tab.pinned &&
+                  !tab.closing &&
+                  !tab.hidden
+              ))
+          ) {
+            this.scheduleCountUpdate();
+          } else {
+            this.scheduleApply();
+          }
         }
         break;
+      }
       case "TabPinned":
       case "TabUnpinned":
       case "TabUngrouped":
@@ -283,6 +323,115 @@ class WorkspaceController {
     );
   }
 
+  handleKeyDown(event) {
+    if (
+      !this.enabled ||
+      event.defaultPrevented ||
+      !event.altKey ||
+      !event.shiftKey ||
+      event.ctrlKey ||
+      event.metaKey
+    ) {
+      return;
+    }
+    const digitMatch = /^Digit([1-9])$/.exec(event.code || "");
+    if (digitMatch) {
+      const index = Number(digitMatch[1]) - 1;
+      if (index < this.state.workspaces.length) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.switchTo(this.state.workspaces[index].id);
+      }
+      return;
+    }
+    if (
+      (event.code == "PageUp" || event.code == "PageDown") &&
+      this.state.workspaces.length > 1
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.switchByOffset(event.code == "PageDown" ? 1 : -1);
+    }
+  }
+
+  switchByOffset(delta) {
+    const count = this.state.workspaces.length;
+    if (count <= 1) {
+      return false;
+    }
+    const currentIndex = this.state.workspaces.findIndex(
+      item => item.id == this.state.active
+    );
+    const nextIndex = (Math.max(0, currentIndex) + delta + count) % count;
+    this.switchTo(this.state.workspaces[nextIndex].id);
+    return true;
+  }
+
+  getDraggedTabs(event) {
+    const dt = event.dataTransfer;
+    if (!dt) {
+      return [];
+    }
+    const hasTabType =
+      typeof dt.types?.contains == "function"
+        ? dt.types.contains(TAB_DROP_TYPE)
+        : Array.from(dt.types || []).includes(TAB_DROP_TYPE);
+    if (!hasTabType) {
+      return [];
+    }
+    let draggedTab = null;
+    try {
+      draggedTab = dt.mozGetDataAt(TAB_DROP_TYPE, 0);
+    } catch {
+      return [];
+    }
+    if (
+      !draggedTab ||
+      draggedTab.documentGlobal != this.window ||
+      draggedTab.pinned ||
+      draggedTab.closing
+    ) {
+      return [];
+    }
+    if (draggedTab.multiselected) {
+      return this.browser.selectedTabs.filter(
+        tab => !tab.pinned && !tab.closing && tab.documentGlobal == this.window
+      );
+    }
+    return [draggedTab];
+  }
+
+  getDraggedWorkspaceId(event) {
+    if (this._draggingWorkspaceId) {
+      return this._draggingWorkspaceId;
+    }
+    const dt = event.dataTransfer;
+    if (!dt) {
+      return null;
+    }
+    const hasWorkspaceType =
+      typeof dt.types?.contains == "function"
+        ? dt.types.contains(WORKSPACE_DROP_TYPE)
+        : Array.from(dt.types || []).includes(WORKSPACE_DROP_TYPE);
+    if (!hasWorkspaceType) {
+      return null;
+    }
+    try {
+      return dt.getData(WORKSPACE_DROP_TYPE) || null;
+    } catch {
+      return null;
+    }
+  }
+
+  clearDragIndicators() {
+    for (const el of this.row?.querySelectorAll(
+      "[data-drop-target], [data-reorder-position]"
+    ) || []) {
+      el.removeAttribute("data-drop-target");
+      el.removeAttribute("data-reorder-position");
+    }
+  }
+
   ensureRow() {
     if (this.row) {
       return;
@@ -294,11 +443,52 @@ class WorkspaceController {
     document.l10n.setAttributes(this.row, "waterfox-tree-workspaces");
     this.tabs = document.createXULElement("hbox");
     this.tabs.className = "waterfox-tree-workspace-list";
+    this.tabs.addEventListener(
+      "wheel",
+      event => {
+        if (this.tabs.scrollWidth <= this.tabs.clientWidth) {
+          return;
+        }
+        const delta =
+          Math.abs(event.deltaY) >= Math.abs(event.deltaX)
+            ? event.deltaY
+            : event.deltaX;
+        if (!delta) {
+          return;
+        }
+        event.preventDefault();
+        this.tabs.scrollLeft += delta;
+      },
+      { passive: false }
+    );
     this.row.append(this.tabs);
     const add = document.createXULElement("toolbarbutton");
     add.className = "waterfox-tree-workspace-add";
     document.l10n.setAttributes(add, "waterfox-tree-workspace-add");
     add.addEventListener("command", () => this.create());
+    add.addEventListener("dragover", event => {
+      if (!this.getDraggedTabs(event).length) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = "move";
+      add.dataset.dropTarget = "true";
+    });
+    add.addEventListener("dragleave", () => {
+      add.removeAttribute("data-drop-target");
+    });
+    add.addEventListener("drop", event => {
+      add.removeAttribute("data-drop-target");
+      const draggedTabs = this.getDraggedTabs(event);
+      if (!draggedTabs.length) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      void this.createWithTabs(draggedTabs, { switchToTarget: true });
+    });
+    this.addButton = add;
     this.row.addEventListener("contextmenu", event => {
       if (event.target?.closest?.(".waterfox-tree-workspace")) {
         return;
@@ -314,58 +504,248 @@ class WorkspaceController {
     if (this.applyTimer || this.restoring) {
       return;
     }
+    if (this.countTimer) {
+      this.window.clearTimeout(this.countTimer);
+      this.countTimer = null;
+    }
     this.applyTimer = this.window.setTimeout(() => {
       this.applyTimer = null;
       this.apply();
     }, 0);
   }
 
-  render() {
-    if (!this.row) {
+  scheduleCountUpdate() {
+    if (this.applyTimer || this.countTimer || this.restoring || !this.enabled) {
       return;
     }
-    const sig = `${this.state.active}|${this.state.workspaces
-      .map(w => `${w.id}:${w.name || ""}`)
-      .join("\x1f")}`;
-    if (this._renderedSig === sig && this.tabs?.childElementCount === this.state.workspaces.length) {
-      return;
-    }
-    this._renderedSig = sig;
-    const document = this.window.document;
-    this.tabs.replaceChildren();
+    this.countTimer = this.window.setTimeout(() => {
+      this.countTimer = null;
+      if (this.enabled && !this.restoring && !this.applying) {
+        this.render();
+      }
+    }, 0);
+  }
+
+  computeCounts(cachedMembership = null) {
+    const counts = new Map();
     for (const item of this.state.workspaces) {
-      const button = document.createXULElement("toolbarbutton");
-      button.className = "waterfox-tree-workspace";
-      button.dataset.workspaceId = item.id;
-      if (item.id == "default" && !item.name) {
+      counts.set(item.id, 0);
+    }
+    const workspaceIds = new Set(counts.keys());
+    const fallbackId = this.fallbackWorkspaceId();
+    for (const tab of this.browser.tabs) {
+      if (tab.pinned || tab.closing) {
+        continue;
+      }
+      let id = cachedMembership?.get(tab);
+      if (id === undefined) {
+        const raw = lazy.SessionStore.getCustomTabValue(tab, TAB_KEY);
+        id = workspaceIds.has(raw) ? raw : fallbackId;
+      }
+      counts.set(id, (counts.get(id) || 0) + 1);
+    }
+    return counts;
+  }
+
+  _updateWorkspaceButton(button, item, count) {
+    const document = this.window.document;
+    button._workspaceItem = item;
+    button.dataset.workspaceId = item.id;
+    button.dataset.tabCount = String(count);
+    if (item.id == "default" && !item.name) {
+      if (
+        button.getAttribute("data-l10n-id") !=
+        "waterfox-tree-workspace-default-name"
+      ) {
+        button.removeAttribute("label");
+        button.removeAttribute("tooltiptext");
         document.l10n.setAttributes(
           button,
           "waterfox-tree-workspace-default-name"
         );
-      } else {
+      }
+    } else {
+      if (button.hasAttribute("data-l10n-id")) {
+        button.removeAttribute("data-l10n-id");
+      }
+      if (button.getAttribute("label") !== item.name) {
         button.setAttribute("label", item.name);
+      }
+      if (button.getAttribute("tooltiptext") !== item.name) {
         button.setAttribute("tooltiptext", item.name);
       }
-      button.setAttribute("aria-pressed", String(item.id == this.state.active));
-      button.addEventListener("command", () => this.switchTo(item.id));
-      button.addEventListener("contextmenu", event => {
+    }
+    const pressed = String(item.id == this.state.active);
+    if (button.getAttribute("aria-pressed") !== pressed) {
+      button.setAttribute("aria-pressed", pressed);
+    }
+  }
+
+  _createWorkspaceButton(item, count) {
+    const document = this.window.document;
+    const button = document.createXULElement("toolbarbutton");
+    button.className = "waterfox-tree-workspace";
+    button.setAttribute("draggable", "true");
+    this._updateWorkspaceButton(button, item, count);
+    button.addEventListener("command", () => {
+      const current = button._workspaceItem;
+      if (current) {
+        this.switchTo(current.id);
+      }
+    });
+    button.addEventListener("dblclick", event => {
+      if (event.button != 0) {
+        return;
+      }
+      const current = button._workspaceItem;
+      if (current) {
         event.preventDefault();
-        this.openMenu(event, item);
-      });
-      this.tabs.append(button);
+        event.stopPropagation();
+        void this.rename(current);
+      }
+    });
+    button.addEventListener("auxclick", event => {
+      if (event.button != 1) {
+        return;
+      }
+      const current = button._workspaceItem;
+      if (current && this.state.workspaces.length > 1) {
+        event.preventDefault();
+        event.stopPropagation();
+        void this.closeWorkspace(current.id);
+      }
+    });
+    button.addEventListener("contextmenu", event => {
+      event.preventDefault();
+      const current = button._workspaceItem;
+      if (current) {
+        this.openMenu(event, current);
+      }
+    });
+    button.addEventListener("dragstart", event => {
+      const current = button._workspaceItem;
+      if (!current || this.state.workspaces.length <= 1) {
+        return;
+      }
+      this._draggingWorkspaceId = current.id;
+      event.dataTransfer.setData(WORKSPACE_DROP_TYPE, current.id);
+      event.dataTransfer.effectAllowed = "move";
+    });
+    button.addEventListener("dragend", () => {
+      this._draggingWorkspaceId = null;
+      this.clearDragIndicators();
+    });
+    button.addEventListener("dragover", event => {
+      const current = button._workspaceItem;
+      if (!current) {
+        return;
+      }
+      const draggedWsId = this.getDraggedWorkspaceId(event);
+      if (draggedWsId && draggedWsId != current.id) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.dataTransfer.dropEffect = "move";
+        const rect = button.getBoundingClientRect();
+        const after = event.clientX >= rect.left + rect.width / 2;
+        button.removeAttribute("data-drop-target");
+        button.dataset.reorderPosition = after ? "after" : "before";
+        return;
+      }
+      if (current.id != this.state.active && this.getDraggedTabs(event).length) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.dataTransfer.dropEffect = "move";
+        button.removeAttribute("data-reorder-position");
+        button.dataset.dropTarget = "true";
+      }
+    });
+    button.addEventListener("dragleave", () => {
+      button.removeAttribute("data-drop-target");
+      button.removeAttribute("data-reorder-position");
+    });
+    button.addEventListener("drop", event => {
+      const current = button._workspaceItem;
+      const reorderPos = button.dataset.reorderPosition;
+      this.clearDragIndicators();
+      if (!current) {
+        return;
+      }
+      const draggedWsId = this.getDraggedWorkspaceId(event);
+      if (draggedWsId && draggedWsId != current.id) {
+        event.preventDefault();
+        event.stopPropagation();
+        this._draggingWorkspaceId = null;
+        this.reorderWorkspace(draggedWsId, current.id, reorderPos == "after");
+        return;
+      }
+      const draggedTabs = this.getDraggedTabs(event);
+      if (current.id != this.state.active && draggedTabs.length) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.moveTabsToWorkspace(draggedTabs, current.id, {
+          switchToTarget: false,
+        });
+      }
+    });
+    return button;
+  }
+
+  render(counts = null) {
+    if (!this.row || !this.tabs) {
+      return;
+    }
+    const tabCounts = counts || this.computeCounts();
+    const existing = Array.from(this.tabs.children);
+    const canReuse =
+      existing.length == this.state.workspaces.length &&
+      existing.every(
+        (button, index) =>
+          button.dataset.workspaceId == this.state.workspaces[index].id
+      );
+    let activeButton = null;
+    if (canReuse) {
+      for (let i = 0; i < this.state.workspaces.length; i++) {
+        const item = this.state.workspaces[i];
+        const button = existing[i];
+        this._updateWorkspaceButton(button, item, tabCounts.get(item.id) || 0);
+        if (item.id == this.state.active) {
+          activeButton = button;
+        }
+      }
+    } else {
+      this.tabs.replaceChildren();
+      for (const item of this.state.workspaces) {
+        const button = this._createWorkspaceButton(
+          item,
+          tabCounts.get(item.id) || 0
+        );
+        if (item.id == this.state.active) {
+          activeButton = button;
+        }
+        this.tabs.append(button);
+      }
+    }
+    if (this._lastRenderedActive !== this.state.active) {
+      this._lastRenderedActive = this.state.active;
+      activeButton?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     }
   }
 
   openMenu(event, item) {
     const document = this.window.document;
     const popup = document.createXULElement("menupopup");
-    const addItem = (l10nId, action) => {
+    const addItem = (l10nId, action, { disabled = false } = {}) => {
       const menuitem = document.createXULElement("menuitem");
       document.l10n.setAttributes(menuitem, l10nId);
-      menuitem.addEventListener("command", action);
+      if (disabled) {
+        menuitem.disabled = true;
+      } else {
+        menuitem.addEventListener("command", action);
+      }
       popup.append(menuitem);
     };
     if (item) {
+      const index = this.state.workspaces.findIndex(w => w.id == item.id);
       addItem("waterfox-tree-workspace-rename", () => this.rename(item));
       if (item.id != this.state.active) {
         addItem("waterfox-tree-workspace-move-tab", () =>
@@ -373,6 +753,18 @@ class WorkspaceController {
         );
       }
       if (this.state.workspaces.length > 1) {
+        popup.append(document.createXULElement("menuseparator"));
+        addItem(
+          "waterfox-tree-workspace-move-left",
+          () => this.moveWorkspaceBy(item.id, -1),
+          { disabled: index <= 0 }
+        );
+        addItem(
+          "waterfox-tree-workspace-move-right",
+          () => this.moveWorkspaceBy(item.id, 1),
+          { disabled: index < 0 || index >= this.state.workspaces.length - 1 }
+        );
+        popup.append(document.createXULElement("menuseparator"));
         if (item.id != this.state.active) {
           addItem("waterfox-tree-workspace-merge", () =>
             this.mergeWorkspace(item.id, this.state.active)
@@ -388,6 +780,43 @@ class WorkspaceController {
     popup.addEventListener("popuphidden", () => popup.remove(), { once: true });
     document.getElementById("mainPopupSet").append(popup);
     popup.openPopupAtScreen(event.screenX, event.screenY, true);
+  }
+
+  reorderWorkspace(sourceId, targetId, insertAfter = false) {
+    if (sourceId == targetId) {
+      return false;
+    }
+    const fromIndex = this.state.workspaces.findIndex(w => w.id == sourceId);
+    const toIndex = this.state.workspaces.findIndex(w => w.id == targetId);
+    if (fromIndex < 0 || toIndex < 0) {
+      return false;
+    }
+    const [moved] = this.state.workspaces.splice(fromIndex, 1);
+    let insertIndex = this.state.workspaces.findIndex(w => w.id == targetId);
+    if (insertAfter) {
+      insertIndex += 1;
+    }
+    this.state.workspaces.splice(insertIndex, 0, moved);
+    this.save();
+    this.render();
+    return true;
+  }
+
+  moveWorkspaceBy(id, delta) {
+    const index = this.state.workspaces.findIndex(w => w.id == id);
+    const targetIndex = index + delta;
+    if (
+      index < 0 ||
+      targetIndex < 0 ||
+      targetIndex >= this.state.workspaces.length
+    ) {
+      return false;
+    }
+    const [moved] = this.state.workspaces.splice(index, 1);
+    this.state.workspaces.splice(targetIndex, 0, moved);
+    this.save();
+    this.render();
+    return true;
   }
 
   async displayName(item, index = 0) {
@@ -465,26 +894,112 @@ class WorkspaceController {
     }
   }
 
+  async createWithTabs(tabs, { switchToTarget = true } = {}) {
+    const seedTabs = (Array.isArray(tabs) ? tabs : [tabs]).filter(
+      tab =>
+        tab &&
+        !tab.pinned &&
+        !tab.closing &&
+        tab.documentGlobal == this.window
+    );
+    if (!seedTabs.length) {
+      return this.create();
+    }
+    if (this.creating || this.state.workspaces.length >= 100) {
+      return null;
+    }
+    this.creating = true;
+    const id = Services.uuid.generateUUID().toString();
+    try {
+      const name = await this.window.document.l10n.formatValue(
+        "waterfox-tree-workspace-name",
+        { number: this.state.workspaces.length + 1 }
+      );
+      if (this.window.closed) {
+        return null;
+      }
+      this.state.workspaces.push({ id, name });
+      this.save();
+      this.moveTabsToWorkspace(seedTabs, id, { switchToTarget });
+      return id;
+    } catch (error) {
+      this.state.workspaces = this.state.workspaces.filter(
+        item => item.id != id
+      );
+      Cu.reportError(error);
+      return null;
+    } finally {
+      this.creating = false;
+    }
+  }
+
+  moveTabsToWorkspace(tabs, targetId, { switchToTarget = false } = {}) {
+    if (!this.state.workspaces.some(item => item.id == targetId)) {
+      return false;
+    }
+    const seedTabs = (Array.isArray(tabs) ? tabs : [tabs]).filter(
+      tab =>
+        tab &&
+        !tab.pinned &&
+        !tab.closing &&
+        tab.documentGlobal == this.window
+    );
+    if (!seedTabs.length) {
+      return false;
+    }
+    const members = new Set(seedTabs);
+    for (const member of members) {
+      for (const child of lazy.TreeTabsService.getDescendants(member)) {
+        if (!child.pinned && !child.closing) {
+          members.add(child);
+        }
+      }
+      for (const grouped of member.group?.tabs || []) {
+        if (!grouped.pinned && !grouped.closing) {
+          members.add(grouped);
+        }
+      }
+    }
+    lazy.TreeTabsUI.withFinalTreeRender(this.window, () => {
+      // Detach moved subtree roots whose parent remains in another workspace so
+      // they cannot retain hidden cross-workspace ancestors or vanish on fold.
+      for (const member of members) {
+        const parent = lazy.TreeTabsService.getParent(member);
+        if (parent && !members.has(parent)) {
+          lazy.TreeTabsService.detachTab(member);
+        }
+      }
+      for (const member of members) {
+        if (!member.pinned) {
+          lazy.SessionStore.setCustomTabValue(member, TAB_KEY, targetId);
+        }
+      }
+    });
+    for (const [wsId, lastTab] of this.lastSelected) {
+      if (wsId != targetId && members.has(lastTab)) {
+        this.lastSelected.delete(wsId);
+      }
+    }
+    const hasRemainingActive = this.browser.tabs.some(
+      tab =>
+        !tab.pinned &&
+        !tab.closing &&
+        this.membership(tab) == this.state.active
+    );
+    if (switchToTarget || targetId == this.state.active || !hasRemainingActive) {
+      this.switchTo(targetId, seedTabs[0]);
+    } else {
+      this.apply();
+    }
+    return true;
+  }
+
   moveCurrentTab(id) {
     const tab = this.browser.selectedTab;
     if (!tab || tab.pinned || id == this.state.active) {
       return;
     }
-    const members = new Set([tab]);
-    for (const member of members) {
-      for (const child of lazy.TreeTabsService.getDescendants(member)) {
-        members.add(child);
-      }
-      for (const grouped of member.group?.tabs || []) {
-        members.add(grouped);
-      }
-    }
-    for (const member of members) {
-      if (!member.pinned) {
-        lazy.SessionStore.setCustomTabValue(member, TAB_KEY, id);
-      }
-    }
-    this.switchTo(id, tab);
+    this.moveTabsToWorkspace([tab], id, { switchToTarget: true });
   }
 
   mergeWorkspace(id, targetId = null) {
@@ -591,7 +1106,11 @@ class WorkspaceController {
     this.save();
 
     const liveRemovals = this.browser.tabs.filter(
-      tab => !tab.pinned && !tab.closing && tab !== this.browser.selectedTab && tabsToClose.includes(tab)
+      tab =>
+        !tab.pinned &&
+        !tab.closing &&
+        tab !== this.browser.selectedTab &&
+        checkedTabs.has(tab)
     );
     if (liveRemovals.length) {
       this.browser.removeTabs(liveRemovals, { skipPermitUnload: true });
@@ -718,7 +1237,7 @@ class WorkspaceController {
               group.tabs.every(tab => this.ownsHidden(tab))
           );
         }
-        this.render();
+        this.render(this.computeCounts(cachedMembership));
       });
     } finally {
       this.applying = false;
@@ -734,5 +1253,39 @@ export const TreeTabsWorkspaces = {
   },
   getController(window) {
     return controllers.get(window) || null;
+  },
+  getWorkspaces(window) {
+    const controller = controllers.get(window);
+    if (!controller || !controller.enabled) {
+      return null;
+    }
+    const counts = controller.computeCounts();
+    return {
+      active: controller.state.active,
+      workspaces: controller.state.workspaces.map(item => ({
+        id: item.id,
+        name: item.name,
+        active: item.id == controller.state.active,
+        count: counts.get(item.id) || 0,
+      })),
+    };
+  },
+  moveTabsToWorkspace(window, tabs, targetId, options = {}) {
+    const controller = controllers.get(window);
+    return controller
+      ? controller.moveTabsToWorkspace(tabs, targetId, options)
+      : false;
+  },
+  createWorkspaceWithTabs(window, tabs, options = {}) {
+    const controller = controllers.get(window);
+    return controller
+      ? controller.createWithTabs(tabs, options)
+      : Promise.resolve(null);
+  },
+  switchToWorkspace(window, id) {
+    const controller = controllers.get(window);
+    if (controller) {
+      controller.switchTo(id);
+    }
   },
 };
