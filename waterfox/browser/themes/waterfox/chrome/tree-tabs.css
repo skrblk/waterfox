@@ -55,9 +55,11 @@
 #waterfox-tree-workspaces .waterfox-tree-workspace-list {
   display: flex;
   flex: 1 1 auto;
+  align-items: center;
+  gap: 2px;
   min-width: 0;
   overflow-x: auto;
-  scrollbar-width: thin;
+  scrollbar-width: none;
 }
 
 #waterfox-tree-workspaces .waterfox-tree-workspace,
@@ -66,12 +68,39 @@
   flex: 0 0 auto;
   min-width: 24px;
   min-height: 24px;
-  max-width: 120px;
+  max-width: 140px;
   padding: 3px 6px;
   border: 0;
   border-radius: var(--border-radius-small);
   background-color: transparent;
   color: inherit;
+  position: relative;
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace > .toolbarbutton-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace[data-tab-count]:not([data-tab-count="0"])::after {
+  content: attr(data-tab-count);
+  flex: 0 0 auto;
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  padding-inline: 4px;
+  border-radius: 999px;
+  background-color: color-mix(in srgb, currentColor 11%, transparent);
+  opacity: 0.78;
 }
 
 #waterfox-tree-workspaces .waterfox-tree-workspace:not([aria-pressed="true"]):hover,
@@ -104,8 +133,38 @@
 }
 
 #waterfox-tree-workspaces .waterfox-tree-workspace[aria-pressed="true"] {
-  background-color: var(--tab-background-color-selected);
-  color: var(--tab-selected-textcolor);
+  background-color: var(
+    --tab-selected-bgcolor,
+    color-mix(in srgb, currentColor 14%, transparent)
+  );
+  color: var(--tab-selected-textcolor, inherit);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--focus-outline-color, AccentColor);
+}
+
+@media (forced-colors) {
+  #waterfox-tree-workspaces .waterfox-tree-workspace[aria-pressed="true"] {
+    outline: 1px solid SelectedItem;
+    outline-offset: -1px;
+  }
+}
+
+#waterfox-tree-workspaces :is(.waterfox-tree-workspace, .waterfox-tree-workspace-add)[data-drop-target="true"] {
+  outline: 2px solid var(--focus-outline-color, AccentColor);
+  outline-offset: -2px;
+  background-color: color-mix(
+    in srgb,
+    var(--focus-outline-color, AccentColor) 14%,
+    transparent
+  );
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace[data-reorder-position="before"] {
+  box-shadow: inset 2px 0 0 var(--focus-outline-color, AccentColor);
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace[data-reorder-position="after"] {
+  box-shadow: inset -2px 0 0 var(--focus-outline-color, AccentColor);
 }
 
 #vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs {
