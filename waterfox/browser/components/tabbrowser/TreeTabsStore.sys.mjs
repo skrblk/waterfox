@@ -311,6 +311,15 @@ export const TreeTabsStore = {
     if (previousParent) {
       pending.tabs.add(previousParent);
     }
+    if (
+      tab &&
+      (topic === "tree-tabs-detached" ||
+        (topic === "tree-tabs-attached" && previousParent !== parent))
+    ) {
+      for (const descendant of lazy.TreeTabsService.getDescendants(tab)) {
+        pending.tabs.add(descendant);
+      }
+    }
     if (Array.isArray(payload?.affectedSiblings)) {
       for (const sibling of payload.affectedSiblings) {
         if (sibling) {

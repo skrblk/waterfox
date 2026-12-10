@@ -3964,3 +3964,173 @@ add_task(function test_noop_subtree_moves_do_not_rewrite_neighbors() {
     );
   }
 });
+
+function observeTreeReparentSave(window, callback) {
+  const topics = ["tree-tabs-attached", "tree-tabs-detached"];
+  for (const topic of topics) {
+    Services.obs.addObserver(TreeTabsStore, topic);
+  }
+  try {
+    callback();
+    const pending = TreeTabsStore._pendingSaves.get(window);
+    if (pending) {
+      clearTimeout(pending.timerId);
+      TreeTabsStore._flushWindowSave(window);
+    }
+    return pending;
+  } finally {
+    for (const topic of topics) {
+      Services.obs.removeObserver(TreeTabsStore, topic);
+    }
+  }
+}
+
+add_task(function test_reparent_saves_descendant_ancestry() {
+  for (const detach of [false, true]) {
+    const mockStore = setupStore();
+    const window = createMockWindow();
+    const [oldParent, newParent, branch, child, grandchild] =
+      ["old", "new", "branch", "child", "grandchild"].map(id =>
+        createStoredTab(mockStore, window, id)
+      );
+    TreeTabsService.init(window);
+    Assert.ok(TreeTabsService.attachTab(branch, oldParent));
+    Assert.ok(TreeTabsService.attachTab(child, branch));
+    Assert.ok(TreeTabsService.attachTab(grandchild, child));
+    for (const tab of window.gBrowser.tabs) {
+      TreeTabsStore.saveTabState(tab);
+    }
+    resetWrites(mockStore);
+    observeTreeReparentSave(window, () => {
+      if (detach) {
+        TreeTabsService.detachTab(branch);
+      } else {
+        Assert.ok(TreeTabsService.attachTab(branch, newParent));
+      }
+    });
+    const expected = detach ? ["child", "branch"] : ["child", "branch", "new"];
+    Assert.deepEqual(
+      getTabJSON(mockStore, grandchild, "ancestors").map(ref => ref.uniqueId),
+      expected,
+      "A descendant's saved ancestor chain follows its reparented branch"
+    );
+    Assert.equal(mockStore._writes.window.length, 1);
+  }
+});
+
+add_task(function test_reparent_saves_old_and_new_sibling_hints() {
+  for (const detach of [false, true]) {
+    const mockStore = setupStore();
+    const window = createMockWindow();
+    const [a, b, moved, d, e] = ["a", "b", "moved", "d", "e"].map(id =>
+      createStoredTab(mockStore, window, id)
+    );
+    TreeTabsService.init(window);
+    if (detach) {
+      Assert.ok(TreeTabsService.attachTab(moved, a));
+      Assert.ok(TreeTabsService.attachTab(b, a));
+    }
+    for (const tab of window.gBrowser.tabs) {
+      TreeTabsStore.saveTabState(tab);
+    }
+    observeTreeReparentSave(window, () => {
+      if (detach) {
+        TreeTabsService.detachTab(moved);
+      } else {
+        Assert.ok(TreeTabsService.attachTab(moved, a));
+      }
+    });
+    Assert.equal(
+      getTabJSON(mockStore, d, "insert-after")?.uniqueId,
+      detach ? "moved" : "b",
+      "The following root has the new adjacent sibling"
+    );
+    if (!detach) {
+      Assert.equal(getTabJSON(mockStore, b, "insert-before")?.uniqueId, "d");
+    } else {
+      Assert.equal(getTabJSON(mockStore, b, "insert-after"), null);
+    }
+    Assert.equal(getTabJSON(mockStore, e, "insert-after")?.uniqueId, "d");
+  }
+});
+
+add_task(function test_reparent_persisted_fallback_restores_to_current_ancestor() {
+  const mockStore = setupStore();
+  const window = createMockWindow();
+  const [oldParent, newParent, branch, child] = ["old", "new", "branch", "child"].map(id =>
+    createStoredTab(mockStore, window, id)
+  );
+  TreeTabsService.init(window);
+  Assert.ok(TreeTabsService.attachTab(branch, oldParent));
+  Assert.ok(TreeTabsService.attachTab(child, branch));
+  for (const tab of window.gBrowser.tabs) {
+    TreeTabsStore.saveTabState(tab);
+  }
+  observeTreeReparentSave(window, () => {
+    Assert.ok(TreeTabsService.attachTab(branch, newParent));
+  });
+
+  const destination = createMockWindow();
+  const restoredOld = createStoredTab(mockStore, destination, "old");
+  const restoredNew = createStoredTab(mockStore, destination, "new");
+  const restoredChild = createMockTab(destination);
+  mockStore._tabValues.set(restoredChild, new Map(mockStore._tabValues.get(child)));
+  TreeTabsStore.onTabRestoring(restoredChild);
+  TreeTabsStore.onTabRestored(restoredChild);
+  Assert.equal(
+    TreeTabsService.getParent(restoredChild),
+    restoredNew,
+    "A partially restored branch falls back to its current ancestor"
+  );
+  Assert.deepEqual(TreeTabsService.getChildren(restoredOld), []);
+});
+
+add_task(function test_reparent_noop_and_cycle_keep_persistence_untouched() {
+  const mockStore = setupStore();
+  const window = createMockWindow();
+  const [parent, child] = ["parent", "child"].map(id =>
+    createStoredTab(mockStore, window, id)
+  );
+  TreeTabsService.init(window);
+  Assert.ok(TreeTabsService.attachTab(child, parent));
+  for (const tab of window.gBrowser.tabs) {
+    TreeTabsStore.saveTabState(tab);
+  }
+  resetWrites(mockStore);
+  observeTreeReparentSave(window, () => {
+    TreeTabsService.detachTab(parent);
+    Assert.ok(!TreeTabsService.attachTab(parent, child));
+  });
+  Assert.equal(mockStore._writes.tab.length, 0);
+  Assert.equal(mockStore._writes.window.length, 0);
+  Assert.equal(TreeTabsService.getParent(child), parent);
+});
+
+add_task(function test_reparent_same_parent_keeps_unchanged_descendants_incremental() {
+  const mockStore = setupStore();
+  const window = createMockWindow();
+  const [parent, a, moved, c, child, untouched] =
+    ["parent", "a", "moved", "c", "child", "untouched"].map(id =>
+      createStoredTab(mockStore, window, id)
+    );
+  TreeTabsService.init(window);
+  for (const tab of [a, moved, c]) {
+    Assert.ok(TreeTabsService.attachTab(tab, parent));
+  }
+  Assert.ok(TreeTabsService.attachTab(child, moved));
+  for (const tab of window.gBrowser.tabs) {
+    TreeTabsStore.saveTabState(tab);
+  }
+  resetWrites(mockStore);
+  const pending = observeTreeReparentSave(window, () => {
+    Assert.ok(TreeTabsService.attachTab(moved, parent, { insertAfter: c }));
+  });
+  Assert.ok(!pending.fullWindowSave, "Reparent notifications keep saves incremental");
+  Assert.equal(getTabJSON(mockStore, a, "insert-before")?.uniqueId, "c");
+  Assert.equal(getTabJSON(mockStore, c, "insert-after")?.uniqueId, "a");
+  Assert.equal(getTabJSON(mockStore, c, "insert-before")?.uniqueId, "moved");
+  const saved = new Set(mockStore._writes.tab.map(write => write.tab));
+  Assert.ok(!saved.has(child), "A same-parent move leaves descendants' ancestry unchanged");
+  Assert.ok(!saved.has(untouched), "An unrelated root is not rewritten");
+  Assert.equal(saved.size, 4, "Only the moved root, its parent and neighbors are saved");
+});

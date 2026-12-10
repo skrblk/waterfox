@@ -293,6 +293,7 @@ export const TreeTabsService = {
     const childNode = this._ensureNode(state, child);
     const parentNode = this._ensureNode(state, parent);
     const previousParent = childNode.parent;
+    const affectedSiblings = this._getAdjacentSiblings(state, child);
 
     if (previousParent) {
       const previousParentNode = state.nodes.get(previousParent);
@@ -307,6 +308,7 @@ export const TreeTabsService = {
 
     const insertIndex = this._resolveInsertIndex(parentNode.children, options);
     parentNode.children.splice(insertIndex, 0, child);
+    affectedSiblings.push(...this._getAdjacentSiblings(state, child));
 
     if (
       !options.suppressAutoExpand &&
@@ -319,6 +321,7 @@ export const TreeTabsService = {
       tab: child,
       parent,
       previousParent,
+      affectedSiblings,
     });
 
     return true;
@@ -433,6 +436,7 @@ export const TreeTabsService = {
     }
     const node = this._ensureNode(state, tab);
     const previousParent = node.parent;
+    const affectedSiblings = this._getAdjacentSiblings(state, tab);
 
     if (previousParent) {
       const parentNode = state.nodes.get(previousParent);
@@ -454,9 +458,11 @@ export const TreeTabsService = {
     }
 
     if (previousParent) {
+      affectedSiblings.push(...this._getAdjacentSiblings(state, tab));
       this._notify("tree-tabs-detached", {
         tab,
         previousParent,
+        affectedSiblings,
       });
     }
   },
@@ -1766,6 +1772,15 @@ export const TreeTabsService = {
       siblingSet.has(candidate)
     );
     return orderedSiblings.indexOf(tab);
+  },
+
+  _getAdjacentSiblings(state, tab) {
+    const parent = state.nodes.get(tab)?.parent;
+    const siblings = parent ? state.nodes.get(parent)?.children : state.roots;
+    const index = siblings?.indexOf(tab) ?? -1;
+    return index < 0
+      ? []
+      : [siblings[index - 1], siblings[index + 1]].filter(Boolean);
   },
 
   _moveWithinContainer(state, tab, newIndex) {
