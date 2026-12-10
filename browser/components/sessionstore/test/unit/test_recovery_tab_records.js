@@ -546,3 +546,98 @@ add_task(async function test_oversized_shutdown_falls_back_to_recovery_checkpoin
     "SessionStartup skips eager JSON serialization when no sessionstore-state-read observer exists"
   );
 });
+
+async function checkPendingRecordWrites(failFirst) {
+  const directory = PathUtils.join(
+    Paths.tabRecords,
+    failFirst ? "failed-workers" : "successful-workers"
+  );
+  const writer = new SessionTabRecordWriter(directory);
+  const state = closedState("failed worker");
+  state.windows[0]._closedTabs.push(
+    closedState("delayed worker").windows[0]._closedTabs[0]
+  );
+  const originalWrite = IOUtils.write;
+  let release;
+  const blocked = new Promise(resolve => {
+    release = resolve;
+  });
+  let entered;
+  const bothStarted = new Promise(resolve => {
+    entered = resolve;
+  });
+  let started = 0;
+  let completed = 0;
+  let settled = false;
+  let finishWrite;
+  const writeFinished = new Promise(resolve => {
+    finishWrite = resolve;
+  });
+  IOUtils.write = async (path, data, options) => {
+    if (PathUtils.parent(path) != directory) {
+      return originalWrite.call(IOUtils, path, data, options);
+    }
+    const index = ++started;
+    if (index == 1) {
+      await bothStarted;
+      if (failFirst) {
+        throw new Error("First record write failed");
+      }
+      return originalWrite.call(IOUtils, path, data, options);
+    }
+    entered();
+    await blocked;
+    try {
+      const result = await originalWrite.call(IOUtils, path, data, options);
+      completed++;
+      return result;
+    } finally {
+      finishWrite();
+    }
+  };
+  const preparation = writer.prepare(state);
+  const observed = preparation.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    }
+  );
+  try {
+    try {
+      await bothStarted;
+      await new Promise(resolve => do_execute_soon(resolve));
+      Assert.ok(
+        !settled,
+        "The writer cannot settle while one of its record writes is pending"
+      );
+      Assert.equal(completed, 0, "The second write is still deliberately blocked");
+    } finally {
+      release();
+      await Promise.allSettled([preparation, writeFinished, observed]);
+    }
+    if (failFirst) {
+      await Assert.rejects(preparation, /First record write failed/);
+    } else {
+      await preparation;
+    }
+    IOUtils.write = originalWrite;
+    Assert.equal(completed, 1, "All started writes finish before prepare settles");
+    const { checkpoint } = await writer.prepare(state);
+    const restored = await SessionTabRecords.expand(checkpoint, directory);
+    Assert.ok(!restored.incomplete, "A retry has every record available");
+    Assert.deepEqual(restored.state, state);
+  } finally {
+    IOUtils.write = originalWrite;
+    await IOUtils.remove(directory, { recursive: true });
+  }
+}
+
+add_task(async function test_record_failure_waits_for_other_workers() {
+  await checkPendingRecordWrites(true);
+});
+
+add_task(async function test_record_success_waits_for_other_workers() {
+  await checkPendingRecordWrites(false);
+});

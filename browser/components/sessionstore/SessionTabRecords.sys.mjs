@@ -699,7 +699,12 @@ export class SessionTabRecordWriter {
           this.#files.add(name);
         }
       });
-      await Promise.all(workers);
+      try {
+        await Promise.all(workers);
+      } catch (error) {
+        await Promise.allSettled(workers);
+        throw error;
+      }
     }
 
     const finalCheckpoint = compactCheckpointStrings(checkpoint);
