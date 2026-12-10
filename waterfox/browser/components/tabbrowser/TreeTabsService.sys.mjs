@@ -1367,6 +1367,7 @@ export const TreeTabsService = {
         this._notify("tree-tabs-subtree-collapsed-changed", {
           tab: node.tab,
           collapsed: true,
+          bulk: true,
         });
       }
     }
@@ -1389,6 +1390,7 @@ export const TreeTabsService = {
         this._notify("tree-tabs-subtree-collapsed-changed", {
           tab: node.tab,
           collapsed: false,
+          bulk: true,
         });
       }
     }

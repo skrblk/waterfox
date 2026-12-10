@@ -2714,9 +2714,11 @@ function createTreeTabsController(window) {
               ) {
                 payload.tab.group.collapsed = false;
               }
-              window.requestAnimationFrame(() => {
-                payload.tab.scrollIntoView({ block: "nearest" });
-              });
+              if (!payload.bulk && !this._deferringTreeRender) {
+                window.requestAnimationFrame(() => {
+                  payload.tab.scrollIntoView({ block: "nearest" });
+                });
+              }
             }
             this._updateHiddenTabs();
           }
@@ -2864,6 +2866,35 @@ function createTreeTabsController(window) {
       return Services.prefs.getBoolPref(PREF_PROPAGATE_MUTED_STATE, true);
     },
 
+    _confirmCloseTreeTabCount(tabCount) {
+      if (tabCount < 25) {
+        return true;
+      }
+      const [title, button] = window.gBrowser.tabLocalization.formatValuesSync([
+        {
+          id: "tabbrowser-confirm-close-tabs-title",
+          args: { tabCount },
+        },
+        { id: "tabbrowser-confirm-close-tabs-button" },
+      ]);
+      const flags =
+        Services.prompt.BUTTON_POS_0 * Services.prompt.BUTTON_TITLE_IS_STRING +
+        Services.prompt.BUTTON_POS_1 * Services.prompt.BUTTON_TITLE_CANCEL;
+      return (
+        Services.prompt.confirmEx(
+          window,
+          title,
+          null,
+          flags,
+          button,
+          null,
+          null,
+          null,
+          {}
+        ) == 0
+      );
+    },
+
     _handleTreeCloseButtonClick(event) {
       const path = event.composedPath();
       if (!path.some(node => node?.classList?.contains("tab-close-button"))) {
@@ -2880,32 +2911,7 @@ function createTreeTabsController(window) {
         return false;
       }
       const tabCount = lazy.TreeTabsService.getDescendants(tab).length + 1;
-      if (tabCount < 25) {
-        return false;
-      }
-
-      const [title, button] = window.gBrowser.tabLocalization.formatValuesSync([
-        {
-          id: "tabbrowser-confirm-close-tabs-title",
-          args: { tabCount },
-        },
-        { id: "tabbrowser-confirm-close-tabs-button" },
-      ]);
-      const flags =
-        Services.prompt.BUTTON_POS_0 * Services.prompt.BUTTON_TITLE_IS_STRING +
-        Services.prompt.BUTTON_POS_1 * Services.prompt.BUTTON_TITLE_CANCEL;
-      const choice = Services.prompt.confirmEx(
-        window,
-        title,
-        null,
-        flags,
-        button,
-        null,
-        null,
-        null,
-        {}
-      );
-      if (choice == 0) {
+      if (this._confirmCloseTreeTabCount(tabCount)) {
         return false;
       }
       event.preventDefault();
@@ -4176,10 +4182,13 @@ function createTreeTabsController(window) {
       }
     },
 
-    _closeTrees(roots, { descendantsOnly = false } = {}) {
+    _closeTrees(roots, { descendantsOnly = false, confirm = true } = {}) {
       const tabsToClose = this._getTreeContextTabs(roots, {
         descendantsOnly,
       }).filter(tab => tab && !tab.closing);
+      if (confirm && !this._confirmCloseTreeTabCount(tabsToClose.length)) {
+        return;
+      }
       const hasBeforeUnload = tabsToClose.some(tab =>
         window.gBrowser._hasBeforeUnload?.(tab)
       );

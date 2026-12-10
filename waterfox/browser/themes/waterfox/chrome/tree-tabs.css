@@ -275,12 +275,13 @@
   ) !important;
 }
 
-#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"][expanded] .tabbrowser-tab[data-tree-user-sticky] .tab-close-button {
-  order: 1;
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"][expanded] .tabbrowser-tab:is([data-tree-user-sticky], [data-tree-collapsed]) .tab-close-button {
+  order: 3;
 }
 
 #vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"][expanded] .tabbrowser-tab[data-tree-user-sticky] .tab-content::after {
   content: "";
+  order: 2;
   display: inline-block;
   inline-size: 11px;
   block-size: 11px;
@@ -513,18 +514,28 @@
   display: flex !important;
 }
 
-/* Descendant counter on collapsed parents */
+/* Descendant counter pill on collapsed parents, ordered after the title and
+   before sticky pin / close controls so favicons stay aligned with leaves. */
 #vertical-tabs[tree-tabs-enabled]
   #tabbrowser-tabs[expanded]
   .tabbrowser-tab[data-tree-collapsed]
   .tab-content[data-tree-counter]:not([data-tree-counter="0"])::before {
-  content: "(" attr(data-tree-counter) ")";
-  margin-inline-end: var(--space-xsmall);
+  content: attr(data-tree-counter);
+  order: 1;
+  box-sizing: border-box;
+  min-inline-size: 16px;
+  padding-inline: 5px;
+  margin-inline: var(--space-xsmall) var(--space-xxsmall);
+  border-radius: 999px;
+  background-color: color-mix(in srgb, currentColor 12%, transparent);
   align-self: center;
   flex: none;
   color: currentColor;
-  opacity: var(--opacity-deemphasized);
-  font-size: var(--font-size-small);
+  opacity: 0.82;
+  font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 
 #vertical-tabs[tree-tabs-enabled]
