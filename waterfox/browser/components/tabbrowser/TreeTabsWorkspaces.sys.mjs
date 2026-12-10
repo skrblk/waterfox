@@ -901,14 +901,22 @@ class WorkspaceController {
     }
   }
 
+  getMovableTabs(tabs) {
+    return (Array.isArray(tabs) ? tabs : [tabs])
+      .flatMap(tab =>
+        this.browser.isSplitViewWrapper(tab) ? tab.tabs : [tab]
+      )
+      .filter(
+        tab =>
+          tab &&
+          !tab.pinned &&
+          !tab.closing &&
+          tab.documentGlobal == this.window
+      );
+  }
+
   async createWithTabs(tabs, { switchToTarget = true } = {}) {
-    const seedTabs = (Array.isArray(tabs) ? tabs : [tabs]).filter(
-      tab =>
-        tab &&
-        !tab.pinned &&
-        !tab.closing &&
-        tab.documentGlobal == this.window
-    );
+    const seedTabs = this.getMovableTabs(tabs);
     if (!seedTabs.length) {
       return this.create();
     }
@@ -944,13 +952,7 @@ class WorkspaceController {
     if (!this.state.workspaces.some(item => item.id == targetId)) {
       return false;
     }
-    const seedTabs = (Array.isArray(tabs) ? tabs : [tabs]).filter(
-      tab =>
-        tab &&
-        !tab.pinned &&
-        !tab.closing &&
-        tab.documentGlobal == this.window
-    );
+    const seedTabs = this.getMovableTabs(tabs);
     if (!seedTabs.length) {
       return false;
     }
@@ -959,6 +961,11 @@ class WorkspaceController {
       for (const child of lazy.TreeTabsService.getDescendants(member)) {
         if (!child.pinned && !child.closing) {
           members.add(child);
+        }
+      }
+      for (const companion of member.splitview?.tabs || []) {
+        if (!companion.pinned && !companion.closing) {
+          members.add(companion);
         }
       }
       for (const grouped of member.group?.tabs || []) {

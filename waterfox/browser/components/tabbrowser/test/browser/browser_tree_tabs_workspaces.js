@@ -276,3 +276,153 @@ add_task(async function test_workspace_add_button_renders_visible_icon() {
     await disableTreeTabs();
   }
 });
+
+async function withWorkspaceSplitWindow(callback) {
+  const win = await BrowserTestUtils.openNewBrowserWindow();
+  try {
+    const { TreeTabsWorkspaces } = ChromeUtils.importESModule(
+      "resource:///modules/TreeTabsWorkspaces.sys.mjs"
+    );
+    TreeTabsWorkspaces.onWindowOpened(win);
+    const controller = TreeTabsWorkspaces.getController(win);
+    await BrowserTestUtils.waitForCondition(
+      () => controller.enabled && !controller.applyTimer,
+      "Workspace controller is ready"
+    );
+    const browser = win.gBrowser;
+    const parent = browser.selectedTab;
+    const primary = BrowserTestUtils.addTab(browser, "about:blank?primary");
+    const secondary = BrowserTestUtils.addTab(browser, "about:blank?secondary");
+    const child = BrowserTestUtils.addTab(browser, "about:blank?child");
+    const service = browser.TreeTabsService;
+    service.attachTab(primary, parent);
+    service.attachTab(child, primary);
+    const splitCreated = BrowserTestUtils.waitForEvent(
+      browser.tabContainer,
+      "SplitViewCreated"
+    );
+    const split = browser.addTabSplitView([primary, secondary]);
+    await splitCreated;
+    await BrowserTestUtils.waitForCondition(
+      () =>
+        split.tabs.length == 2 &&
+        service.getParent(primary) == parent &&
+        service.getParent(child) == primary &&
+        !service.getParent(secondary) &&
+        !controller.applyTimer,
+      "Split view owns one tree row in the initial workspace"
+    );
+    await callback({
+      win,
+      browser,
+      controller,
+      service,
+      parent,
+      primary,
+      secondary,
+      child,
+      split,
+    });
+  } finally {
+    await BrowserTestUtils.closeWindow(win);
+  }
+}
+
+add_task(async function test_workspace_moves_keep_split_panes_together() {
+  await enableTreeTabs();
+  try {
+    for (const seed of ["primary", "secondary", "drag-wrapper"]) {
+      await withWorkspaceSplitWindow(fixture => {
+        const { controller, service, parent, primary, secondary, child, split } =
+          fixture;
+        controller.state.workspaces.push({
+          id: "split-target",
+          name: "Split target",
+        });
+        controller.save();
+        const seeds =
+          seed == "drag-wrapper"
+            ? controller.getDraggedTabs({
+                dataTransfer: {
+                  types: ["application/x-moz-tabbrowser-tab"],
+                  mozGetDataAt: () => split,
+                },
+              })
+            : [fixture[seed]];
+        ok(
+          controller.moveTabsToWorkspace(seeds, "split-target"),
+          `Moved ${seed}`
+        );
+        for (const tab of [primary, secondary, child]) {
+          is(
+            controller.membership(tab),
+            "split-target",
+            "The complete split tree moves"
+          );
+          ok(
+            tab.hidden,
+            "Every moved pane and descendant leaves the source workspace"
+          );
+        }
+        is(
+          controller.membership(parent),
+          "default",
+          "The former ancestor stays behind"
+        );
+        is(
+          service.getParent(primary),
+          null,
+          "The moved row loses its old workspace parent"
+        );
+        is(
+          service.getParent(child),
+          primary,
+          "The shared descendant keeps its parent"
+        );
+        is(primary.splitview, split, "The original split wrapper is preserved");
+        is(secondary.splitview, split, "Both panes remain in that wrapper");
+
+        controller.switchTo("split-target", secondary);
+        for (const tab of [primary, secondary, child]) {
+          ok(!tab.hidden, "The destination reveals the complete split tree");
+        }
+        controller.switchTo("default", parent);
+        ok(primary.hidden && secondary.hidden, "Both panes hide again together");
+      });
+    }
+  } finally {
+    await disableTreeTabs();
+  }
+});
+
+add_task(async function test_new_workspace_accepts_a_split_drag_wrapper() {
+  await enableTreeTabs();
+  try {
+    await withWorkspaceSplitWindow(async fixture => {
+      const { controller, parent, primary, secondary, child, split } = fixture;
+      const id = await controller.createWithTabs([split]);
+      ok(id, "A workspace is created from the split wrapper");
+      is(controller.state.active, id, "The new workspace becomes active");
+      for (const tab of [primary, secondary, child]) {
+        is(
+          controller.membership(tab),
+          id,
+          "The entire split tree joins the new workspace"
+        );
+        ok(
+          !tab.hidden,
+          "All split-tree tabs are visible in their new workspace"
+        );
+      }
+      is(
+        controller.membership(parent),
+        "default",
+        "The former ancestor remains behind"
+      );
+      is(primary.splitview, split, "Workspace creation keeps the existing split");
+      is(secondary.splitview, split, "The companion remains in the same split");
+    });
+  } finally {
+    await disableTreeTabs();
+  }
+});
