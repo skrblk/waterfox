@@ -727,7 +727,14 @@ class WorkspaceController {
     }
     if (this._lastRenderedActive !== this.state.active) {
       this._lastRenderedActive = this.state.active;
-      activeButton?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      const targetButton = activeButton;
+      if (targetButton?.scrollIntoView) {
+        this.window.requestAnimationFrame(() => {
+          if (targetButton.isConnected) {
+            targetButton.scrollIntoView({ block: "nearest", inline: "nearest" });
+          }
+        });
+      }
     }
   }
 
