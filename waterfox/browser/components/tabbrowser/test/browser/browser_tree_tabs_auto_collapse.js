@@ -116,9 +116,7 @@ add_task(
     gBrowser.TreeTabsService.collapseSubtree(manualRoot);
     const menu = await openTabContextMenu(manualRoot);
     const expandItem = document.getElementById("context_expandTree");
-    const hidden = BrowserTestUtils.waitForPopupEvent(menu, "hidden");
-    menu.activateItem(expandItem);
-    await hidden;
+    await activateTabContextItem(menu, expandItem);
     await userSelectTab(leaf);
     await waitForTreeUpdate();
 
@@ -145,9 +143,10 @@ add_task(
     gBrowser.TreeTabsService.collapseSubtree(firstRoot);
     gBrowser.TreeTabsService.collapseSubtree(manualRoot);
     const allMenu = await openTabContextMenu(manualRoot);
-    const allHidden = BrowserTestUtils.waitForPopupEvent(allMenu, "hidden");
-    allMenu.activateItem(document.getElementById("context_expandAll"));
-    await allHidden;
+    await activateTabContextItem(
+      allMenu,
+      document.getElementById("context_expandAll")
+    );
     const anotherChild = gBrowser.addTrustedTab("about:blank", {
       openerBrowser: newChild.linkedBrowser,
       skipAnimation: true,

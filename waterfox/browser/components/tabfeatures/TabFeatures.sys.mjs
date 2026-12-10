@@ -79,9 +79,6 @@ export const TabFeatures = {
     tabContextMenu.addEventListener("popupshowing", event =>
       this.onMenuShowing(event)
     );
-    tabContextMenu.addEventListener("popupshown", event =>
-      this.onMenuShowing(event)
-    );
 
     doc.getElementById("context_copyTabUrl").addEventListener("command", () => {
       const tab = win.TabContextMenu?.contextTab;

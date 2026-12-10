@@ -14,12 +14,19 @@ ChromeUtils.defineESModuleGetters(lazy, {
   TreeTabsGroups: "resource:///modules/TreeTabsGroups.sys.mjs",
   TreeTabsService: "resource:///modules/TreeTabsService.sys.mjs",
   TreeTabsStore: "resource:///modules/TreeTabsStore.sys.mjs",
+  TreeTabsWorkspaces: "resource:///modules/TreeTabsWorkspaces.sys.mjs",
 });
 
 ChromeUtils.defineLazyGetter(
   lazy,
   "l10n",
   () => new Localization(["browser/waterfox/tree-tabs.ftl"], true)
+);
+
+ChromeUtils.defineLazyGetter(
+  lazy,
+  "tabControlsL10n",
+  () => new Localization(["browser/tab-controls.ftl"], true)
 );
 
 const PREF_ENABLED = "browser.tabs.verticalTabs.tree.enabled";
@@ -5334,27 +5341,155 @@ function createTreeTabsController(window) {
 
     _getTreeContextMenuElements() {
       const separator = document.getElementById(TREE_CONTEXT_MENU.separator);
+      const structureSeparator = document.getElementById(
+        "context_treeTabStructureSeparator"
+      );
+      const treeMenu = document.getElementById("context_treeTabMenu");
+      const treePopup = document.getElementById("context_treeTabMenuPopup");
+      const workspaceMenu = document.getElementById(
+        "context_moveTabToWorkspace"
+      );
       const items = TREE_CONTEXT_MENU.items
         .map(info => document.getElementById(info.id))
         .filter(Boolean);
-      return { separator, items };
+      return {
+        separator,
+        structureSeparator,
+        treeMenu,
+        treePopup,
+        workspaceMenu,
+        items,
+      };
     },
 
     _setTreeContextMenuHidden(hidden) {
-      const { separator, items } = this._getTreeContextMenuElements();
+      const {
+        separator,
+        structureSeparator,
+        treeMenu,
+        workspaceMenu,
+        items,
+      } = this._getTreeContextMenuElements();
       if (separator) {
         separator.hidden = hidden;
+      }
+      if (structureSeparator) {
+        structureSeparator.hidden = hidden;
+      }
+      if (treeMenu) {
+        treeMenu.hidden = hidden;
+      }
+      if (workspaceMenu && hidden) {
+        workspaceMenu.hidden = true;
       }
       for (const item of items) {
         item.hidden = hidden;
       }
     },
 
+    _normalizeMenuSeparators(popup, managedIds = []) {
+      if (!popup) {
+        return;
+      }
+      const managedSet = new Set(managedIds);
+      for (const child of popup.children) {
+        if (child.localName == "menuseparator" && managedSet.has(child.id)) {
+          child.hidden = false;
+        }
+      }
+      let hasVisibleItem = false;
+      let lastVisibleSeparator = null;
+      for (const child of popup.children) {
+        if (child.localName == "menuseparator") {
+          if (child.hidden) {
+            continue;
+          }
+          if (!hasVisibleItem) {
+            child.hidden = true;
+          } else {
+            lastVisibleSeparator = child;
+            hasVisibleItem = false;
+          }
+        } else if (!child.hidden) {
+          hasVisibleItem = true;
+          lastVisibleSeparator = null;
+        }
+      }
+      if (lastVisibleSeparator) {
+        lastVisibleSeparator.hidden = true;
+      }
+    },
+
+    _getWorkspaceContextTabs() {
+      const contextMenu = window.TabContextMenu;
+      const tabs = contextMenu?.multiselected
+        ? contextMenu.contextTabs
+        : [contextMenu?.contextTab];
+      return (tabs || []).filter(tab => tab && !tab.closing && !tab.pinned);
+    },
+
+    _updateWorkspaceContextMenu() {
+      const workspaceMenu = document.getElementById(
+        "context_moveTabToWorkspace"
+      );
+      const workspacePopup = document.getElementById(
+        "context_moveTabToWorkspacePopup"
+      );
+      if (!workspaceMenu || !workspacePopup) {
+        return;
+      }
+      const wsInfo =
+        this._isEnabled() && this._tabContainer?.verticalMode
+          ? lazy.TreeTabsWorkspaces.getWorkspaces(window)
+          : null;
+      const movableTabs = this._getWorkspaceContextTabs();
+      if (!wsInfo || !movableTabs.length) {
+        workspaceMenu.hidden = true;
+        workspacePopup.replaceChildren();
+        return;
+      }
+      workspaceMenu.hidden = false;
+      workspacePopup.replaceChildren();
+      const defaultName =
+        lazy.tabControlsL10n.formatValueSync(
+          "waterfox-tree-workspace-default-name"
+        ) || "Workspace 1";
+      for (const ws of wsInfo.workspaces) {
+        const item = document.createXULElement("menuitem");
+        const name = ws.id == "default" && !ws.name ? defaultName : ws.name;
+        item.setAttribute("label", `${name} (${ws.count})`);
+        item.dataset.workspaceTarget = ws.id;
+        if (ws.active) {
+          item.setAttribute("type", "checkbox");
+          item.setAttribute("checked", "true");
+          item.disabled = true;
+        }
+        workspacePopup.append(item);
+      }
+      workspacePopup.append(document.createXULElement("menuseparator"));
+      const createItem = document.createXULElement("menuitem");
+      createItem.dataset.workspaceNew = "true";
+      document.l10n.setAttributes(
+        createItem,
+        "tab-context-move-to-new-workspace"
+      );
+      workspacePopup.append(createItem);
+    },
+
     _updateTreeContextMenuVisibility() {
-      const { separator } = this._getTreeContextMenuElements();
+      const { separator, treeMenu, treePopup } =
+        this._getTreeContextMenuElements();
+      const managedTopSeparators = [
+        "context_tabStateSeparator",
+        "context_tabIdentitySeparator",
+        "context_tabOrganizeSeparator",
+        "context_tabCloseSeparator",
+      ];
       if (!separator) {
         return;
       }
+
+      this._updateWorkspaceContextMenu();
 
       const treeService = window.gBrowser?.TreeTabsService;
       const contextRoots = this._getTreeContextRoots();
@@ -5366,6 +5501,10 @@ function createTreeTabsController(window) {
 
       if (!treeContextEnabled) {
         this._setTreeContextMenuHidden(true);
+        this._normalizeMenuSeparators(
+          this._tabContextMenu,
+          managedTopSeparators
+        );
         return;
       }
 
@@ -5426,6 +5565,9 @@ function createTreeTabsController(window) {
         ),
       ];
       const hasDescendants = !!descendantNodes.length;
+      const hasNestedChildren = descendantNodes.some(
+        node => treeService.getChildren(node).length > 0
+      );
       const treeTabs = this._getTreeContextTabs(contextRoots);
       const allMuted = treeTabs.every(tab => tab.linkedBrowser?.audioMuted);
       document.l10n.setAttributes(
@@ -5438,6 +5580,9 @@ function createTreeTabsController(window) {
       let hasAnyTree = false;
       let hasAnyCollapsed = false;
       for (const tab of window.gBrowser.tabs) {
+        if (tab.hidden || tab.closing) {
+          continue;
+        }
         if (!hasAnyTree && !!treeService.getChildren(tab).length) {
           hasAnyTree = true;
         }
@@ -5456,7 +5601,10 @@ function createTreeTabsController(window) {
           : treeService
               .getRootTabs(window)
               .filter(
-                root => !root.pinned && this._getLogicalTreeTab(root) == root
+                root =>
+                  !root.pinned &&
+                  !root.hidden &&
+                  this._getLogicalTreeTab(root) == root
               );
         const idx = siblings.indexOf(tab);
         return idx > 0 ? siblings[idx - 1] : null;
@@ -5479,10 +5627,11 @@ function createTreeTabsController(window) {
         contextGroupUnderNewGroupTab.hidden = !contextRoots.length;
       }
 
-      contextReloadTree.hidden = false;
-      contextToggleMuteTree.hidden = false;
-      contextUnloadTree.hidden = !treeTabs.some(
-        tab => !tab.pinned && !tab.discarded
+      contextReloadTree.hidden = !hasDescendants;
+      contextToggleMuteTree.hidden = !hasDescendants;
+      contextUnloadTree.hidden = !(
+        hasDescendants &&
+        treeTabs.some(tab => !tab.pinned && !tab.discarded && tab.linkedPanel)
       );
       contextCollapseTree.hidden = !contextRoots.some(
         root =>
@@ -5492,38 +5641,81 @@ function createTreeTabsController(window) {
         root =>
           treeService.getChildren(root).length && treeService.isCollapsed(root)
       );
-      contextCollapseTreeRecursively.hidden = !hasDescendants;
-      contextExpandTreeRecursively.hidden = ![
-        ...contextRoots,
-        ...descendantNodes,
-      ].some(tab => treeService.isCollapsed(tab));
+      contextCollapseTreeRecursively.hidden = !(
+        hasNestedChildren &&
+        [...contextRoots, ...descendantNodes].some(
+          node =>
+            treeService.getChildren(node).length &&
+            !treeService.isCollapsed(node)
+        )
+      );
+      contextExpandTreeRecursively.hidden = !(
+        descendantNodes.some(node => treeService.isCollapsed(node)) ||
+        (hasNestedChildren &&
+          contextRoots.some(root => treeService.isCollapsed(root)))
+      );
       contextCloseTree.hidden = !hasDescendants;
       contextCloseDescendants.hidden = !hasDescendants;
-      contextBookmarkTree.hidden = false;
+      contextBookmarkTree.hidden = !hasDescendants;
       contextCopyTreeLinks.hidden = !hasDescendants;
       contextCopyDescendantsLinks.hidden = !hasDescendants;
       contextCollapseAll.hidden = !hasAnyTree;
       contextExpandAll.hidden = !hasAnyCollapsed;
 
-      separator.hidden =
-        contextReloadTree.hidden &&
-        contextToggleMuteTree.hidden &&
-        contextUnloadTree.hidden &&
-        contextCollapseTree.hidden &&
-        contextExpandTree.hidden &&
-        contextCollapseTreeRecursively.hidden &&
-        contextExpandTreeRecursively.hidden &&
-        contextCloseTree.hidden &&
-        contextCloseDescendants.hidden &&
-        contextBookmarkTree.hidden &&
-        contextCopyTreeLinks.hidden &&
-        contextCopyDescendantsLinks.hidden &&
-        contextCollapseAll.hidden &&
-        contextExpandAll.hidden;
+      if (treeMenu && treePopup) {
+        const hasVisibleTreeSubItem = Array.from(treePopup.children).some(
+          child => child.localName != "menuseparator" && !child.hidden
+        );
+        treeMenu.hidden = !hasVisibleTreeSubItem;
+        this._normalizeMenuSeparators(treePopup, [
+          "context_treeTabStructureSeparator",
+          "context_treeTabCommandsSeparator",
+        ]);
+      } else {
+        separator.hidden =
+          contextReloadTree.hidden &&
+          contextToggleMuteTree.hidden &&
+          contextUnloadTree.hidden &&
+          contextCollapseTree.hidden &&
+          contextExpandTree.hidden &&
+          contextCollapseTreeRecursively.hidden &&
+          contextExpandTreeRecursively.hidden &&
+          contextCloseTree.hidden &&
+          contextCloseDescendants.hidden &&
+          contextBookmarkTree.hidden &&
+          contextCopyTreeLinks.hidden &&
+          contextCopyDescendantsLinks.hidden &&
+          contextCollapseAll.hidden &&
+          contextExpandAll.hidden;
+      }
+      this._normalizeMenuSeparators(this._tabContextMenu, managedTopSeparators);
     },
 
     _handleTreeContextMenuCommand(event) {
-      const commandId = event.target?.id;
+      const target = event.target;
+      if (target?.dataset?.workspaceTarget || target?.dataset?.workspaceNew) {
+        const movableTabs = this._getWorkspaceContextTabs();
+        if (!movableTabs.length) {
+          return;
+        }
+        if (target.dataset.workspaceNew) {
+          void lazy.TreeTabsWorkspaces.createWorkspaceWithTabs(
+            window,
+            movableTabs,
+            { switchToTarget: true }
+          );
+        } else {
+          lazy.TreeTabsWorkspaces.moveTabsToWorkspace(
+            window,
+            movableTabs,
+            target.dataset.workspaceTarget,
+            { switchToTarget: false }
+          );
+        }
+        return;
+      }
+
+      const commandId = target?.id;
       if (!TREE_CONTEXT_MENU.items.some(item => item.id == commandId)) {
         return;
       }
@@ -5620,6 +5812,7 @@ function createTreeTabsController(window) {
                     .filter(
                       candidate =>
                         !candidate.pinned &&
+                        !candidate.hidden &&
                         this._getLogicalTreeTab(candidate) == candidate
                     );
               const idx = siblings.indexOf(root);
@@ -5754,15 +5947,19 @@ function createTreeTabsController(window) {
             this._copyTreeAsLinks(contextRoots, { descendantsOnly: true });
             break;
           case "context_collapseAll":
-            treeService.collapseAll(window);
+            treeService.collapseAll(window, { activeWorkspaceOnly: true });
             for (const tab of window.gBrowser.tabs) {
-              this._setManuallyExpanded(tab, false);
+              if (!tab.hidden) {
+                this._setManuallyExpanded(tab, false);
+              }
             }
             break;
           case "context_expandAll":
-            treeService.expandAll(window);
+            treeService.expandAll(window, { activeWorkspaceOnly: true });
             for (const tab of window.gBrowser.tabs) {
-              this._setManuallyExpanded(tab, true);
+              if (!tab.hidden) {
+                this._setManuallyExpanded(tab, true);
+              }
             }
             break;
           default:
