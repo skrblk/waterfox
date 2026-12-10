@@ -65,7 +65,17 @@ ChromeUtils.defineESModuleGetters(lazy, {
   TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
   TreeTabsGroups: "resource:///modules/TreeTabsGroups.sys.mjs",
   TreeTabsStore: "resource:///modules/TreeTabsStore.sys.mjs",
+  TreeTabsUI: "resource:///modules/TreeTabsUI.sys.mjs",
 });
+
+function withFinalTreeRender(window, callback) {
+  if (typeof window?.document?.getElementById == "function") {
+    try {
+      return lazy.TreeTabsUI.withFinalTreeRender(window, callback);
+    } catch {}
+  }
+  return callback();
+}
 
 export const TreeTabsService = {
   _windowStates: new Map(),
@@ -475,8 +485,22 @@ export const TreeTabsService = {
     if (!state || !tab) {
       return;
     }
+    const node = state.nodes.get(tab);
+    const parent = node?.parent || null;
     this._moveWithinContainer(state, tab, newIndex);
-    this._notifyStructureChanged(window);
+    const ancestors = [];
+    let cursor = parent;
+    while (cursor) {
+      ancestors.push(cursor);
+      cursor = state.nodes.get(cursor)?.parent || null;
+    }
+    this._notify("tree-tabs-structure-changed", {
+      window,
+      leafOnly: true,
+      tab,
+      previousParent: parent,
+      ancestors,
+    });
   },
 
   collapseSubtree(tab) {
@@ -1084,7 +1108,30 @@ export const TreeTabsService = {
       behavior = node.parent ? 1 : 0;
     }
 
-    if (node.children.length) {
+    const hadChildren = node.children.length > 0;
+    const previousParent = node.parent || null;
+    let ancestors = null;
+    let affectedSiblings = null;
+    if (!hadChildren) {
+      ancestors = [];
+      let cursor = previousParent;
+      while (cursor) {
+        ancestors.push(cursor);
+        cursor = state.nodes.get(cursor)?.parent || null;
+      }
+      const siblings = previousParent
+        ? state.nodes.get(previousParent)?.children
+        : state.roots;
+      const siblingIndex = siblings ? siblings.indexOf(tab) : -1;
+      affectedSiblings = [
+        siblingIndex > 0 ? siblings[siblingIndex - 1] : null,
+        siblingIndex >= 0 && siblingIndex + 1 < siblings.length
+          ? siblings[siblingIndex + 1]
+          : null,
+      ].filter(Boolean);
+    }
+
+    if (hadChildren) {
       switch (behavior) {
         case 0:
           // A parent closed as the last child leaves no following sibling to
@@ -1108,7 +1155,18 @@ export const TreeTabsService = {
     }
 
     this._removeNode(state, tab);
-    this._notifyStructureChanged(window);
+    if (!hadChildren) {
+      this._notify("tree-tabs-structure-changed", {
+        window,
+        leafOnly: true,
+        tab,
+        previousParent,
+        ancestors,
+        affectedSiblings,
+      });
+    } else {
+      this._notifyStructureChanged(window);
+    }
     return [];
   },
 
@@ -1358,19 +1416,21 @@ export const TreeTabsService = {
     if (!state) {
       return;
     }
-    for (const node of state.nodes.values()) {
-      if (activeWorkspaceOnly && node.tab.hidden) {
-        continue;
+    withFinalTreeRender(window, () => {
+      for (const node of state.nodes.values()) {
+        if (activeWorkspaceOnly && node.tab.hidden) {
+          continue;
+        }
+        if (node.children.length && !node.collapsed) {
+          node.collapsed = true;
+          this._notify("tree-tabs-subtree-collapsed-changed", {
+            tab: node.tab,
+            collapsed: true,
+            bulk: true,
+          });
+        }
       }
-      if (node.children.length && !node.collapsed) {
-        node.collapsed = true;
-        this._notify("tree-tabs-subtree-collapsed-changed", {
-          tab: node.tab,
-          collapsed: true,
-          bulk: true,
-        });
-      }
-    }
+    });
   },
 
   expandAll(window, { activeWorkspaceOnly = false } = {}) {
@@ -1381,19 +1441,21 @@ export const TreeTabsService = {
     if (!state) {
       return;
     }
-    for (const node of state.nodes.values()) {
-      if (activeWorkspaceOnly && node.tab.hidden) {
-        continue;
+    withFinalTreeRender(window, () => {
+      for (const node of state.nodes.values()) {
+        if (activeWorkspaceOnly && node.tab.hidden) {
+          continue;
+        }
+        if (node.collapsed) {
+          node.collapsed = false;
+          this._notify("tree-tabs-subtree-collapsed-changed", {
+            tab: node.tab,
+            collapsed: false,
+            bulk: true,
+          });
+        }
       }
-      if (node.collapsed) {
-        node.collapsed = false;
-        this._notify("tree-tabs-subtree-collapsed-changed", {
-          tab: node.tab,
-          collapsed: false,
-          bulk: true,
-        });
-      }
-    }
+    });
   },
 
   _isEnabled() {

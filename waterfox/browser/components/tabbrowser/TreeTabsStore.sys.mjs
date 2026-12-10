@@ -311,7 +311,14 @@ export const TreeTabsStore = {
     if (previousParent) {
       pending.tabs.add(previousParent);
     }
-    if (topic === "tree-tabs-structure-changed") {
+    if (Array.isArray(payload?.affectedSiblings)) {
+      for (const sibling of payload.affectedSiblings) {
+        if (sibling) {
+          pending.tabs.add(sibling);
+        }
+      }
+    }
+    if (topic === "tree-tabs-structure-changed" && !payload?.leafOnly) {
       pending.fullWindowSave = true;
     }
     this._scheduleWindowSave(window);
