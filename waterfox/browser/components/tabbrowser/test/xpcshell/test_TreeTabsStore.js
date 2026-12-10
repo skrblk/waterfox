@@ -3814,3 +3814,153 @@ add_task(
     }
   }
 );
+
+add_task(function test_subtree_moves_refresh_neighbor_metadata_incrementally() {
+  for (const asChildren of [false, true]) {
+    for (const [from, to] of [[1, 5], [5, 1], [0, 7], [7, 0]]) {
+      const mockStore = setupStore();
+      const window = createMockWindow();
+      const parent = asChildren ? createMockTab(window) : null;
+      const siblings = Array.from({ length: 8 }, () => createMockTab(window));
+      TreeTabsService.init(window);
+      for (const tab of siblings) {
+        if (parent) {
+          Assert.ok(TreeTabsService.attachTab(tab, parent));
+        }
+      }
+      const moved = siblings[from];
+      const descendant = createMockTab(window);
+      Assert.ok(TreeTabsService.attachTab(descendant, moved));
+      for (const tab of window.gBrowser.tabs) {
+        TreeTabsStore.saveTabState(tab);
+      }
+      resetWrites(mockStore);
+
+      Services.obs.addObserver(TreeTabsStore, "tree-tabs-structure-changed");
+      try {
+        TreeTabsService.moveTabSubtree(moved, to);
+        const pending = TreeTabsStore._pendingSaves.get(window);
+        Assert.ok(pending, "The move queues persistence through its observer");
+        Assert.ok(!pending.fullWindowSave, "The move keeps incremental saving");
+        clearTimeout(pending.timerId);
+        TreeTabsStore._flushWindowSave(window);
+      } finally {
+        Services.obs.removeObserver(TreeTabsStore, "tree-tabs-structure-changed");
+      }
+
+      const expected = siblings.slice();
+      expected.splice(from, 1);
+      expected.splice(to, 0, moved);
+      assertTabOrder(
+        parent
+          ? TreeTabsService.getChildren(parent)
+          : TreeTabsService.getRootTabs(window),
+        expected,
+        "The reordered subtree keeps the expected sibling order"
+      );
+      for (let index = 0; index < expected.length; index += 1) {
+        const tab = expected[index];
+        Assert.equal(
+          getTabJSON(mockStore, tab, "insert-before")?.uniqueId ?? null,
+          expected[index + 1]
+            ? TreeTabsStore.getTabGuid(expected[index + 1])
+            : null,
+          `Forward hint stays current for sibling ${index}`
+        );
+        Assert.equal(
+          getTabJSON(mockStore, tab, "insert-after")?.uniqueId ?? null,
+          expected[index - 1]
+            ? TreeTabsStore.getTabGuid(expected[index - 1])
+            : null,
+          `Backward hint stays current for sibling ${index}`
+        );
+      }
+      if (parent) {
+        Assert.deepEqual(
+          getTabJSON(mockStore, parent, "children").map(ref => ref.uniqueId),
+          expected.map(tab => TreeTabsStore.getTabGuid(tab)),
+          "The parent's child list agrees with the sibling hints"
+        );
+      }
+      const savedTabs = new Set(mockStore._writes.tab.map(write => write.tab));
+      Assert.ok(!savedTabs.has(descendant), "Unchanged descendants are not rewritten");
+      Assert.ok(
+        savedTabs.size <= (parent ? 6 : 5),
+        "Only the moved root, its old/new neighbors, and its parent are saved"
+      );
+      Assert.equal(mockStore._writes.window.length, 1, "One window snapshot is saved");
+    }
+  }
+});
+
+add_task(function test_reordered_neighbor_metadata_restores_into_another_window() {
+  const mockStore = setupStore();
+  const window = createMockWindow();
+  const parent = createStoredTab(mockStore, window, "move-parent");
+  const children = ["a", "b", "c", "d", "e"].map(name =>
+    createStoredTab(mockStore, window, `move-${name}`)
+  );
+  for (const tab of children) {
+    Assert.ok(TreeTabsService.attachTab(tab, parent));
+  }
+  for (const tab of window.gBrowser.tabs) {
+    TreeTabsStore.saveTabState(tab);
+  }
+  Services.obs.addObserver(TreeTabsStore, "tree-tabs-structure-changed");
+  try {
+    TreeTabsService.moveTabSubtree(children[1], 3);
+    const pending = TreeTabsStore._pendingSaves.get(window);
+    clearTimeout(pending.timerId);
+    TreeTabsStore._flushWindowSave(window);
+  } finally {
+    Services.obs.removeObserver(TreeTabsStore, "tree-tabs-structure-changed");
+  }
+
+  const destination = createMockWindow();
+  const restoredParent = createStoredTab(mockStore, destination, "move-parent");
+  const restoredSiblings = ["c", "d", "b", "e"].map(name =>
+    createStoredTab(mockStore, destination, `move-${name}`)
+  );
+  for (const tab of restoredSiblings) {
+    Assert.ok(TreeTabsService.attachTab(tab, restoredParent));
+  }
+  const restored = createMockTab(destination);
+  mockStore._tabValues.set(restored, new Map(mockStore._tabValues.get(children[0])));
+  TreeTabsStore.onTabRestoring(restored);
+  TreeTabsStore.onTabRestored(restored);
+
+  assertTabOrder(
+    TreeTabsService.getChildren(restoredParent),
+    [restored, ...restoredSiblings],
+    "Per-tab restoration preserves the unmoved neighbor's current position"
+  );
+});
+
+add_task(function test_noop_subtree_moves_do_not_rewrite_neighbors() {
+  for (const newIndex of [1, -10, 100, NaN]) {
+    const mockStore = setupStore();
+    const window = createMockWindow();
+    const tabs = Array.from({ length: 3 }, () => createMockTab(window));
+    TreeTabsService.init(window);
+    const tab = tabs[newIndex < 0 ? 0 : newIndex === 1 ? 1 : 2];
+    for (const member of tabs) {
+      TreeTabsStore.saveTabState(member);
+    }
+    resetWrites(mockStore);
+    Services.obs.addObserver(TreeTabsStore, "tree-tabs-structure-changed");
+    try {
+      TreeTabsService.moveTabSubtree(tab, newIndex);
+      const pending = TreeTabsStore._pendingSaves.get(window);
+      clearTimeout(pending.timerId);
+      TreeTabsStore._flushWindowSave(window);
+    } finally {
+      Services.obs.removeObserver(TreeTabsStore, "tree-tabs-structure-changed");
+    }
+    assertTabOrder(TreeTabsService.getRootTabs(window), tabs, "No-op keeps the order");
+    Assert.deepEqual(
+      [...new Set(mockStore._writes.tab.map(write => write.tab))],
+      [tab],
+      "No-op moves do not dirty unrelated siblings"
+    );
+  }
+});

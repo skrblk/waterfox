@@ -487,7 +487,7 @@ export const TreeTabsService = {
     }
     const node = state.nodes.get(tab);
     const parent = node?.parent || null;
-    this._moveWithinContainer(state, tab, newIndex);
+    const affectedSiblings = this._moveWithinContainer(state, tab, newIndex);
     const ancestors = [];
     let cursor = parent;
     while (cursor) {
@@ -500,6 +500,7 @@ export const TreeTabsService = {
       tab,
       previousParent: parent,
       ancestors,
+      affectedSiblings,
     });
   },
 
@@ -1746,24 +1747,34 @@ export const TreeTabsService = {
   _moveWithinContainer(state, tab, newIndex) {
     const node = state.nodes.get(tab);
     if (!node) {
-      return;
+      return [];
     }
     const container = node.parent
       ? state.nodes.get(node.parent)?.children
       : state.roots;
     if (!container) {
-      return;
+      return [];
     }
     const currentIndex = container.indexOf(tab);
     if (currentIndex === -1) {
-      return;
+      return [];
     }
     const targetIndex = clampIndex(newIndex, container.length - 1);
     if (targetIndex === currentIndex) {
-      return;
+      return [];
     }
+    const affectedSiblings = [
+      container[currentIndex - 1],
+      container[currentIndex + 1],
+    ];
     container.splice(currentIndex, 1);
     container.splice(clampIndex(targetIndex, container.length), 0, tab);
+    const movedIndex = container.indexOf(tab);
+    affectedSiblings.push(
+      container[movedIndex - 1],
+      container[movedIndex + 1]
+    );
+    return [...new Set(affectedSiblings.filter(Boolean))];
   },
 
   _promoteAllChildren(state, tab) {
