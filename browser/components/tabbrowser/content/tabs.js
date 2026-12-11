@@ -976,7 +976,7 @@
       for (let child of unpinnedChildren) {
         if (isTab(child) && child.visible) {
           focusableItems.push(child);
-        } else if (isTabGroup(child)) {
+        } else if (isTabGroup(child) && child.visible) {
           focusableItems.push(child.labelElement);
 
           let visibleTabsInGroup = (child.noncontiguous ? [] : child.tabs).filter(tab => tab.visible);
@@ -1012,7 +1012,7 @@
         if (
           !(
             (isTab(child) && child.visible) ||
-            isTabGroup(child) ||
+            (isTabGroup(child) && child.visible) ||
             (isSplitViewWrapper(child) && child.tabs.some(tab => tab.visible))
           )
         ) {

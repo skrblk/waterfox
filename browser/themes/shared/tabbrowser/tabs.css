@@ -338,7 +338,7 @@ tab-split-view-wrapper[dragtarget] {
     position: relative;
 
     @media (prefers-reduced-motion: no-preference) {
-      :not(tab-group:active) > &[fadein]:not(:active, [multiselected]),
+      :not(tab-group:active, tab-group[movingtabgroup]) > &[fadein]:not(:active, [dragtarget], [multiselected]),
       &[multiselected-move-together],
       &[tabdrop-samewindow] {
         transition: var(--tab-dragover-transition);
@@ -1405,7 +1405,7 @@ tab-group > tab-split-view-wrapper {
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    #tabbrowser-tabs[movingtab] &:not(:active) {
+    #tabbrowser-tabs[movingtab] &:not(:active, [dragtarget]) {
       transition: var(--tab-dragover-transition);
     }
   }
@@ -1887,12 +1887,27 @@ tab-group {
     /* Override xul.css, we're using the collapsed attribute for our own purposes */
     visibility: inherit;
   }
+
+  &:is([data-workspace-hidden], [data-ancestor-group-collapsed], [data-ancestor-group-moving]) > :is(.tab-group-label-container, .tab-group-overflow-count-container, .tabbrowser-tab, tab-split-view-wrapper),
+  #tabbrowser-tabs[orient="vertical"] &[data-tree-hidden] > :is(.tab-group-label-container, .tab-group-overflow-count-container, .tabbrowser-tab, tab-split-view-wrapper) {
+    display: none !important;
+  }
 }
 
 #tabbrowser-tabs[orient="vertical"][expanded] {
-  tab-group > :is(.tab-group-label-container, .tabbrowser-tab),
+  tab-group > .tab-group-label-container {
+    margin-inline-start: calc(
+      var(--space-medium) +
+      var(--group-effective-indent, calc(var(--group-depth, 0) * var(--tree-indent-unit, 16px)))
+    );
+  }
+
+  tab-group > .tabbrowser-tab,
   &[movingtab][movingtab-addToGroup]:not([movingtab-group], [movingtab-ungroup]) .tabbrowser-tab:is(:active, [multiselected]) {
-    margin-inline-start: var(--space-medium);
+    margin-inline-start: calc(
+      var(--space-medium) +
+      var(--group-depth, 0) * var(--tree-indent-unit, 16px)
+    );
   }
 
   &[movingtab][movingtab-addToGroup]:not([movingtab-group], [movingtab-ungroup]) tab-split-view-wrapper > .tabbrowser-tab:is(:active, [multiselected]) {
@@ -1929,8 +1944,19 @@ tab-group {
     pointer-events: none; /* avoid blocking dragover events on scroll buttons */
   }
 
+  &[data-group-nest-dwell="true"] > .tab-group-label {
+    outline: 1.5px dashed var(--focus-outline-color, AccentColor) !important;
+    outline-offset: 2px !important;
+  }
+
+  &[data-group-nest-target="true"] > .tab-group-label {
+    outline: 2px solid var(--focus-outline-color, AccentColor) !important;
+    outline-offset: 2px !important;
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--focus-outline-color, AccentColor) 22%, transparent);
+  }
+
   @media (prefers-reduced-motion: no-preference) {
-    #tabbrowser-tabs[movingtab] &:not(:active) {
+    #tabbrowser-tabs[movingtab] &:not(:active, [dragtarget]) {
       transition: var(--tab-dragover-transition);
     }
   }

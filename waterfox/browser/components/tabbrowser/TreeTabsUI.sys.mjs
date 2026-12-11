@@ -369,15 +369,30 @@ function createTreeTabsController(window) {
     },
 
     // How far the gesture has travelled along the inline axis since it began,
-    // in CSS pixels. Mozilla records the start position in _dragData.screenX.
-    // Positive means dragged toward deeper nesting, negative toward the root.
-    // A null event means there is no gesture, e.g. the TabMove fixup.
+    // in CSS pixels. Same-window drags use fractional viewport clientX;
+    // cross-window drags anchor clientX on first entry into this window so
+    // mixed-scale multi-monitor boundaries (e.g. 1.5x eDP-1 <-> 1.0x DP-3)
+    // never inject cross-output screenX offsets into tree indentation.
     _getHorizontalDrag(draggedTab, event) {
-      const startX = draggedTab?._dragData?.screenX;
-      if (!event || typeof startX != "number") {
+      const dragData = draggedTab?._dragData;
+      if (!event || !dragData) {
         return 0;
       }
-      const delta = event.screenX - startX;
+      let delta = 0;
+      if (
+        draggedTab.documentGlobal === window &&
+        typeof dragData.clientX == "number"
+      ) {
+        delta = event.clientX - dragData.clientX;
+      } else if (draggedTab.documentGlobal !== window) {
+        if (dragData.crossWindowAnchorWin !== window) {
+          dragData.crossWindowAnchorWin = window;
+          dragData.crossWindowAnchorClientX = event.clientX;
+        }
+        delta = event.clientX - dragData.crossWindowAnchorClientX;
+      } else if (typeof dragData.screenX == "number") {
+        delta = event.screenX - dragData.screenX;
+      }
       return this._isRTL() ? -delta : delta;
     },
 
@@ -485,17 +500,46 @@ function createTreeTabsController(window) {
       }
       const prevLevel = service.getLevel(prev);
       const level = this._chooseLevel(service, prev, next, draggedItem, event);
-      const logicalTab = this._getLogicalTab(draggedItem);
-      const ignoreSubtreeHeight = !!(event?.ctrlKey || event?.altKey);
+      const isGroupDrag = Boolean(
+        window.gBrowser?.isTabGroupLabel?.(draggedItem) && draggedItem?.group
+      );
+      const groupSampleTab = isGroupDrag ? draggedItem.group.tabs?.[0] || null : null;
+      const logicalTab = isGroupDrag
+        ? groupSampleTab
+        : this._getLogicalTab(draggedItem);
+      const ignoreSubtreeHeight = isGroupDrag || !!(event?.ctrlKey || event?.altKey);
       const allowCrossWindow =
-        !!logicalTab && logicalTab.documentGlobal != window;
-      const canAttachTo = candidateParent =>
-        !candidateParent ||
-        !logicalTab ||
-        service.canAttachTab(logicalTab, candidateParent, {
-          ignoreSubtreeHeight,
-          allowCrossWindow,
-        });
+        (isGroupDrag && draggedItem.documentGlobal != window) ||
+        (!!logicalTab && logicalTab.documentGlobal != window);
+      const canAttachTo = candidateParent => {
+        if (!candidateParent) {
+          return true;
+        }
+        if (isGroupDrag) {
+          if (
+            candidateParent.pinned ||
+            candidateParent.closing ||
+            movingSet.has(candidateParent) ||
+            service.getAncestors(candidateParent).some(anc => movingSet.has(anc))
+          ) {
+            return false;
+          }
+          return (
+            !groupSampleTab ||
+            service.canAttachTab(groupSampleTab, candidateParent, {
+              ignoreSubtreeHeight: true,
+              allowCrossWindow,
+            })
+          );
+        }
+        return (
+          !logicalTab ||
+          service.canAttachTab(logicalTab, candidateParent, {
+            ignoreSubtreeHeight,
+            allowCrossWindow,
+          })
+        );
+      };
 
       const buildResult = targetLevel => {
         if (targetLevel > prevLevel) {
@@ -585,8 +629,25 @@ function createTreeTabsController(window) {
       return true;
     },
 
-    _getRowBounds(tab) {
+    _getRowBounds(tab, activeDragData = null) {
       const row = tab.splitview || tab;
+      if (
+        !row._moveTogetherSelectedTabsData &&
+        window.gBrowser?.tabContainer?.hasAttribute("movingtab")
+      ) {
+        const dragData = activeDragData || this._currentDragData;
+        const base = dragData?.baseClientRects?.get?.(row);
+        if (base && base.height > 0) {
+          const scrollContainer = window.gBrowser.tabContainer.arrowScrollbox;
+          const scrollDelta =
+            scrollContainer.scrollPosition - (dragData.baseScrollPos || 0);
+          return {
+            top: base.top - scrollDelta,
+            bottom: base.bottom - scrollDelta,
+            height: base.height,
+          };
+        }
+      }
       const cachedRect = window.windowUtils?.getBoundsWithoutFlushing?.(row);
       const rect =
         cachedRect && (cachedRect.height > 0 || cachedRect.width > 0)
@@ -603,6 +664,13 @@ function createTreeTabsController(window) {
         return {
           top: rect.top,
           bottom: rect.bottom,
+          height: rect.height,
+        };
+      }
+      if (typeof row._dragTargetShift == "number") {
+        return {
+          top: rect.top - row._dragTargetShift,
+          bottom: rect.bottom - row._dragTargetShift,
           height: rect.height,
         };
       }
@@ -783,6 +851,43 @@ function createTreeTabsController(window) {
     },
 
     getAttachTarget(tabContainer, event, draggedTab, state = null) {
+      this._currentDragData = draggedTab?._dragData || null;
+      const isGroupDrag = Boolean(
+        window.gBrowser?.isTabGroupLabel?.(draggedTab) && draggedTab?.group
+      );
+      if (isGroupDrag) {
+        if (
+          !this._isEnabled(tabContainer) ||
+          draggedTab._dragData?.groupNestTarget ||
+          this._isDropIntoPinnedArea(tabContainer, event)
+        ) {
+          return null;
+        }
+        const service = this._getService(tabContainer);
+        const draggedGroup = draggedTab.group;
+        const movingSet = new Set(draggedGroup.allDescendantTabs || []);
+        const sampleTab = draggedGroup.tabs?.[0] || null;
+        const allowCrossWindow = draggedTab.container != tabContainer;
+        const canAttachGroup = tab =>
+          !tab.pinned &&
+          !tab.closing &&
+          !movingSet.has(tab) &&
+          !service.getAncestors(tab).some(anc => movingSet.has(anc)) &&
+          (!sampleTab ||
+            service.canAttachTab(sampleTab, tab, {
+              ignoreSubtreeHeight: true,
+              allowCrossWindow,
+            }));
+        const candidates = Array.from(window.gBrowser.tabs).filter(tab =>
+          this._isPlacementCandidate(tab, movingSet)
+        );
+        const { hit } = this._findCandidateNeighborsByY(
+          candidates,
+          event.clientY,
+          movingSet
+        );
+        return hit && canAttachGroup(hit) ? hit : null;
+      }
       const logicalTab = this._getLogicalTab(draggedTab);
       if (
         !this._isEnabled(tabContainer) ||
@@ -950,8 +1055,60 @@ function createTreeTabsController(window) {
     // The middle half attaches to the row; edges follow the native insertion
     // gap, retaining both its parent and its preceding sibling.
     _previewDropPlacement(event, draggedTab, state = null) {
+      this._currentDragData = draggedTab?._dragData || null;
       const tabContainer = window.gBrowser.tabContainer;
       const service = this._getService(tabContainer);
+      const isGroupDrag = Boolean(
+        window.gBrowser?.isTabGroupLabel?.(draggedTab) && draggedTab?.group
+      );
+      if (isGroupDrag) {
+        if (
+          !this._isEnabled(tabContainer) ||
+          draggedTab._dragData?.groupNestTarget ||
+          this._isDropIntoPinnedArea(tabContainer, event)
+        ) {
+          return null;
+        }
+        const draggedGroup = draggedTab.group;
+        const movingSet = new Set(draggedGroup.allDescendantTabs || []);
+        const parent = this.getAttachTarget(
+          tabContainer,
+          event,
+          draggedTab,
+          state
+        );
+        if (parent) {
+          const insertAtTop = this._shouldInsertDroppedAtTop();
+          return {
+            parent,
+            swapParentToDescendant: false,
+            mode: "attach",
+            targetLevel: service.getLevel(parent) + 1,
+            insertAfter: insertAtTop
+              ? null
+              : service
+                  .getChildren(parent)
+                  .findLast(tab => !movingSet.has(tab)) || null,
+          };
+        }
+        const tabs = Array.from(window.gBrowser.tabs);
+        const candidates = tabs.filter(tab =>
+          this._isPlacementCandidate(tab, movingSet)
+        );
+        const { prev, next } = this._findCandidateNeighborsByY(
+          candidates,
+          event.clientY,
+          movingSet
+        );
+        return this._placementBetween(
+          service,
+          prev,
+          next,
+          draggedTab,
+          event,
+          movingSet
+        );
+      }
       const logicalTab = this._getLogicalTab(draggedTab);
       if (
         !this._isEnabled(tabContainer) ||
@@ -1210,6 +1367,22 @@ function createTreeTabsController(window) {
         return state;
       }
 
+      if (window.gBrowser?.isTabGroupLabel?.(draggedTab) && draggedTab?.group) {
+        if (!draggedTab._dragData?.groupNestTarget) {
+          const groupPlacement = this._previewDropPlacement(
+            event,
+            draggedTab,
+            state
+          );
+          if (groupPlacement?.parent) {
+            state.groupAttachTab = groupPlacement.parent;
+          } else if (groupPlacement && !groupPlacement.parent) {
+            state.groupDetachFromTab = true;
+          }
+        }
+        return state;
+      }
+
       const sourceService =
         logicalDraggedTab?.documentGlobal?.gBrowser?.TreeTabsService;
       if (
@@ -1419,7 +1592,11 @@ function createTreeTabsController(window) {
       this._suppressMoveFixup = true;
       let changed = false;
       try {
-        if (state?.multiselect || draggedTab?.multiselected) {
+        if (window.gBrowser?.isTabGroupLabel?.(draggedTab) && draggedTab?.group) {
+          if (state?.groupDetachFromTab && draggedTab.group.parentTabId) {
+            changed = draggedTab.group.detachFromParentTab() || changed;
+          }
+        } else if (state?.multiselect || draggedTab?.multiselected) {
           if (event && state?.multiselectRoots?.length) {
             const placement = this._resolvePlacement(draggedTab, event, state);
             if (placement && !placement.preserveExisting) {
@@ -1491,6 +1668,7 @@ function createTreeTabsController(window) {
     _endDrop() {
       this._suppressMoveFixup = false;
       this._lastPreviewParent = null;
+      this._currentDragData = null;
       this._dropPending = false;
       controller._restoreDragAutoExpandedTabs();
     },
@@ -1521,10 +1699,22 @@ function createTreeTabsController(window) {
         item?.group && !item.group.noncontiguous ? item.group : null;
       const tabPhysicalGroup = physicalGroup(tab);
       const subtree = this._collectSubtreeTabs(tab, service);
+      const subtreeSet = new Set(subtree);
+      const ownedChildGroups = new Set();
+      for (const moving of subtree) {
+        const grp = physicalGroup(moving);
+        if (grp && grp !== tabPhysicalGroup && subtreeSet.has(grp.parentTab)) {
+          ownedChildGroups.add(grp);
+        }
+      }
       if (
-        subtree.some(
-          moving => moving.pinned || physicalGroup(moving) != tabPhysicalGroup
-        )
+        subtree.some(moving => {
+          if (moving.pinned) {
+            return true;
+          }
+          const grp = physicalGroup(moving);
+          return grp != tabPhysicalGroup && !ownedChildGroups.has(grp);
+        })
       ) {
         return;
       }
@@ -1534,7 +1724,22 @@ function createTreeTabsController(window) {
         anchor = physicalGroup(anchor);
       }
 
-      const elements = this._toNativeMovingElements(subtree);
+      const elements = [];
+      const pushedGroups = new Set();
+      for (const item of subtree) {
+        const grp = physicalGroup(item);
+        if (grp && ownedChildGroups.has(grp)) {
+          if (!pushedGroups.has(grp)) {
+            pushedGroups.add(grp);
+            elements.push(grp);
+          }
+          continue;
+        }
+        const moveEl = item.splitview || item;
+        if (!elements.includes(moveEl)) {
+          elements.push(moveEl);
+        }
+      }
       const wasSuppressingMoveFixup = this._suppressMoveFixup;
       this._suppressMoveFixup = true;
       try {
@@ -5664,6 +5869,20 @@ function createTreeTabsController(window) {
       ];
       if (!separator) {
         return;
+      }
+      for (const group of window.gBrowser.tabGroups || []) {
+        const pTab = group.parentTab;
+        const hidden = Boolean(
+          pTab &&
+            pTab.isConnected &&
+            !pTab.closing &&
+            (pTab.dataset.treeHidden == "true" ||
+              lazy.TreeTabsService.isCollapsed(pTab))
+        );
+        if (group.hasAttribute("data-tree-hidden") != hidden) {
+          group.toggleAttribute("data-tree-hidden", hidden);
+          changed = true;
+        }
       }
 
       this._updateWorkspaceContextMenu();
