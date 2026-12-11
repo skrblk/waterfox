@@ -213,6 +213,13 @@ export const PrivateTab = {
       const adoptedBy = event.detail?.adoptedBy;
       if (adoptedBy && this.isPrivate(event.target)) {
         this._adoptedTabs.add(adoptedBy);
+        // The destination tab may receive its container ID after this event.
+        Services.tm.dispatchToMainThread(() => {
+          if (!this._anyPrivateTabs()) {
+            this.clearData();
+          }
+        });
+        return;
       }
       if (this.isPrivate(event.target) && !this._anyPrivateTabs()) {
         this.clearData();

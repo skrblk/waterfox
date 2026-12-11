@@ -23,6 +23,73 @@ add_task(async function test_container_exists() {
   );
 });
 
+add_task(async function test_move_last_private_tab_keeps_container_data() {
+  const tab = BrowserTestUtils.addTab(gBrowser, TEST_URL, {
+    userContextId: PrivateTab.userContextId,
+  });
+  const clearData = PrivateTab.clearData;
+  let clearCount = 0;
+  let newWindow;
+  try {
+    await BrowserTestUtils.browserLoaded(tab.linkedBrowser, false, TEST_URL);
+    await BrowserTestUtils.switchTab(gBrowser, tab);
+    const storageKey = "waterfox-private-tab-move";
+    await SpecialPowers.spawn(tab.linkedBrowser, [storageKey], key => {
+      content.localStorage.setItem(key, "preserved");
+    });
+
+    let privateTabCount = 0;
+    for (const win of Services.wm.getEnumerator("navigator:browser")) {
+      if (!win.closed && win.gBrowser) {
+        privateTabCount += win.gBrowser.tabs.filter(otherTab =>
+          PrivateTab.isPrivate(otherTab)
+        ).length;
+      }
+    }
+    is(privateTabCount, 1, "Only the tab being moved is private");
+
+    PrivateTab.clearData = function () {
+      clearCount++;
+      return clearData.call(this);
+    };
+
+    const delayedStartup = BrowserTestUtils.waitForNewWindow();
+    newWindow = gBrowser.replaceTabWithWindow(tab);
+    await delayedStartup;
+    await new Promise(resolve => Services.tm.dispatchToMainThread(resolve));
+
+    is(
+      newWindow.gBrowser.selectedTab.userContextId,
+      PrivateTab.userContextId,
+      "The moved tab keeps the private container"
+    );
+    is(clearCount, 0, "Moving the last private tab does not clear its data");
+    const storedValue = await SpecialPowers.spawn(
+      newWindow.gBrowser.selectedBrowser,
+      [storageKey],
+      key => content.localStorage.getItem(key)
+    );
+    is(storedValue, "preserved", "The moved tab retains local storage");
+    await BrowserTestUtils.closeWindow(newWindow);
+    Assert.greater(
+      clearCount,
+      0,
+      "Closing the destination window clears its private container data"
+    );
+  } finally {
+    PrivateTab.clearData = clearData;
+    try {
+      if (newWindow && !newWindow.closed) {
+        await BrowserTestUtils.closeWindow(newWindow);
+      }
+    } finally {
+      if (tab.isConnected && !tab.closing) {
+        await BrowserTestUtils.removeTab(tab);
+      }
+    }
+  }
+});
+
 add_task(async function test_toggle_private_and_back() {
   let tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, TEST_URL);
 
