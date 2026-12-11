@@ -299,6 +299,9 @@ class WorkspaceController {
       this.ensureRow();
       this.row.hidden = false;
       this.apply();
+      this.window.MozTabbrowserTabGroup?.refreshHierarchy?.(this.window);
+      this.browser.tabContainer?._invalidateCachedVisibleTabs?.();
+      this.browser.updateTitlebar?.();
     } else {
       if (this.row) {
         this.row.hidden = true;
@@ -313,6 +316,8 @@ class WorkspaceController {
           group.removeAttribute("data-workspace-hidden");
         }
       });
+      this.browser.tabContainer?._invalidateCachedVisibleTabs?.();
+      this.browser.updateTitlebar?.();
     }
   }
 
@@ -385,12 +390,21 @@ class WorkspaceController {
     } catch {
       return [];
     }
-    if (
-      !draggedTab ||
-      draggedTab.documentGlobal != this.window ||
-      draggedTab.pinned ||
-      draggedTab.closing
-    ) {
+    if (!draggedTab || draggedTab.documentGlobal != this.window) {
+      return [];
+    }
+    if (this.browser.isTabGroupLabel?.(draggedTab)) {
+      const grp = draggedTab.group;
+      return (grp?.allDescendantTabs || grp?.tabs || []).filter(
+        tab => !tab.pinned && !tab.closing && tab.documentGlobal == this.window
+      );
+    }
+    if (this.browser.isTabGroup?.(draggedTab)) {
+      return (draggedTab.allDescendantTabs || draggedTab.tabs || []).filter(
+        tab => !tab.pinned && !tab.closing && tab.documentGlobal == this.window
+      );
+    }
+    if (draggedTab.pinned || draggedTab.closing) {
       return [];
     }
     if (draggedTab.multiselected) {
@@ -865,12 +879,13 @@ class WorkspaceController {
       item.name = name;
       this.save();
       this.render();
+      this.browser.updateTitlebar?.();
     }
   }
 
-  async create() {
+  async create({ switchToTarget = true, withInitialTab = true } = {}) {
     if (this.creating || this.state.workspaces.length >= 100) {
-      return;
+      return null;
     }
     this.creating = true;
     const id = Services.uuid.generateUUID().toString();
@@ -880,21 +895,33 @@ class WorkspaceController {
         { number: this.state.workspaces.length + 1 }
       );
       if (this.window.closed) {
-        return;
+        return null;
       }
       this.state.workspaces.push({ id, name });
+      if (!withInitialTab && !switchToTarget) {
+        this.save();
+        this.render();
+        return id;
+      }
       this.pendingWorkspace = id;
       const tab = this.browser.addTab("about:newtab", {
         triggeringPrincipal:
           Services.scriptSecurityManager.getSystemPrincipal(),
       });
       lazy.SessionStore.setCustomTabValue(tab, TAB_KEY, id);
-      this.switchTo(id, tab);
+      if (switchToTarget) {
+        this.switchTo(id, tab);
+      } else {
+        this.save();
+        this.apply();
+      }
+      return id;
     } catch (error) {
       this.state.workspaces = this.state.workspaces.filter(
         item => item.id != id
       );
       Cu.reportError(error);
+      return null;
     } finally {
       this.pendingWorkspace = null;
       this.creating = false;
@@ -903,9 +930,18 @@ class WorkspaceController {
 
   getMovableTabs(tabs) {
     return (Array.isArray(tabs) ? tabs : [tabs])
-      .flatMap(tab =>
-        this.browser.isSplitViewWrapper(tab) ? tab.tabs : [tab]
-      )
+      .flatMap(tab => {
+        if (this.browser.isSplitViewWrapper(tab)) {
+          return tab.tabs;
+        }
+        if (this.browser.isTabGroupLabel?.(tab)) {
+          return tab.group?.allDescendantTabs || tab.group?.tabs || [];
+        }
+        if (this.browser.isTabGroup?.(tab)) {
+          return tab.allDescendantTabs || tab.tabs || [];
+        }
+        return [tab];
+      })
       .filter(
         tab =>
           tab &&
@@ -915,10 +951,54 @@ class WorkspaceController {
       );
   }
 
-  async createWithTabs(tabs, { switchToTarget = true } = {}) {
+  moveGroupToWorkspace(group, targetId, { switchToTarget = false } = {}) {
+    if (
+      !group ||
+      group.documentGlobal != this.window ||
+      !this.state.workspaces.some(item => item.id == targetId)
+    ) {
+      return false;
+    }
+    const movingGroups = new Set([group, ...(group.descendantGroups || [])]);
+    if (group.parentGroup && !movingGroups.has(group.parentGroup)) {
+      group.parentGroupId = null;
+    }
+    for (const mg of movingGroups) {
+      mg.workspaceId = targetId;
+    }
+    const seedTabs = [...movingGroups].flatMap(g => g.tabs || []);
+    if (!seedTabs.length) {
+      const pTab = group.parentTab;
+      if (pTab && this.membership(pTab) != targetId) {
+        group.parentTabId = null;
+      }
+      if (switchToTarget) {
+        this.switchTo(targetId);
+      } else {
+        this.apply();
+      }
+      return true;
+    }
+    const moved = this.moveTabsToWorkspace(seedTabs, targetId, {
+      switchToTarget,
+    });
+    const pTab = group.parentTab;
+    if (pTab && this.membership(pTab) != targetId) {
+      group.detachFromParentTab?.();
+    }
+    return moved;
+  }
+
+  async createWithTabs(
+    tabs,
+    { switchToTarget = true, withInitialTab = true } = {}
+  ) {
     const seedTabs = this.getMovableTabs(tabs);
     if (!seedTabs.length) {
-      return this.create();
+      return this.create({
+        switchToTarget,
+        withInitialTab: switchToTarget && withInitialTab,
+      });
     }
     if (this.creating || this.state.workspaces.length >= 100) {
       return null;
@@ -968,9 +1048,30 @@ class WorkspaceController {
           members.add(companion);
         }
       }
-      for (const grouped of member.group?.tabs || []) {
-        if (!grouped.pinned && !grouped.closing) {
-          members.add(grouped);
+      if (member.group) {
+        const grpFamily = [
+          member.group,
+          ...(member.group.descendantGroups || []),
+        ];
+        for (const gf of grpFamily) {
+          gf.workspaceId = targetId;
+          for (const grouped of gf.tabs || []) {
+            if (!grouped.pinned && !grouped.closing) {
+              members.add(grouped);
+            }
+          }
+        }
+      }
+      for (const grp of this.browser.tabGroups || []) {
+        if (grp.parentTab === member) {
+          for (const gf of [grp, ...(grp.descendantGroups || [])]) {
+            gf.workspaceId = targetId;
+            for (const grouped of gf.tabs || []) {
+              if (!grouped.pinned && !grouped.closing) {
+                members.add(grouped);
+              }
+            }
+          }
         }
       }
     }
@@ -1000,7 +1101,7 @@ class WorkspaceController {
         !tab.closing &&
         this.membership(tab) == this.state.active
     );
-    if (switchToTarget || targetId == this.state.active || !hasRemainingActive) {
+    if (switchToTarget || !hasRemainingActive) {
       this.switchTo(targetId, seedTabs[0]);
     } else {
       this.apply();
@@ -1192,15 +1293,26 @@ class WorkspaceController {
         };
 
         for (const group of this.browser.tabGroups) {
-          const first = group.tabs.find(tab => !tab.pinned);
+          const allTabs = group.allDescendantTabs || group.tabs;
+          const first = allTabs.find(tab => !tab.pinned && !tab.closing);
           if (first) {
             const targetId = membershipOf(first);
-            for (const tab of group.tabs) {
+            group.workspaceId = targetId;
+            for (const tab of allTabs) {
               if (!tab.pinned && membershipOf(tab) != targetId) {
                 lazy.SessionStore.setCustomTabValue(tab, TAB_KEY, targetId);
                 cachedMembership.set(tab, targetId);
               }
             }
+          } else if (
+            !group.workspaceId ||
+            !workspaceIds.has(group.workspaceId)
+          ) {
+            const pGroup = group.parentGroup;
+            group.workspaceId =
+              (pGroup?.workspaceId && workspaceIds.has(pGroup.workspaceId)
+                ? pGroup.workspaceId
+                : null) || activeId;
           }
         }
 
@@ -1244,14 +1356,28 @@ class WorkspaceController {
             this.browser.hideTab(tab, HIDDEN_BY);
           }
         }
+        let groupVisibilityChanged = false;
         for (const group of this.browser.tabGroups) {
-          group.toggleAttribute(
-            "data-workspace-hidden",
-            group.tabs.length > 0 &&
-              group.tabs.every(tab => this.ownsHidden(tab))
+          const allTabs = (group.allDescendantTabs || group.tabs).filter(
+            tab => !tab.pinned && !tab.closing
           );
+          const groupWsId = allTabs.length
+            ? membershipOf(allTabs[0])
+            : workspaceIds.has(group.workspaceId)
+              ? group.workspaceId
+              : activeId;
+          group.workspaceId = groupWsId;
+          const shouldHide = groupWsId != activeId;
+          if (group.hasAttribute("data-workspace-hidden") !== shouldHide) {
+            group.toggleAttribute("data-workspace-hidden", shouldHide);
+            groupVisibilityChanged = true;
+          }
+        }
+        if (groupVisibilityChanged) {
+          this.browser.tabContainer?._invalidateCachedVisibleTabs?.();
         }
         this.render(this.computeCounts(cachedMembership));
+        this.browser.updateTitlebar?.();
       });
     } finally {
       this.applying = false;
@@ -1288,6 +1414,12 @@ export const TreeTabsWorkspaces = {
     const controller = controllers.get(window);
     return controller
       ? controller.moveTabsToWorkspace(tabs, targetId, options)
+      : false;
+  },
+  moveGroupToWorkspace(window, group, targetId, options = {}) {
+    const controller = controllers.get(window);
+    return controller
+      ? controller.moveGroupToWorkspace(group, targetId, options)
       : false;
   },
   createWorkspaceWithTabs(window, tabs, options = {}) {

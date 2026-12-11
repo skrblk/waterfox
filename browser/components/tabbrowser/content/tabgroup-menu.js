@@ -102,6 +102,32 @@
         </toolbarbutton>
         <toolbarbutton
           tabindex="0"
+          id="tabGroupEditor_moveGroupToWorkspace"
+          class="subviewbutton subviewbutton-nav"
+          label="Move Group to Workspace">
+        </toolbarbutton>
+        <toolbarbutton
+          tabindex="0"
+          id="tabGroupEditor_nestGroupIntoGroup"
+          class="subviewbutton subviewbutton-nav"
+          label="Put Group Into Group">
+        </toolbarbutton>
+        <toolbarbutton
+          tabindex="0"
+          id="tabGroupEditor_unnestGroup"
+          class="subviewbutton"
+          label="Unnest from Parent Group"
+          hidden="">
+        </toolbarbutton>
+        <toolbarbutton
+          tabindex="0"
+          id="tabGroupEditor_detachGroupFromTab"
+          class="subviewbutton"
+          label="Detach Group from Parent Tab"
+          hidden="">
+        </toolbarbutton>
+        <toolbarbutton
+          tabindex="0"
           id="tabGroupEditor_copyAllLinks"
           class="subviewbutton">
         </toolbarbutton>
@@ -517,6 +543,16 @@
         moveGroupToNewWindow: document.getElementById(
           "tabGroupEditor_moveGroupToNewWindow"
         ),
+        moveGroupToWorkspace: document.getElementById(
+          "tabGroupEditor_moveGroupToWorkspace"
+        ),
+        nestGroupIntoGroup: document.getElementById(
+          "tabGroupEditor_nestGroupIntoGroup"
+        ),
+        unnestGroup: document.getElementById("tabGroupEditor_unnestGroup"),
+        detachGroupFromTab: document.getElementById(
+          "tabGroupEditor_detachGroupFromTab"
+        ),
         copyAllLinks: document.getElementById("tabGroupEditor_copyAllLinks"),
         ungroupTabs: document.getElementById("tabGroupEditor_ungroupTabs"),
         saveAndCloseGroup: document.getElementById(
@@ -536,6 +572,32 @@
           gBrowser.replaceGroupWithWindow(this.activeGroup);
         }
       );
+
+      this.#commandButtons.moveGroupToWorkspace.addEventListener(
+        "command",
+        event => {
+          this.#openMoveGroupToWorkspacePopup(event.currentTarget);
+        }
+      );
+
+      this.#commandButtons.nestGroupIntoGroup.addEventListener(
+        "command",
+        event => {
+          this.#openNestGroupIntoGroupPopup(event.currentTarget);
+        }
+      );
+
+      this.#commandButtons.unnestGroup.addEventListener("command", () => {
+        if (this.activeGroup?.unnestFromParentGroup?.()) {
+          this.close();
+        }
+      });
+
+      this.#commandButtons.detachGroupFromTab.addEventListener("command", () => {
+        if (this.activeGroup?.detachFromParentTab?.()) {
+          this.close();
+        }
+      });
 
       this.#commandButtons.copyAllLinks.addEventListener("command", () => {
         let links = this.#getGroupLinks(this.activeGroup);
@@ -859,6 +921,113 @@
           node.checked = false;
         }
       });
+      this.#refreshHierarchyButtons(group);
+    }
+
+    #refreshHierarchyButtons(group) {
+      if (!this.#commandButtons) {
+        return;
+      }
+      const wsInfo = gBrowser.TreeTabsWorkspaces?.getWorkspaces?.(window);
+      this.#commandButtons.moveGroupToWorkspace.hidden = !wsInfo || !group;
+      const candidates = group
+        ? gBrowser.tabGroups.filter(
+            other =>
+              other !== group &&
+              other.visible &&
+              other !== group.parentGroup &&
+              !group.descendantGroups?.includes(other)
+          )
+        : [];
+      this.#commandButtons.nestGroupIntoGroup.hidden = !candidates.length;
+      this.#commandButtons.unnestGroup.hidden = !group?.parentGroup;
+      this.#commandButtons.detachGroupFromTab.hidden = !group?.parentTab;
+    }
+
+    #openMoveGroupToWorkspacePopup(anchor) {
+      const group = this.activeGroup;
+      const wsModule = gBrowser.TreeTabsWorkspaces;
+      const controller = wsModule?.getController?.(window);
+      if (!group || !controller?.enabled) {
+        return;
+      }
+      const popup = document.createXULElement("menupopup");
+      const allTabs = (group.allDescendantTabs || group.tabs).filter(
+        t => !t.pinned && !t.closing
+      );
+      const currentWsId = allTabs.length
+        ? controller.membership(allTabs[0])
+        : group.workspaceId || controller.state.active;
+
+      controller.state.workspaces.forEach((ws, idx) => {
+        const item = document.createXULElement("menuitem");
+        const labelText = ws.name || `Workspace ${idx + 1}`;
+        item.setAttribute(
+          "label",
+          ws.id === currentWsId ? `✓ ${labelText}` : `   ${labelText}`
+        );
+        if (ws.id === currentWsId) {
+          item.disabled = true;
+        } else {
+          item.addEventListener("command", () => {
+            controller.moveGroupToWorkspace(group, ws.id, {
+              switchToTarget: false,
+            });
+            this.close();
+          });
+        }
+        popup.append(item);
+      });
+      popup.append(document.createXULElement("menuseparator"));
+      const newWsItem = document.createXULElement("menuitem");
+      newWsItem.setAttribute("label", "+ New Workspace");
+      newWsItem.addEventListener("command", () => {
+        const tabsToMove = group.allDescendantTabs || group.tabs;
+        void controller.createWithTabs(tabsToMove, { switchToTarget: false });
+        this.close();
+      });
+      popup.append(newWsItem);
+      popup.addEventListener("popuphidden", () => popup.remove(), {
+        once: true,
+      });
+      document.getElementById("mainPopupSet").append(popup);
+      popup.openPopup(anchor, "after_start");
+    }
+
+    #openNestGroupIntoGroupPopup(anchor) {
+      const group = this.activeGroup;
+      if (!group) {
+        return;
+      }
+      const candidates = gBrowser.tabGroups.filter(
+        other =>
+          other !== group &&
+          other.visible &&
+          other !== group.parentGroup &&
+          !group.descendantGroups?.includes(other)
+      );
+      if (!candidates.length) {
+        return;
+      }
+      const popup = document.createXULElement("menupopup");
+      for (const target of candidates) {
+        const item = document.createXULElement("menuitem");
+        const indent = "  ".repeat(target.groupDepth || 0);
+        item.setAttribute(
+          "label",
+          `${indent}${target.label || target.defaultGroupName} (${target.color})`
+        );
+        item.addEventListener("command", () => {
+          group.nestIntoGroup(target);
+          this.close();
+        });
+        popup.append(item);
+      }
+      popup.addEventListener("popuphidden", () => popup.remove(), {
+        once: true,
+      });
+      document.getElementById("mainPopupSet").append(popup);
+      popup.openPopup(anchor, "after_start");
     }
 
     get nextUnusedColor() {
