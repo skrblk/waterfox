@@ -485,7 +485,9 @@ export class TabsPanel extends TabsListBase {
 
   _selectTab(tab) {
     super._selectTab(tab);
-    lazy.PanelMultiView.hidePopup(this.view.closest("panel"));
+    if (!this.view?.hasAttribute("data-pinned")) {
+      lazy.PanelMultiView.hidePopup(this.view.closest("panel"));
+    }
   }
 
   _setupListeners() {
