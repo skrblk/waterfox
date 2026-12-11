@@ -980,11 +980,12 @@ export var SessionStore = {
    * @returns {MozTabbrowserTabGroup}
    *   a reference to the restored tab group in a browser window.
    */
-  undoCloseTabGroup(source, tabGroupId, targetWindow) {
+  undoCloseTabGroup(source, tabGroupId, targetWindow, options = {}) {
     return SessionStoreInternal.undoCloseTabGroup(
       source,
       tabGroupId,
-      targetWindow
+      targetWindow,
+      options
     );
   },
 
@@ -1003,7 +1004,11 @@ export var SessionStore = {
   openSavedTabGroup(
     tabGroupId,
     targetWindow,
-    { source = TabMetrics.METRIC_SOURCE.UNKNOWN } = {}
+    {
+      source = TabMetrics.METRIC_SOURCE.UNKNOWN,
+      select = false,
+      workspaceId = null,
+    } = {}
   ) {
     let isVerticalMode = targetWindow.gBrowser.tabContainer.verticalMode;
     Glean.tabgroup.reopen.record({
@@ -1022,7 +1027,10 @@ export var SessionStore = {
       Glean.tabgroup.groupInteractions.open_recent.add(1);
     }
 
-    return SessionStoreInternal.openSavedTabGroup(tabGroupId, targetWindow);
+    return SessionStoreInternal.openSavedTabGroup(tabGroupId, targetWindow, {
+      select,
+      workspaceId,
+    });
   },
 
   /**
@@ -8873,6 +8881,20 @@ var SessionStoreInternal = {
     tabGroupState.splitViews = this._collectSplitViewDataForTabGroup(
       tabGroup.tabs
     );
+    if (tabGroup.descendantGroups?.length) {
+      tabGroupState.childGroups = tabGroup.descendantGroups.map(cg => {
+        const cgState = lazy.TabGroupState.savedInOpenWindow(
+          cg,
+          tabGroup.documentGlobal.__SSi
+        );
+        cgState.tabs = this._collectClosedTabsForTabGroup(
+          cg.tabs,
+          tabGroup.documentGlobal
+        );
+        cgState.splitViews = this._collectSplitViewDataForTabGroup(cg.tabs);
+        return cgState;
+      });
+    }
     this._recordSavedTabGroupState(tabGroupState);
   },
 
@@ -8928,8 +8950,11 @@ var SessionStoreInternal = {
    * @returns {void}
    */
   _recordSavedTabGroupState(savedTabGroupState) {
+    const hasNestedTabs = Boolean(
+      savedTabGroupState.childGroups?.some(cg => cg.tabs?.length)
+    );
     if (
-      !savedTabGroupState.tabs.length ||
+      (!savedTabGroupState.tabs.length && !hasNestedTabs) ||
       this.getSavedTabGroup(savedTabGroupState.id)
     ) {
       return;
@@ -8975,7 +9000,12 @@ var SessionStoreInternal = {
    * @param {Window} [targetWindow]
    * @returns {MozTabbrowserTabGroup}
    */
-  undoCloseTabGroup(source, tabGroupId, targetWindow) {
+  undoCloseTabGroup(
+    source,
+    tabGroupId,
+    targetWindow,
+    { select = false, workspaceId = null } = {}
+  ) {
     const sourceWinData = this._resolveClosedDataSource(source);
     const isPrivateSource = Boolean(sourceWinData.isPrivate);
     if (targetWindow && !targetWindow.__SSi) {
@@ -9005,7 +9035,8 @@ var SessionStoreInternal = {
 
     let group = this._createTabsForSavedOrClosedTabGroup(
       tabGroupData,
-      targetWindow
+      targetWindow,
+      { workspaceId }
     );
     this.forgetClosedTabGroup(source, tabGroupId);
     sourceWinData.lastClosedTabGroupId = null;
@@ -9022,7 +9053,9 @@ var SessionStoreInternal = {
         : TabMetrics.METRIC_TABS_LAYOUT.HORIZONTAL,
     });
 
-    group.select();
+    if (select) {
+      group?.select();
+    }
     return group;
   },
 
@@ -9031,7 +9064,11 @@ var SessionStoreInternal = {
    * @param {Window} [targetWindow]
    * @returns {MozTabbrowserTabGroup}
    */
-  openSavedTabGroup(tabGroupId, targetWindow) {
+  openSavedTabGroup(
+    tabGroupId,
+    targetWindow,
+    { select = false, workspaceId = null } = {}
+  ) {
     if (!targetWindow) {
       targetWindow = this._getTopWindow();
     }
@@ -9074,11 +9111,14 @@ var SessionStoreInternal = {
 
     let group = this._createTabsForSavedOrClosedTabGroup(
       tabGroupData,
-      targetWindow
+      targetWindow,
+      { workspaceId }
     );
     this.forgetSavedTabGroup(tabGroupId);
 
-    group.select();
+    if (select) {
+      group?.select();
+    }
     return group;
   },
 
@@ -9087,31 +9127,89 @@ var SessionStoreInternal = {
    * @param {Window} targetWindow
    * @returns {MozTabbrowserTabGroup}
    */
-  _createTabsForSavedOrClosedTabGroup(tabGroupData, targetWindow) {
-    const closedTabs = tabGroupData.noncontiguous
-      ? [...tabGroupData.tabs].sort((a, b) => a.pos - b.pos)
-      : tabGroupData.tabs;
-    let tabDataList = closedTabs.map(tab => tab.state);
+  _createTabsForSavedOrClosedTabGroup(
+    tabGroupData,
+    targetWindow,
+    { workspaceId = null } = {}
+  ) {
+    const wsModule = targetWindow.gBrowser?.TreeTabsWorkspaces;
+    const wsController = wsModule?.getController?.(targetWindow) || null;
+    const activeWsId = wsController?.enabled ? wsController.state?.active : null;
+    const targetWsId =
+      (workspaceId &&
+        wsController?.state?.workspaces?.some(w => w.id === workspaceId) &&
+        workspaceId) ||
+      activeWsId ||
+      null;
+
+    const allGroupsInput = [
+      tabGroupData,
+      ...(Array.isArray(tabGroupData.childGroups) ? tabGroupData.childGroups : []),
+    ];
+    const allGroupDefs = allGroupsInput.map((gd, idx) => ({
+      ...gd,
+      parentGroupId: idx === 0 ? null : gd.parentGroupId || tabGroupData.id,
+      parentTabId: idx === 0 ? null : gd.parentTabId || null,
+      workspaceId: targetWsId || gd.workspaceId || null,
+    }));
+
+    const closedTabs = [];
+    const allSplitViews = [];
+    for (const gd of allGroupsInput) {
+      const gTabs = gd.noncontiguous
+        ? [...(gd.tabs || [])].sort((a, b) => a.pos - b.pos)
+        : gd.tabs || [];
+      closedTabs.push(...gTabs);
+      if (Array.isArray(gd.splitViews)) {
+        allSplitViews.push(...gd.splitViews);
+      }
+    }
+
+    let tabDataList = closedTabs.map(tab => {
+      if (!targetWsId) {
+        return tab.state;
+      }
+      const nextExtData = { ...(tab.state?.extData || {}) };
+      nextExtData["waterfox:tree-workspace-id"] = targetWsId;
+      if (targetWsId !== activeWsId) {
+        nextExtData.hiddenBy = "waterfox-tree-workspace";
+      } else if (nextExtData.hiddenBy === "waterfox-tree-workspace") {
+        delete nextExtData.hiddenBy;
+      }
+      return {
+        ...tab.state,
+        hidden: targetWsId !== activeWsId,
+        extData: nextExtData,
+      };
+    });
+
     let tabs = targetWindow.gBrowser.createTabsForSessionRestore(
       true,
-      0, // TODO Bug 1933113 - Save tab group position and selected tab with saved tab group data
+      0,
       tabDataList,
-      [tabGroupData],
-      tabGroupData.splitViews
+      allGroupDefs,
+      allSplitViews
     );
 
     // Undo in the original window restores the gaps between scattered
-    // members. A different window has no corresponding gaps to restore.
-    if (tabGroupData.noncontiguous && tabGroupData.sourceWindowId == targetWindow.__SSi) {
+    // members only when restoring into the same active workspace.
+    if (
+      tabGroupData.noncontiguous &&
+      tabGroupData.sourceWindowId == targetWindow.__SSi &&
+      (!targetWsId || targetWsId === activeWsId)
+    ) {
       const placed = new Set();
       tabs.forEach((tab, index) => {
         const element = tab.splitview ?? tab;
-        if (!placed.has(element) && Number.isInteger(closedTabs[index].pos)) {
+        if (!placed.has(element) && Number.isInteger(closedTabs[index]?.pos)) {
           placed.add(element);
           targetWindow.gBrowser.moveTabTo(element, {
             tabIndex: Math.min(
               targetWindow.gBrowser.tabs.length - 1,
-              Math.max(targetWindow.gBrowser.pinnedTabCount, closedTabs[index].pos)
+              Math.max(
+                targetWindow.gBrowser.pinnedTabCount,
+                closedTabs[index].pos
+              )
             ),
             forceUngrouped: true,
           });
@@ -9120,30 +9218,24 @@ var SessionStoreInternal = {
     }
 
     this.restoreTabs(targetWindow, tabs, tabDataList, 0);
-    return tabs[0].group;
+    if (wsController?.enabled) {
+      wsController.apply();
+    }
+    return (
+      targetWindow.gBrowser.getTabGroupById(tabGroupData.id) ||
+      tabs[0]?.group ||
+      null
+    );
   },
 
-  /**
-   * Remove tab groups from the closedGroups list that have no tabs associated
-   * with them.
-   *
-   * This can sometimes happen because tab groups are immediately
-   * added to closedGroups on closing, before the complete history of the tabs
-   * within the group have been processed. If it is later determined that none
-   * of the tabs in the group were "worth saving", the group will be empty.
-   * This can also happen if a user "undoes" the last closed tab in a closed tab
-   * group.
-   *
-   * See: bug1933966, bug1933485
-   *
-   * @param {WindowStateData} winData
-   */
   _cleanupOrphanedClosedGroups(winData) {
     if (!winData.closedGroups) {
       return;
     }
     for (let index = winData.closedGroups.length - 1; index >= 0; index--) {
-      if (winData.closedGroups[index].tabs.length === 0) {
+      const cg = winData.closedGroups[index];
+      const hasNested = Boolean(cg.childGroups?.some(sub => sub.tabs?.length));
+      if (cg.tabs.length === 0 && !hasNested) {
         winData.closedGroups.splice(index, 1);
         this._closedObjectsChanged = true;
       }

@@ -216,6 +216,7 @@
         TreeTabsService: "resource:///modules/TreeTabsService.sys.mjs",
         TreeTabsStore: "resource:///modules/TreeTabsStore.sys.mjs",
         TreeTabsUI: "resource:///modules/TreeTabsUI.sys.mjs",
+        TreeTabsWorkspaces: "resource:///modules/TreeTabsWorkspaces.sys.mjs",
         UrlbarUtils: "moz-src:///browser/components/urlbar/UrlbarUtils.sys.mjs",
         UrlbarProviderOpenTabs:
           "moz-src:///browser/components/urlbar/UrlbarProviderOpenTabs.sys.mjs",
@@ -1654,7 +1655,19 @@
       // Note that empty/falsy bits get filtered below.
 
       let taskbarTabTitle = this.#determineTaskbarTabTitle(profileIdentifier);
-      let parts = [contentTitle, taskbarTabTitle ?? profileIdentifier];
+      let wsInfo = this.TreeTabsWorkspaces?.getWorkspaces?.(window);
+      let wsActive = wsInfo?.workspaces?.find(w => w.active);
+      let wsPrefix =
+        wsInfo &&
+        wsActive &&
+        (wsInfo.workspaces.length > 1 || Boolean(wsActive.name))
+          ? `[${wsActive.name || `WS ${wsInfo.workspaces.indexOf(wsActive) + 1}`}]`
+          : "";
+      let titledContent =
+        wsPrefix && contentTitle
+          ? `${wsPrefix} ${contentTitle}`
+          : wsPrefix || contentTitle;
+      let parts = [titledContent, taskbarTabTitle ?? profileIdentifier];
 
       // On macOS PB windows, add the private window suffix if we have a content
       // title. We'll add the brand name and private window suffix for all other
@@ -3825,6 +3838,15 @@
       group.strict = !!properties.strict;
       group.allowlist = [...(properties.allowlist ?? [])];
       group.blocklist = [...(properties.blocklist ?? [])];
+      if (properties.parentGroupId) {
+        group.setAttribute("parentgroupid", String(properties.parentGroupId));
+      }
+      if (properties.parentTabId) {
+        group.setAttribute("parenttabid", String(properties.parentTabId));
+      }
+      if (properties.workspaceId) {
+        group.workspaceId = properties.workspaceId;
+      }
       group.collapsed = collapsed;
       group.color = color;
       group.label = label;
@@ -3883,11 +3905,15 @@
         strict = false,
         allowlist = [],
         blocklist = [],
+        parentGroupId = null,
+        parentTabId = null,
+        workspaceId = null,
+        childGroups = [],
       } = {}
     ) {
       if (
-        !tabsAndSplitViews?.length ||
-        tabsAndSplitViews.some(
+        (!tabsAndSplitViews?.length && !childGroups?.length) ||
+        (tabsAndSplitViews || []).some(
           tabOrSplitView =>
             !this.isTab(tabOrSplitView) &&
             !this.isSplitViewWrapper(tabOrSplitView)
@@ -3915,7 +3941,15 @@
         collapsed,
         label,
         isAdoptingGroup,
-        { noncontiguous: noncontiguous || isUserTriggered, strict, allowlist, blocklist }
+        {
+          noncontiguous: noncontiguous || isUserTriggered,
+          strict,
+          allowlist,
+          blocklist,
+          parentGroupId,
+          parentTabId,
+          workspaceId,
+        }
       );
       // Wait for the creation panel to commit before gathering any tabs.
       group._pendingContiguousCreation = isUserTriggered && !noncontiguous;
@@ -3923,14 +3957,24 @@
         group,
         insertBefore?.group ?? insertBefore
       );
-      group.addTabs(tabsAndSplitViews);
+      if (tabsAndSplitViews?.length) {
+        group.addTabs(tabsAndSplitViews);
+      }
+      if (childGroups?.length) {
+        for (const cg of childGroups) {
+          if (this.isTabGroup(cg) && cg !== group) {
+            cg.nestIntoGroup(group);
+          }
+        }
+      }
 
       // Bail out if the group is empty at this point. This can happen if all
       // provided tabs are pinned and therefore cannot be grouped.
-      if (!group.tabs.length) {
+      if (!group.tabs.length && !group.childGroups.length) {
         group.remove();
         return null;
       }
+      window.MozTabbrowserTabGroup?.refreshHierarchy?.(window);
 
       if (isUserTriggered) {
         group.dispatchEvent(
@@ -3985,9 +4029,12 @@
         this.tabGroupMenu.panel.hidePopup(options.animate);
       }
 
+      const groupsToRemove = [group, ...(group.descendantGroups || [])];
+      const allGroupTabs = groupsToRemove.flatMap(g => g.tabs);
+
       if (!options.skipPermitUnload) {
         // Process permit unload handlers and allow user cancel
-        let cancel = await this.runBeforeUnloadForTabs(group.tabs);
+        let cancel = await this.runBeforeUnloadForTabs(allGroupTabs);
         if (cancel) {
           if (SessionStore.getSavedTabGroup(group.id)) {
             // If this group is currently saved, it's being removed as part of a
@@ -4000,11 +4047,13 @@
         options.skipPermitUnload = true;
       }
 
-      if (group.tabs.length == this.tabs.length) {
+      if (allGroupTabs.length == this.tabs.length) {
         // explicit calls to removeTabGroup are not expected to save groups.
         // if removing this group closes a window, we need to tell the window
         // not to save the group.
-        group.saveOnWindowClose = false;
+        for (const g of groupsToRemove) {
+          g.saveOnWindowClose = false;
+        }
       }
 
       // This needs to be fired before tabs are removed because session store
@@ -4027,12 +4076,22 @@
       // tell removeTabs not to subprocess groups since we're removing a group.
       options.skipGroupCheck = true;
 
-      const members = group.tabs;
+      const members = allGroupTabs;
       members.forEach(tab => { tab._closingNativeGroup = true; });
       try {
-        this.removeTabs(members, options);
+        if (members.length) {
+          this.removeTabs(members, options);
+        }
+        for (const g of groupsToRemove.reverse()) {
+          if (g.isConnected) {
+            g.dispatchEvent(new CustomEvent("TabGroupRemoved", { bubbles: true }));
+            g.remove();
+            Services.obs.notifyObservers(g, "browser-tabgroup-removed-from-dom");
+          }
+        }
       } finally {
         members.forEach(tab => { delete tab._closingNativeGroup; });
+        window.MozTabbrowserTabGroup?.refreshHierarchy?.(window);
       }
     }
 
@@ -4794,6 +4853,30 @@
         tab.initialize();
       }
 
+      // Materialize any 0-direct-tab parent tab groups (wrapping child groups)
+      for (const tabGroup of tabGroupWorkingData.values()) {
+        if (!tabGroup.node) {
+          tabGroup.node = this._createTabGroup(
+            tabGroup.stateData.id,
+            tabGroup.stateData.color,
+            tabGroup.stateData.collapsed,
+            tabGroup.stateData.name,
+            false,
+            tabGroup.stateData
+          );
+          let firstChildEntry = Array.from(tabGroupWorkingData.values()).find(
+            other =>
+              other.node &&
+              other.stateData.parentGroupId === tabGroup.stateData.id
+          );
+          if (firstChildEntry?.node?.parentNode === tabsFragment) {
+            tabsFragment.insertBefore(tabGroup.node, firstChildEntry.node);
+          } else {
+            tabsFragment.appendChild(tabGroup.node);
+          }
+        }
+      }
+
       // inject the top-level tab and tab group DOM nodes
       this.tabContainer.appendChild(tabsFragment);
 
@@ -4815,6 +4898,7 @@
           tabGroup.node._addLogicalTabs(tabGroup.logicalTabs);
         }
       }
+      window.MozTabbrowserTabGroup?.refreshHierarchy?.(window);
 
       for (let [tab, hiddenBy] of hiddenTabs) {
         let event = document.createEvent("Events");
@@ -7341,8 +7425,7 @@
      */
     replaceTabsWithWindow(contextTab, aOptions = {}) {
       if (this.isTabGroupLabel(contextTab)) {
-        // TODO bug 1967937: Pass contextTab.group instead.
-        return this.replaceTabWithWindow(contextTab, aOptions);
+        return this.replaceGroupWithWindow(contextTab.group, aOptions);
       }
 
       let elements;
@@ -7791,8 +7874,10 @@
           moveBefore = true;
         }
       }
-      if (this.isTabGroupLabel(element)) {
-        element = element.group;
+      if (this.isTabGroupLabel(element) || this.isTabGroup(element)) {
+        if (this.isTabGroupLabel(element)) {
+          element = element.group;
+        }
         if (targetElement?.group && !targetElement.group.noncontiguous) {
           targetElement = targetElement.group;
         }
@@ -7859,23 +7944,67 @@
       moveBefore = false,
       metricsContext
     ) {
+      const expanded = [];
+      const seen = new Set();
+      for (const el of elements) {
+        if (!el || seen.has(el)) {
+          continue;
+        }
+        seen.add(el);
+        expanded.push(el);
+        const grp = this.isTabGroupLabel(el)
+          ? el.group
+          : this.isTabGroup(el)
+            ? el
+            : null;
+        if (grp?.descendantGroups?.length) {
+          for (const desc of grp.descendantGroups) {
+            if (!seen.has(desc) && !seen.has(desc.labelElement)) {
+              seen.add(desc);
+              expanded.push(desc);
+            }
+          }
+        }
+      }
+      if (!expanded.length) {
+        return;
+      }
+      let effectiveTarget = targetElement;
+      if (!moveBefore && effectiveTarget) {
+        const tgtGroup = this.isTabGroupLabel(effectiveTarget)
+          ? effectiveTarget.group
+          : this.isTabGroup(effectiveTarget)
+            ? effectiveTarget
+            : null;
+        if (
+          tgtGroup?.descendantGroups?.length &&
+          (!tgtGroup.collapsed || this.isTabGroup(effectiveTarget))
+        ) {
+          const tail = tgtGroup.descendantGroups
+            .filter(d => !seen.has(d) && !seen.has(d.labelElement))
+            .at(-1);
+          if (tail && this.isTabGroup(effectiveTarget)) {
+            effectiveTarget = tail;
+          }
+        }
+      }
       const moveAll = () => {
         this.#moveTabNextTo(
-          elements[0],
-          targetElement,
+          expanded[0],
+          effectiveTarget,
           moveBefore,
           metricsContext
         );
-        for (let i = 1; i < elements.length; i++) {
+        for (let i = 1; i < expanded.length; i++) {
           this.#moveTabNextTo(
-            elements[i],
-            elements[i - 1],
+            expanded[i],
+            expanded[i - 1],
             false,
             metricsContext
           );
         }
       };
-      if (this.TreeTabsService.enabled && elements.length > 1) {
+      if (this.TreeTabsService.enabled && expanded.length > 1) {
         this.TreeTabsUI.withFinalTreeRender(window, moveAll);
       } else {
         moveAll();

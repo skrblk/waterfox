@@ -74,6 +74,9 @@ class _TabGroupState {
       strict: tabGroup.strict,
       allowlist: [...tabGroup.allowlist],
       blocklist: [...tabGroup.blocklist],
+      parentGroupId: tabGroup.parentGroupId || null,
+      parentTabId: tabGroup.parentTabId || null,
+      workspaceId: tabGroup.workspaceId || null,
     };
   }
 
