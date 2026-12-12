@@ -309,3 +309,49 @@ add_task(async function test_menu_items_exist() {
     ok(document.getElementById(id), `The ${id} menu item exists`);
   }
 });
+
+add_task(async function test_private_toggle_rechecks_after_context_creation() {
+  const { TabIsolation } = ChromeUtils.importESModule(
+    "resource:///modules/TabIsolation.sys.mjs"
+  );
+  const { TabStateFlusher } = ChromeUtils.importESModule(
+    "resource:///modules/sessionstore/TabStateFlusher.sys.mjs"
+  );
+  const tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, TEST_URL);
+  const originalContext = TabIsolation.contextForPrivacy;
+  const originalFlush = TabStateFlusher.flush;
+  let releaseContext;
+  let contextStarted;
+  const contextReady = new Promise(resolve => { contextStarted = resolve; });
+  const context = new Promise(resolve => { releaseContext = resolve; });
+  let closed = false;
+  let staleFlushes = 0;
+  try {
+    TabIsolation.contextForPrivacy = async target => {
+      Assert.strictEqual(target, tab);
+      contextStarted();
+      return context;
+    };
+    TabStateFlusher.flush = function (target) {
+      if (closed) {
+        staleFlushes++;
+        return Promise.resolve();
+      }
+      return originalFlush.call(this, target);
+    };
+    const conversion = PrivateTab.togglePrivate(window, tab);
+    await contextReady;
+    await BrowserTestUtils.removeTab(tab);
+    closed = true;
+    releaseContext(PrivateTab.userContextId);
+    Assert.equal(await conversion, null, "The closed source cancels the toggle");
+    Assert.equal(staleFlushes, 0, "A canceled toggle does not flush a closed browser");
+  } finally {
+    releaseContext(PrivateTab.userContextId);
+    TabIsolation.contextForPrivacy = originalContext;
+    TabStateFlusher.flush = originalFlush;
+    if (tab.isConnected && !tab.closing) {
+      await BrowserTestUtils.removeTab(tab);
+    }
+  }
+});

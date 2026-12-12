@@ -332,6 +332,9 @@ export const PrivateTab = {
       targetPrivate
     );
 
+    if (!unchanged()) {
+      return null;
+    }
     await lazy.TabStateFlusher.flush(tab.linkedBrowser);
     if (!unchanged()) {
       return null;
