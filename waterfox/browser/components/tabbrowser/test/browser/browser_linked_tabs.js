@@ -454,3 +454,27 @@ add_task(async function linked_unlink_during_consolidation_keeps_target_page() {
     ok(!LinkedTabs._tabs.has(target), "The target has no orphan family entry");
   });
 });
+
+add_task(async function linked_concurrent_consolidation_on_existing_family_preserves_rotated_owner() {
+  await withConsolidationPreflight(async ({ tabs, pending, pause, start }) => {
+    const [anchor, alias, target] = tabs;
+    ok(await start(alias), "The initial linked family exists");
+    await BrowserTestUtils.switchTab(target.documentGlobal.gBrowser, target);
+    pause();
+    const first = start(target);
+    const duplicate = start(target);
+    is(pending.length, 2, "Both consolidations into an existing family wait at unload");
+    pending[0](false);
+    ok(await first, "The first operation links and activates the selected target as new owner");
+    is(LinkedTabs.getOwner(anchor), target, "The selected target now owns the live family page");
+    const ownerContext = target.linkedBrowser.browsingContext.id;
+    pending[1](false);
+    ok(!(await duplicate), "Stale duplicate consolidation aborts after owner rotation");
+    is(LinkedTabs.getOwner(anchor), target, "Rotated owner remains the live family owner");
+    is(
+      target.linkedBrowser.browsingContext.id,
+      ownerContext,
+      "Stale consolidation never resets the live owner's BrowsingContext"
+    );
+  });
+});

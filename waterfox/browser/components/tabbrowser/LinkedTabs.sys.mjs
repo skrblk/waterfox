@@ -423,7 +423,8 @@ export const LinkedTabs = {
     if (
       !owner.isConnected ||
       owner.closing ||
-      this._tabs.get(anchor) != group
+      this._tabs.get(anchor) != group ||
+      this.getOwner(anchor) != owner
     ) {
       return false;
     }
@@ -440,10 +441,19 @@ export const LinkedTabs = {
       "waterfox-isolation-source-context"
     );
     for (const tab of toLink) {
-      if (!tab.isConnected || tab.closing) {
+      if (
+        !tab.isConnected ||
+        tab.closing ||
+        tab.userContextId != owner.userContextId ||
+        lazy.PrivateBrowsingUtils.isWindowPrivate(tab.documentGlobal) != isPrivate ||
+        tab.documentGlobal.gFissionBrowser != fission
+      ) {
         continue;
       }
       const existingGroup = this._tabs.get(tab);
+      if (existingGroup == group) {
+        continue;
+      }
       if (existingGroup && existingGroup != group) {
         if (!this.onTabRemoving(tab, { closingTabs: toLink })) {
           continue;
