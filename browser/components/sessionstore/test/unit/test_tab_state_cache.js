@@ -46,3 +46,35 @@ add_task(function test_partial_updates_preserve_an_in_progress_save() {
   Assert.equal(third.history.entries, second.history.entries);
   Assert.equal(second.history.index, 1);
 });
+
+add_task(function test_removing_empty_session_storage_values() {
+  const tab = {};
+  const origin = "https://example.org";
+  const otherOrigin = "https://example.net";
+  TabStateCache.update(tab, {
+    storage: {
+      [origin]: { empty: "", remove: "value", keep: "kept" },
+      [otherOrigin]: { empty: "" },
+    },
+  });
+  const first = TabStateCache.get(tab);
+
+  TabStateCache.update(tab, {
+    storagechange: {
+      [origin]: { empty: null, remove: null, absent: null },
+      "https://missing.example": { absent: null },
+    },
+  });
+  Assert.deepEqual(TabStateCache.get(tab).storage, {
+    [origin]: { keep: "kept" },
+    [otherOrigin]: { empty: "" },
+  });
+  Assert.deepEqual(
+    first.storage,
+    {
+      [origin]: { empty: "", remove: "value", keep: "kept" },
+      [otherOrigin]: { empty: "" },
+    },
+    "An in-progress save keeps its original storage snapshot"
+  );
+});

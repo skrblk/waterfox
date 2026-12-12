@@ -80,7 +80,7 @@ var TabStateCacheInternal = {
         for (let key of Object.keys(change[domain])) {
           let value = change[domain][key];
           if (value === null) {
-            if (storage[domain] && storage[domain][key]) {
+            if (storage[domain]) {
               delete storage[domain][key];
             }
           } else {
