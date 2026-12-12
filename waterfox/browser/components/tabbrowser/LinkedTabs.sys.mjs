@@ -289,17 +289,27 @@ export const LinkedTabs = {
     const groups = new Set(targets.map(tab => this._tabs.get(tab)).filter(Boolean));
     const unlinked = [];
     for (const group of groups) {
-      let entries = this.getEntries(group.owner);
-      if (entries.length < 2) {
+      const owner = group.owner;
+      const unchanged = () =>
+        this._groups.get(group.id) == group &&
+        this._tabs.get(owner) == group &&
+        group.owner == owner &&
+        owner?.isConnected &&
+        !owner.closing;
+      let entries = this.getEntries(owner);
+      if (!unchanged() || entries.length < 2) {
         continue;
       }
       if (
-        group.owner?.linkedBrowser?.isConnected &&
-        !group.owner.hasAttribute("pending")
+        owner.linkedBrowser?.isConnected &&
+        !owner.hasAttribute("pending")
       ) {
-        await lazy.TabStateFlusher.flush(group.owner.linkedBrowser);
+        await lazy.TabStateFlusher.flush(owner.linkedBrowser);
       }
-      entries = this.getEntries(group.owner);
+      if (!unchanged()) {
+        continue;
+      }
+      entries = this.getEntries(owner);
       if (entries.length < 2) {
         continue;
       }

@@ -117,6 +117,11 @@ session state while keeping the surviving owner's live document running. Closing
 one linked entry keeps the page alive (or hands off saved session state when
 unloaded) as long as another entry remains.
 
+**Break Link** waits for the live page's latest session state before creating
+independent copies. If another operation replaces the family or transfers its
+live page while that wait is pending, the command leaves the current family
+intact. Run **Break Link** again against the current entries.
+
 ## Move to an existing window
 
 The tab context menu's **Move Tab** submenu lists the open browser windows with

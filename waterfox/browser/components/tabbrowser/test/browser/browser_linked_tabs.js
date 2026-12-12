@@ -478,3 +478,91 @@ add_task(async function linked_concurrent_consolidation_on_existing_family_prese
     );
   });
 });
+
+add_task(async function linked_consolidation_during_unlink_keeps_new_family() {
+  const { TabStateFlusher } = ChromeUtils.importESModule(
+    "resource:///modules/sessionstore/TabStateFlusher.sys.mjs"
+  );
+  await withConsolidationPreflight(async ({ tabs, start }) => {
+    const [anchor, alias, target] = tabs;
+    ok(await start(alias), "The initial linked family exists");
+    const browser = anchor.documentGlobal.gBrowser;
+    await BrowserTestUtils.switchTab(browser, target);
+    const originalFlush = TabStateFlusher.flush;
+    const sourceBrowser = anchor.linkedBrowser;
+    let release;
+    let operation;
+    const pending = new Promise(resolve => {
+      release = resolve;
+    });
+    TabStateFlusher.flush = function (contentBrowser) {
+      return contentBrowser == sourceBrowser
+        ? pending
+        : originalFlush.call(this, contentBrowser);
+    };
+    try {
+      operation = LinkedTabs.unlink([anchor, alias]);
+      ok(
+        await LinkedTabs.consolidate([target, anchor, alias], target),
+        "A newer operation moves every old entry into another family"
+      );
+      const group = LinkedTabs._tabs.get(target);
+      const ownerContext = group.owner.linkedBrowser.browsingContext.id;
+      release();
+      Assert.deepEqual(await operation, [], "The stale unlink is canceled");
+      for (const tab of [target, anchor, alias]) {
+        is(LinkedTabs._tabs.get(tab), group, "Every entry keeps its new family");
+        Assert.deepEqual(LinkedTabs.getEntries(tab), [target, anchor, alias]);
+      }
+      is(
+        group.owner.linkedBrowser.browsingContext.id,
+        ownerContext,
+        "The newer family's live page remains intact"
+      );
+    } finally {
+      release();
+      await Promise.allSettled([operation]);
+      TabStateFlusher.flush = originalFlush;
+    }
+  });
+});
+
+add_task(async function linked_owner_rotation_cancels_pending_unlink() {
+  const { TabStateFlusher } = ChromeUtils.importESModule(
+    "resource:///modules/sessionstore/TabStateFlusher.sys.mjs"
+  );
+  await withConsolidationPreflight(async ({ tabs, start }) => {
+    const [anchor, alias] = tabs;
+    ok(await start(alias), "The initial linked family exists");
+    const originalFlush = TabStateFlusher.flush;
+    const sourceBrowser = anchor.linkedBrowser;
+    let release;
+    let operation;
+    const pending = new Promise(resolve => {
+      release = resolve;
+    });
+    TabStateFlusher.flush = function (contentBrowser) {
+      return contentBrowser == sourceBrowser
+        ? pending
+        : originalFlush.call(this, contentBrowser);
+    };
+    try {
+      operation = LinkedTabs.unlink([alias]);
+      ok(LinkedTabs.activate(alias), "The live owner rotates during the flush");
+      const ownerContext = alias.linkedBrowser.browsingContext.id;
+      release();
+      Assert.deepEqual(await operation, [], "The stale owner snapshot is canceled");
+      is(LinkedTabs.getOwner(anchor), alias, "The rotated owner remains active");
+      Assert.deepEqual(LinkedTabs.getEntries(anchor), [anchor, alias]);
+      is(
+        alias.linkedBrowser.browsingContext.id,
+        ownerContext,
+        "The rotated live page is not restored or replaced"
+      );
+    } finally {
+      release?.();
+      await Promise.allSettled([operation]);
+      TabStateFlusher.flush = originalFlush;
+    }
+  });
+});
