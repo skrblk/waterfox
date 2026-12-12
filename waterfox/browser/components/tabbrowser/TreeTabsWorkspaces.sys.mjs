@@ -15,30 +15,49 @@ const TAB_KEY = "waterfox:tree-workspace-id";
 const HIDDEN_BY = "waterfox-tree-workspace";
 const TAB_DROP_TYPE = "application/x-moz-tabbrowser-tab";
 const WORKSPACE_DROP_TYPE = "application/x-waterfox-tree-workspace";
+const MAX_WORKSPACES = 1024;
+const MAX_WORKSPACE_ID_LENGTH = 256;
+const MAX_WORKSPACE_NAME_LENGTH = 256;
 const controllers = new WeakMap();
 
 function parseState(raw) {
   try {
     const state = JSON.parse(raw);
-    if (
-      state &&
-      Array.isArray(state.workspaces) &&
-      state.workspaces.length > 0 &&
-      state.workspaces.length <= 100 &&
-      state.workspaces.every(
-        item =>
-          item &&
-          typeof item.id == "string" &&
-          item.id.length > 0 &&
-          item.id.length <= 80 &&
-          typeof item.name == "string" &&
-          item.name.length <= 80
-      ) &&
-      new Set(state.workspaces.map(item => item.id)).size ==
-        state.workspaces.length &&
-      state.workspaces.some(item => item.id == state.active)
-    ) {
-      return state;
+    if (state && Array.isArray(state.workspaces) && state.workspaces.length > 0) {
+      const seenIds = new Set();
+      const workspaces = [];
+      for (const item of state.workspaces) {
+        if (workspaces.length >= MAX_WORKSPACES) {
+          break;
+        }
+        if (
+          !item ||
+          typeof item.id != "string" ||
+          item.id.length === 0 ||
+          item.id.length > MAX_WORKSPACE_ID_LENGTH ||
+          typeof item.name != "string" ||
+          seenIds.has(item.id)
+        ) {
+          continue;
+        }
+        seenIds.add(item.id);
+        workspaces.push({
+          ...item,
+          id: item.id,
+          name: item.name.slice(0, MAX_WORKSPACE_NAME_LENGTH),
+        });
+      }
+      if (workspaces.length > 0) {
+        const active =
+          typeof state.active == "string" && seenIds.has(state.active)
+            ? state.active
+            : workspaces[0].id;
+        return {
+          ...state,
+          active,
+          workspaces,
+        };
+      }
     }
   } catch (error) {}
   return {
@@ -874,7 +893,7 @@ class WorkspaceController {
     ) {
       return;
     }
-    const name = input.value.trim().slice(0, 80);
+    const name = input.value.trim().slice(0, MAX_WORKSPACE_NAME_LENGTH);
     if (name) {
       item.name = name;
       this.save();
@@ -884,7 +903,7 @@ class WorkspaceController {
   }
 
   async create({ switchToTarget = true, withInitialTab = true } = {}) {
-    if (this.creating || this.state.workspaces.length >= 100) {
+    if (this.creating || this.state.workspaces.length >= MAX_WORKSPACES) {
       return null;
     }
     this.creating = true;
@@ -1000,7 +1019,7 @@ class WorkspaceController {
         withInitialTab: switchToTarget && withInitialTab,
       });
     }
-    if (this.creating || this.state.workspaces.length >= 100) {
+    if (this.creating || this.state.workspaces.length >= MAX_WORKSPACES) {
       return null;
     }
     this.creating = true;

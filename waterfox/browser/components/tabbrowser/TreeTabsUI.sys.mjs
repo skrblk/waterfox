@@ -4998,6 +4998,8 @@ function createTreeTabsController(window) {
       const key = `${indentPx}:${clampedLevel}:${activeCol}`;
       let cached = this._gutterRailsCache.get(key);
       if (cached !== undefined) {
+        this._gutterRailsCache.delete(key);
+        this._gutterRailsCache.set(key, cached);
         return cached;
       }
       const layers = [];
@@ -5018,8 +5020,10 @@ function createTreeTabsController(window) {
         );
       }
       cached = layers.join(", ");
-      if (this._gutterRailsCache.size > 256) {
-        this._gutterRailsCache.clear();
+      if (this._gutterRailsCache.size >= 1024) {
+        this._gutterRailsCache.delete(
+          this._gutterRailsCache.keys().next().value
+        );
       }
       this._gutterRailsCache.set(key, cached);
       return cached;
