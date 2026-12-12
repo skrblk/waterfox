@@ -1401,7 +1401,11 @@ class WorkspaceController {
               : activeId;
           group.workspaceId = groupWsId;
           const shouldHide = groupWsId != activeId;
-          if (group.hasAttribute("data-workspace-hidden") !== shouldHide) {
+          if (
+            typeof group.hasAttribute === "function" &&
+            typeof group.toggleAttribute === "function" &&
+            group.hasAttribute("data-workspace-hidden") !== shouldHide
+          ) {
             group.toggleAttribute("data-workspace-hidden", shouldHide);
             groupVisibilityChanged = true;
           }
