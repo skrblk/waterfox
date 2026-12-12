@@ -11,6 +11,7 @@ const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
   HiddenBrowserManager: "resource://gre/modules/HiddenFrame.sys.mjs",
+  PrivateTab: "resource:///modules/PrivateTab.sys.mjs",
 });
 
 ChromeUtils.defineLazyGetter(lazy, "logConsole", function () {
@@ -266,11 +267,11 @@ export const PageDataService = new (class PageDataService extends EventEmitter {
         // Ask any existing tabs to report
         for (let tab of win.gBrowser.tabs) {
           let parent =
-            tab.linkedBrowser.browsingContext?.currentWindowGlobal.getActor(
+            tab.linkedBrowser.browsingContext?.currentWindowGlobal?.getActor(
               "PageData"
             );
 
-          parent.sendAsyncMessage("PageData:CheckLoaded");
+          parent?.sendAsyncMessage("PageData:CheckLoaded");
         }
       }
     }
@@ -364,9 +365,7 @@ export const PageDataService = new (class PageDataService extends EventEmitter {
 
     let browser = actor.browsingContext?.embedderElement;
 
-    // If we don't have a browser then it went away before we could record,
-    // so we don't know where the data came from.
-    if (!browser) {
+    if (!this.#canCollectFrom(actor, browser)) {
       return;
     }
 
@@ -384,7 +383,7 @@ export const PageDataService = new (class PageDataService extends EventEmitter {
 
     try {
       let data = await actor.collectPageData();
-      if (data) {
+      if (data && this.#canCollectFrom(actor, browser)) {
         // Keep this data alive until the browser is destroyed.
         this.#trackBrowser(browser);
         this.lockEntry(browser, data.url);
@@ -564,5 +563,18 @@ export const PageDataService = new (class PageDataService extends EventEmitter {
    */
   #isATabBrowser(browser) {
     return browser.documentGlobal.gBrowser?.getTabForBrowser(browser);
+  }
+
+  #canCollectFrom(actor, browser) {
+    const context = actor.browsingContext;
+    if (
+      (context?.usePrivateBrowsing ?? true) ||
+      !browser?.isConnected ||
+      context.embedderElement != browser
+    ) {
+      return false;
+    }
+    const tab = browser.documentGlobal.gBrowser?.getTabForBrowser(browser);
+    return !tab?.closing && !lazy.PrivateTab._isPrivateBrowser(browser);
   }
 })();
