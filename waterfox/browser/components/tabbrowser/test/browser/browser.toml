@@ -126,3 +126,6 @@ tags = "vertical-tabs"
 ["browser_tree_tabs_workspaces.js"]
 
 ["browser_tree_tabs_workspaces_close.js"]
+
+["browser_tree_tabs_workspaces_hierarchy.js"]
+

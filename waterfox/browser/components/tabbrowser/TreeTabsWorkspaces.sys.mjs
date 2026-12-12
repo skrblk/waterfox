@@ -1037,6 +1037,7 @@ class WorkspaceController {
       return false;
     }
     const members = new Set(seedTabs);
+    const movingGroups = new Set();
     for (const member of members) {
       for (const child of lazy.TreeTabsService.getDescendants(member)) {
         if (!child.pinned && !child.closing) {
@@ -1054,7 +1055,7 @@ class WorkspaceController {
           ...(member.group.descendantGroups || []),
         ];
         for (const gf of grpFamily) {
-          gf.workspaceId = targetId;
+          movingGroups.add(gf);
           for (const grouped of gf.tabs || []) {
             if (!grouped.pinned && !grouped.closing) {
               members.add(grouped);
@@ -1065,7 +1066,7 @@ class WorkspaceController {
       for (const grp of this.browser.tabGroups || []) {
         if (grp.parentTab === member) {
           for (const gf of [grp, ...(grp.descendantGroups || [])]) {
-            gf.workspaceId = targetId;
+            movingGroups.add(gf);
             for (const grouped of gf.tabs || []) {
               if (!grouped.pinned && !grouped.closing) {
                 members.add(grouped);
@@ -1076,11 +1077,34 @@ class WorkspaceController {
       }
     }
     lazy.TreeTabsUI.withFinalTreeRender(this.window, () => {
+      for (const group of movingGroups) {
+        const parentGroup = group.parentGroup;
+        if (
+          parentGroup &&
+          !movingGroups.has(parentGroup) &&
+          parentGroup.workspaceId != targetId
+        ) {
+          group.parentGroupId = null;
+        }
+        const parentTab = group.parentTab;
+        if (
+          parentTab &&
+          !members.has(parentTab) &&
+          this.membership(parentTab) != targetId
+        ) {
+          group.parentTabId = null;
+        }
+        group.workspaceId = targetId;
+      }
       // Detach moved subtree roots whose parent remains in another workspace so
       // they cannot retain hidden cross-workspace ancestors or vanish on fold.
       for (const member of members) {
         const parent = lazy.TreeTabsService.getParent(member);
-        if (parent && !members.has(parent)) {
+        if (
+          parent &&
+          !members.has(parent) &&
+          this.membership(parent) != targetId
+        ) {
           lazy.TreeTabsService.detachTab(member);
         }
       }
@@ -1472,3 +1496,4 @@ export const TreeTabsWorkspaces = {
     }
   },
 };
+
