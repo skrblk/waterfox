@@ -7,9 +7,11 @@ import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
 const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
+  AppConstants: "resource://gre/modules/AppConstants.sys.mjs",
   FirefoxRelay: "resource://gre/modules/FirefoxRelay.sys.mjs",
   FormHistory: "resource://gre/modules/FormHistory.sys.mjs",
   LoginHelper: "resource://gre/modules/LoginHelper.sys.mjs",
+  PrivateTab: "resource:///modules/PrivateTab.sys.mjs",
 });
 
 XPCOMUtils.defineLazyPreferenceGetter(
@@ -28,8 +30,7 @@ export class FormHistoryParent extends JSWindowActorParent {
   receiveMessage({ name, data }) {
     switch (name) {
       case "FormHistory:FormSubmitEntries":
-        this.#onFormSubmitEntries(data);
-        break;
+        return this.#onFormSubmitEntries(data);
 
       case "FormHistory:AutoCompleteSearchAsync":
         return this.#onAutoCompleteSearch(data);
@@ -46,7 +47,19 @@ export class FormHistoryParent extends JSWindowActorParent {
     // Don't store form history in private browsing sessions, or when the
     // browsing context cannot be determined.
     if (this.browsingContext?.usePrivateBrowsing ?? true) {
-      return;
+      return undefined;
+    }
+
+    if (lazy.AppConstants.platform != "android") {
+      const browser = this.browsingContext.top?.embedderElement;
+      const tab = browser?.documentGlobal?.gBrowser?.getTabForBrowser(browser);
+      if (
+        !browser?.isConnected ||
+        tab?.closing ||
+        lazy.PrivateTab._isPrivateBrowser(browser)
+      ) {
+        return undefined;
+      }
     }
 
     const changes = entries
@@ -58,8 +71,9 @@ export class FormHistoryParent extends JSWindowActorParent {
       }));
 
     if (changes.length) {
-      lazy.FormHistory.update(changes);
+      return lazy.FormHistory.update(changes);
     }
+    return undefined;
   }
 
   get formOrigin() {

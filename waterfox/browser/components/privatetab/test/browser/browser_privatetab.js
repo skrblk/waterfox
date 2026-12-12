@@ -355,3 +355,152 @@ add_task(async function test_private_toggle_rechecks_after_context_creation() {
     }
   }
 });
+
+add_task(async function test_form_history_parent_uses_submitting_tab_privacy() {
+  const { ContextualIdentityService } = ChromeUtils.importESModule(
+    "resource://gre/modules/ContextualIdentityService.sys.mjs"
+  );
+  const { FormHistory } = ChromeUtils.importESModule(
+    "resource://gre/modules/FormHistory.sys.mjs"
+  );
+  const fieldname = "waterfox-private-form-history-parent";
+  const tabs = [];
+  const identities = [];
+  let privateWindow;
+  await FormHistory.update({ op: "remove", fieldname });
+  const submit = async (tab, value, expected) => {
+    const actor = tab.linkedBrowser.browsingContext.currentWindowGlobal.getActor(
+      "FormHistory"
+    );
+    await actor.receiveMessage({
+      name: "FormHistory:FormSubmitEntries",
+      data: [{ name: fieldname, value }],
+    });
+    is(await FormHistory.count({ fieldname, value }), expected, value);
+  };
+  try {
+    const normal = await BrowserTestUtils.openNewForegroundTab(
+      gBrowser,
+      TEST_URL
+    );
+    tabs.push(normal);
+    for (const privateTab of [false, true]) {
+      identities.push(
+        await ContextualIdentityService.createTabIsolation(
+          privateTab ? PrivateTab.userContextId : 0,
+          { privateTab }
+        )
+      );
+    }
+    const contexts = [
+      {
+        id: PrivateTab.userContextId,
+        label: "background private container",
+        expected: 0,
+      },
+      {
+        id: identities[0].userContextId,
+        label: "background ordinary isolation",
+        expected: 1,
+      },
+      {
+        id: identities[1].userContextId,
+        label: "background private isolation",
+        expected: 0,
+      },
+    ];
+    for (const { id, label, expected } of contexts) {
+      const tab = BrowserTestUtils.addTab(gBrowser, TEST_URL, {
+        userContextId: id,
+      });
+      tabs.push(tab);
+      await BrowserTestUtils.browserLoaded(tab.linkedBrowser, false, TEST_URL);
+      is(gBrowser.selectedTab, normal, "The ordinary tab remains selected");
+      await submit(tab, label, expected);
+    }
+    await BrowserTestUtils.switchTab(gBrowser, tabs[1]);
+    await submit(normal, "ordinary source with a private tab selected", 1);
+
+    privateWindow = await BrowserTestUtils.openNewBrowserWindow({
+      private: true,
+    });
+    const privateTab = await BrowserTestUtils.openNewForegroundTab(
+      privateWindow.gBrowser,
+      TEST_URL
+    );
+    await submit(privateTab, "native private window", 0);
+  } finally {
+    if (privateWindow && !privateWindow.closed) {
+      await BrowserTestUtils.closeWindow(privateWindow);
+    }
+    for (const tab of tabs.reverse()) {
+      if (tab.isConnected && !tab.closing) {
+        await BrowserTestUtils.removeTab(tab);
+      }
+    }
+    for (const identity of identities) {
+      ContextualIdentityService.removeTabIsolation(identity.userContextId);
+    }
+    await FormHistory.update({ op: "remove", fieldname });
+  }
+});
+
+add_task(async function test_form_history_parent_ignores_closing_private_isolation() {
+  const { ContextualIdentityService } = ChromeUtils.importESModule(
+    "resource://gre/modules/ContextualIdentityService.sys.mjs"
+  );
+  const { FormHistory } = ChromeUtils.importESModule(
+    "resource://gre/modules/FormHistory.sys.mjs"
+  );
+  const fieldname = "waterfox-closing-private-form-history-parent";
+  const value = "submitted while the closing browser is still connected";
+  await FormHistory.update({ op: "remove", fieldname });
+  ok(!PrivateTab._anyPrivateTabs(), "No private tabs remain from earlier tests");
+  const identity = await ContextualIdentityService.createTabIsolation(
+    PrivateTab.userContextId,
+    { privateTab: true }
+  );
+  const tab = BrowserTestUtils.addTab(gBrowser, TEST_URL, {
+    userContextId: identity.userContextId,
+  });
+  let write;
+  let onClose;
+  let sawClose = false;
+  try {
+    await BrowserTestUtils.browserLoaded(tab.linkedBrowser, false, TEST_URL);
+    const actor = tab.linkedBrowser.browsingContext.currentWindowGlobal.getActor(
+      "FormHistory"
+    );
+    onClose = event => {
+      if (event.target != tab) {
+        return;
+      }
+      sawClose = true;
+      ok(tab.closing, "The tab is closing before its browser is removed");
+      ok(tab.linkedBrowser.isConnected, "The browser remains connected");
+      is(
+        ContextualIdentityService.getTabIsolation(identity.userContextId),
+        null,
+        "The final private tab has already cleared its isolation identity"
+      );
+      write = actor.receiveMessage({
+        name: "FormHistory:FormSubmitEntries",
+        data: [{ name: fieldname, value }],
+      });
+    };
+    gBrowser.tabContainer.addEventListener("TabClose", onClose);
+    await BrowserTestUtils.removeTab(tab);
+    ok(sawClose, "The submission was tested during TabClose");
+    await write;
+    is(await FormHistory.count({ fieldname, value }), 0, "No value was saved");
+  } finally {
+    if (onClose) {
+      gBrowser.tabContainer.removeEventListener("TabClose", onClose);
+    }
+    if (tab.isConnected && !tab.closing) {
+      await BrowserTestUtils.removeTab(tab);
+    }
+    ContextualIdentityService.removeTabIsolation(identity.userContextId);
+    await FormHistory.update({ op: "remove", fieldname });
+  }
+});
