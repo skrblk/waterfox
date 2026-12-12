@@ -2028,6 +2028,7 @@ function createTreeTabsController(window) {
     _treeRenderPending: false,
     _stickyRenderPending: false,
     _pendingTabUpdates: new Set(),
+    _pendingBranchMetadata: new Set(),
     _autoCollapseInProgress: false,
     _autoCollapseSuppressDepth: 0,
     _restoreRetryActive: false,
@@ -2333,6 +2334,7 @@ function createTreeTabsController(window) {
       this._treeRenderPending = false;
       this._stickyRenderPending = false;
       this._pendingTabUpdates.clear();
+      this._pendingBranchMetadata.clear();
       this._autoCollapseInProgress = false;
       this._autoCollapseSuppressDepth = 0;
       this._restoreRetryActive = false;
@@ -2379,6 +2381,7 @@ function createTreeTabsController(window) {
       });
       if (!rendered) {
         this._updateTab(event.target);
+        this._updateBranchMetadata([event.target]);
         const parent = lazy.TreeTabsService.getParent(event.target);
         if (parent && lazy.TreeTabsService.isSubtreeCollapsed(event.target)) {
           this._updateHiddenTabs();
@@ -3022,6 +3025,11 @@ function createTreeTabsController(window) {
           for (const targetTab of toUpdate) {
             this._updateTab(targetTab);
           }
+          this._updateBranchMetadata([
+            payload?.tab,
+            payload?.parent,
+            payload?.previousParent,
+          ]);
           const needsVisibilityPass =
             payload?.tab?.dataset?.treeHidden == "true" ||
             (payload?.tab && service.isSubtreeCollapsed(payload.tab)) ||
@@ -3040,6 +3048,7 @@ function createTreeTabsController(window) {
         case "tree-tabs-subtree-collapsed-changed":
           if (payload?.tab && this._ownsTab(payload.tab)) {
             this._updateTab(payload.tab);
+            this._updateBranchMetadata([payload.tab]);
             if (payload.collapsed) {
               this._moveSelectionOutOfCollapsedSubtree(payload.tab);
             } else {
@@ -3084,6 +3093,10 @@ function createTreeTabsController(window) {
                 }
                 this._scheduleStickyTabs();
               }
+              this._updateBranchMetadata([
+                payload.tab,
+                payload.previousParent,
+              ]);
             } else {
               this._updateAllTabs();
             }
@@ -4776,6 +4789,11 @@ function createTreeTabsController(window) {
             this._stickyRenderPending = false;
             this._scheduleStickyTabs();
           }
+          if (!pending && this._pendingBranchMetadata.size) {
+            const parents = this._pendingBranchMetadata;
+            this._pendingBranchMetadata = new Set();
+            this._refreshBranchMetadata(parents);
+          }
         }
       }
       return pending;
@@ -5399,6 +5417,7 @@ function createTreeTabsController(window) {
       }
       this._treeRenderPending = false;
       this._stickyRenderPending = false;
+      this._pendingBranchMetadata.clear();
       const indentPx = Services.prefs.getIntPref(PREF_INDENT_PX, 16);
       // Feed the per level indent into the stylesheet variable so the pref
       // drives the visual step, not just the depth clamp below.
@@ -5441,6 +5460,106 @@ function createTreeTabsController(window) {
       }
       this._updateHiddenTabs();
       this._updateLineageHighlight();
+    },
+
+    _updateBranchMetadata(tabs) {
+      const parents = new Set();
+      for (const tab of tabs) {
+        if (!this._ownsTab(tab) || tab.closing) {
+          continue;
+        }
+        parents.add(tab);
+        const parent = lazy.TreeTabsService.getParent(tab);
+        if (parent) {
+          parents.add(parent);
+        }
+      }
+      if (this._deferringTreeRender || this._isWindowRestoring) {
+        for (const parent of parents) {
+          this._pendingBranchMetadata.add(parent);
+        }
+        return;
+      }
+      this._refreshBranchMetadata(parents);
+    },
+
+    _refreshBranchMetadata(parents) {
+      if (!this._isEnabled()) {
+        return;
+      }
+      const service = lazy.TreeTabsService;
+      const childLists = new Map();
+      const childrenOf = tab => {
+        if (!childLists.has(tab)) {
+          childLists.set(tab, service.getChildren(tab));
+        }
+        return childLists.get(tab);
+      };
+      const rankedParents = new Set();
+      const branchParities = new Map();
+      const parityOf = branch => {
+        const parent = service.getParent(branch);
+        if (!parent) {
+          return null;
+        }
+        if (!rankedParents.has(parent)) {
+          let ordinal = 0;
+          for (const sibling of childrenOf(parent)) {
+            if (childrenOf(sibling).length) {
+              branchParities.set(sibling, ++ordinal % 2 === 0 ? "odd" : null);
+            }
+          }
+          rankedParents.add(parent);
+        }
+        return branchParities.get(branch) ?? null;
+      };
+      const update = (tab, parity, end) => {
+        if (!this._ownsTab(tab) || tab.closing) {
+          return;
+        }
+        if (tab.pinned || !service.getParent(tab)) {
+          parity = null;
+          end = false;
+        }
+        const targets = [tab];
+        if (tab.splitview?.tabs?.[0] == tab) {
+          targets.push(tab.splitview);
+        }
+        for (const target of targets) {
+          setAttrIfChanged(target, "data-tree-branch-parity", parity);
+          setAttrIfChanged(target, "data-tree-subtree-end", end ? "true" : null);
+        }
+      };
+      for (const parent of parents) {
+        if (!this._ownsTab(parent) || parent.closing) {
+          continue;
+        }
+        if (!service.getParent(parent)) {
+          update(parent, null, false);
+        }
+        const children = childrenOf(parent);
+        const inheritedParity = children.length ? parityOf(parent) : null;
+        let ordinal = 0;
+        for (const child of children) {
+          const grandchildren = childrenOf(child);
+          const parity = grandchildren.length
+            ? ++ordinal % 2 === 0
+              ? "odd"
+              : null
+            : inheritedParity;
+          update(
+            child,
+            parity,
+            child == children.at(-1) &&
+              (!grandchildren.length || service.isCollapsed(child))
+          );
+          for (const grandchild of grandchildren) {
+            if (!childrenOf(grandchild).length) {
+              update(grandchild, parity, grandchild == grandchildren.at(-1));
+            }
+          }
+        }
+      }
     },
 
     _clearAllTabs() {
@@ -5501,8 +5620,10 @@ function createTreeTabsController(window) {
 
       setAttrIfChanged(tab, "data-tree-level", level);
       setAttrIfChanged(tab, "data-tree-phase", phase);
-      setAttrIfChanged(tab, "data-tree-branch-parity", branchParity);
-      setAttrIfChanged(tab, "data-tree-subtree-end", isSubtreeEnd);
+      if (snapshot || phase === null) {
+        setAttrIfChanged(tab, "data-tree-branch-parity", branchParity);
+        setAttrIfChanged(tab, "data-tree-subtree-end", isSubtreeEnd);
+      }
       setAttrIfChanged(tab, "data-tree-clamped-depth", clampedDepth);
       const inheritedGroup =
         tab.group &&
@@ -5521,8 +5642,10 @@ function createTreeTabsController(window) {
       if (wrapper && wrapper.tabs?.[0] == tab) {
         setAttrIfChanged(wrapper, "data-tree-level", level);
         setAttrIfChanged(wrapper, "data-tree-phase", phase);
-        setAttrIfChanged(wrapper, "data-tree-branch-parity", branchParity);
-        setAttrIfChanged(wrapper, "data-tree-subtree-end", isSubtreeEnd);
+        if (snapshot || phase === null) {
+          setAttrIfChanged(wrapper, "data-tree-branch-parity", branchParity);
+          setAttrIfChanged(wrapper, "data-tree-subtree-end", isSubtreeEnd);
+        }
         setStylePropIfChanged(wrapper, "--tree-level", clampedLevel);
         setStylePropIfChanged(wrapper, "--tree-rails-background", defaultRails);
       }
