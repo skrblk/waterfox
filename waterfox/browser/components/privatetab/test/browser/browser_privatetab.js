@@ -139,6 +139,54 @@ add_task(async function test_toggle_private_and_back() {
   BrowserTestUtils.removeTab(normalTab);
 });
 
+add_task(async function test_cancel_private_toggle_preserves_original_tab() {
+  await SpecialPowers.pushPrefEnv({
+    set: [["dom.require_user_interaction_for_beforeunload", false]],
+  });
+  try {
+    for (const userContextId of [0, PrivateTab.userContextId]) {
+      const existing = new Set(gBrowser.tabs);
+      const tab = BrowserTestUtils.addTab(gBrowser, TEST_URL, { userContextId });
+      try {
+        await BrowserTestUtils.browserLoaded(tab.linkedBrowser, false, TEST_URL);
+        await BrowserTestUtils.switchTab(gBrowser, tab);
+        await SpecialPowers.spawn(tab.linkedBrowser, [], () => {
+          content.onbeforeunload = event => {
+            event.preventDefault();
+            event.returnValue = "keep this page";
+          };
+        });
+        const tabsBefore = Array.from(gBrowser.tabs);
+        const prompt = BrowserTestUtils.promiseAlertDialogOpen("cancel");
+        const conversion = PrivateTab.togglePrivate(window, tab);
+        await prompt;
+        is(await conversion, null, "Canceling unload cancels the privacy change");
+        is(gBrowser.selectedTab, tab, "The original page remains selected");
+        is(tab.userContextId, userContextId, "The original privacy is unchanged");
+        ok(!tab.closing, "The original tab remains open");
+        is(gBrowser.tabs.length, tabsBefore.length, "No replacement tab remains");
+        ok(
+          tabsBefore.every((item, index) => gBrowser.tabs[index] === item),
+          "The original tabs retain their positions"
+        );
+      } finally {
+        if (tab.isConnected && !tab.closing) {
+          await SpecialPowers.spawn(tab.linkedBrowser, [], () => {
+            content.onbeforeunload = null;
+          });
+        }
+        for (const added of Array.from(gBrowser.tabs)) {
+          if (!existing.has(added) && !added.closing) {
+            await BrowserTestUtils.removeTab(added);
+          }
+        }
+      }
+    }
+  } finally {
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
 add_task(async function test_new_private_tab() {
   let tab = PrivateTab.openNewPrivateTab(window);
   is(

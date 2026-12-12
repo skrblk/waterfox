@@ -314,6 +314,18 @@ export const PrivateTab = {
       );
       return replacements.get(tab) || null;
     }
+    const unchanged = () =>
+      tab.isConnected &&
+      !tab.closing &&
+      tab.documentGlobal == win &&
+      !lazy.LinkedTabs.isLinked(tab);
+    if (
+      !unchanged() ||
+      (await gBrowser.runBeforeUnloadForTabs([tab])) ||
+      !unchanged()
+    ) {
+      return null;
+    }
     const isolation = lazy.TabIsolation.getContext(tab);
     const targetContextId = await lazy.TabIsolation.contextForPrivacy(
       tab,
@@ -321,7 +333,7 @@ export const PrivateTab = {
     );
 
     await lazy.TabStateFlusher.flush(tab.linkedBrowser);
-    if (tab.closing) {
+    if (!unchanged()) {
       return null;
     }
     let state = JSON.parse(lazy.SessionStore.getTabState(tab));
@@ -377,7 +389,7 @@ export const PrivateTab = {
         gURLBar.focus();
       }
     }
-    gBrowser.removeTab(tab);
+    gBrowser.removeTab(tab, { skipPermitUnload: true });
     if (treeSnapshot) {
       const tabMap = new Map(gBrowser.tabs.map(item => [item, item]));
       tabMap.set(tab, newTab);
