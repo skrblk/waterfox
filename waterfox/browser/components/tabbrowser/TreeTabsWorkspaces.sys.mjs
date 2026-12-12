@@ -1038,10 +1038,58 @@ class WorkspaceController {
     }
     const members = new Set(seedTabs);
     const movingGroups = new Set();
+    const visitedTreeTabs = new Set();
+    const groupParents = new Map();
+    const groupOwners = new Map();
+    const childGroups = new Map();
+    const ownedGroups = new Map();
+    for (const group of this.browser.tabGroups || []) {
+      const parent = group.parentGroup;
+      const owner = group.parentTab;
+      groupParents.set(group, parent);
+      groupOwners.set(group, owner);
+      if (parent) {
+        if (!childGroups.has(parent)) {
+          childGroups.set(parent, []);
+        }
+        childGroups.get(parent).push(group);
+      }
+      if (owner) {
+        if (!ownedGroups.has(owner)) {
+          ownedGroups.set(owner, []);
+        }
+        ownedGroups.get(owner).push(group);
+      }
+    }
+    const includeGroup = group => {
+      const pending = [group];
+      while (pending.length) {
+        const current = pending.pop();
+        if (movingGroups.has(current)) {
+          continue;
+        }
+        movingGroups.add(current);
+        pending.push(...(childGroups.get(current) || []));
+        for (const tab of current.tabs || []) {
+          if (!tab.pinned && !tab.closing) {
+            members.add(tab);
+          }
+        }
+      }
+    };
     for (const member of members) {
-      for (const child of lazy.TreeTabsService.getDescendants(member)) {
-        if (!child.pinned && !child.closing) {
-          members.add(child);
+      const pending = [member];
+      while (pending.length) {
+        const current = pending.pop();
+        if (visitedTreeTabs.has(current)) {
+          continue;
+        }
+        visitedTreeTabs.add(current);
+        for (const child of lazy.TreeTabsService.getChildren(current)) {
+          pending.push(child);
+          if (!child.pinned && !child.closing) {
+            members.add(child);
+          }
         }
       }
       for (const companion of member.splitview?.tabs || []) {
@@ -1050,35 +1098,15 @@ class WorkspaceController {
         }
       }
       if (member.group) {
-        const grpFamily = [
-          member.group,
-          ...(member.group.descendantGroups || []),
-        ];
-        for (const gf of grpFamily) {
-          movingGroups.add(gf);
-          for (const grouped of gf.tabs || []) {
-            if (!grouped.pinned && !grouped.closing) {
-              members.add(grouped);
-            }
-          }
-        }
+        includeGroup(member.group);
       }
-      for (const grp of this.browser.tabGroups || []) {
-        if (grp.parentTab === member) {
-          for (const gf of [grp, ...(grp.descendantGroups || [])]) {
-            movingGroups.add(gf);
-            for (const grouped of gf.tabs || []) {
-              if (!grouped.pinned && !grouped.closing) {
-                members.add(grouped);
-              }
-            }
-          }
-        }
+      for (const group of ownedGroups.get(member) || []) {
+        includeGroup(group);
       }
     }
     lazy.TreeTabsUI.withFinalTreeRender(this.window, () => {
       for (const group of movingGroups) {
-        const parentGroup = group.parentGroup;
+        const parentGroup = groupParents.get(group);
         if (
           parentGroup &&
           !movingGroups.has(parentGroup) &&
@@ -1086,7 +1114,7 @@ class WorkspaceController {
         ) {
           group.parentGroupId = null;
         }
-        const parentTab = group.parentTab;
+        const parentTab = groupOwners.get(group);
         if (
           parentTab &&
           !members.has(parentTab) &&
