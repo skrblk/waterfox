@@ -1138,6 +1138,11 @@ class WorkspaceController {
         lazy.SessionStore.setCustomTabValue(tab, TAB_KEY, destination);
       }
     }
+    for (const group of this.browser.tabGroups || []) {
+      if (group?.isConnected && group.workspaceId == id) {
+        group.workspaceId = destination;
+      }
+    }
     this.lastSelected.delete(id);
     this.state.workspaces.splice(index, 1);
     if (this.state.active == id) {
@@ -1233,11 +1238,24 @@ class WorkspaceController {
     );
     if (survivingTabs.length) {
       if (wasActive && this.state.active == nextWorkspace) {
-        this.switchTo(id, survivingTabs[0]);
+        this.switchTo(id);
       } else {
         this.apply();
       }
       return false;
+    }
+    for (const group of [...(this.browser.tabGroups || [])]) {
+      if (!group?.isConnected || group.workspaceId != id) {
+        continue;
+      }
+      const desc = group.allDescendantTabs || group.tabs || [];
+      if (!desc.some(t => t.isConnected && !t.closing)) {
+        if (typeof this.browser.removeTabGroup === "function") {
+          this.browser.removeTabGroup(group, { skipPermitUnload: true });
+        } else {
+          group.remove?.();
+        }
+      }
     }
     const finalIndex = this.state.workspaces.findIndex(entry => entry.id == id);
     if (finalIndex >= 0) {
