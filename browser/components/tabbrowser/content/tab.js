@@ -393,7 +393,7 @@
     }
 
     get group() {
-      return this._logicalGroup ?? this.closest("tab-group");
+      return this._logicalGroup ?? this.closest?.("tab-group") ?? null;
     }
 
     // A scattered group's members keep their own places in the tab strip.
