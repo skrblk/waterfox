@@ -131,6 +131,11 @@ pref("browser.tabs.groups.smart.enabled", false);
 pref("browser.privateTab.showNewTabButton", false);
 pref("browser.tabs.selectedTabPrivate", false);
 
+// Retain closed subtree and window undo history at tree-tab scale without unbounded RAM growth.
+pref("browser.sessionstore.max_tabs_undo", 256);
+pref("browser.sessionstore.max_windows_undo", 16);
+pref("browser.sessionstore.upgradeBackup.maxUpgradeBackups", 6);
+
 pref("browser.download.always_ask_before_handling_new_types", true);
 pref("browser.download.manager.addToRecentDocs", false);
 pref("browser.download.open_pdf_attachments_inline", true);
