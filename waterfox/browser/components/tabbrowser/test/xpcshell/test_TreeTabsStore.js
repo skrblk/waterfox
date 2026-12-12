@@ -501,6 +501,146 @@ add_task(
   }
 );
 
+add_task(function test_batch_save_bounds_sibling_enumeration() {
+  const measurements = [];
+  for (const shape of ["roots", "children"]) {
+    for (const count of [32, 128]) {
+      const mockStore = setupStore();
+      const window = createMockWindow();
+      const parent =
+        shape == "children"
+          ? createStoredTab(mockStore, window, "batch-parent")
+          : null;
+      const tabs = Array.from({ length: count }, (_, index) =>
+        createStoredTab(mockStore, window, `batch-${index}`)
+      );
+      TreeTabsService.init(window);
+      if (parent) {
+        for (const tab of tabs) {
+          TreeTabsService.attachTab(tab, parent);
+        }
+      }
+      const originals = new Map();
+      let copiedEntries = 0;
+      for (const name of ["getRootTabs", "getChildren"]) {
+        originals.set(name, TreeTabsService[name]);
+        TreeTabsService[name] = function (...args) {
+          const result = originals.get(name).apply(this, args);
+          copiedEntries += result.length;
+          return result;
+        };
+      }
+      try {
+        TreeTabsStore.onTreeEvent("tree-tabs-structure-changed", { window });
+        const pending = TreeTabsStore._pendingSaves.get(window);
+        clearTimeout(pending.timerId);
+        TreeTabsStore._flushWindowSave(window);
+        for (let index = 0; index < count; index += 1) {
+          Assert.equal(
+            getTabJSON(mockStore, tabs[index], "insert-before")?.uniqueId ?? null,
+            index + 1 < count ? `batch-${index + 1}` : null,
+            "Each saved tab points to the following sibling"
+          );
+          Assert.equal(
+            getTabJSON(mockStore, tabs[index], "insert-after")?.uniqueId ?? null,
+            index ? `batch-${index - 1}` : null,
+            "Each saved tab points to the preceding sibling"
+          );
+        }
+        info(`batch sibling copies: ${shape}, ${count} tabs, ${copiedEntries} entries`);
+        measurements.push({ count, copiedEntries });
+      } finally {
+        for (const [name, original] of originals) {
+          TreeTabsService[name] = original;
+        }
+      }
+    }
+  }
+  for (const { count, copiedEntries } of measurements) {
+    Assert.lessOrEqual(
+      copiedEntries,
+      4 * (count + 1),
+      "Saving sibling hints must not recopy each full sibling list for every member"
+    );
+  }
+});
+
+add_task(function test_batch_save_incremental_sibling_enumeration() {
+  const mockStore = setupStore();
+  const window = createMockWindow();
+  const tabs = Array.from({ length: 64 }, (_, index) =>
+    createStoredTab(mockStore, window, `incremental-${index}`)
+  );
+  TreeTabsService.init(window);
+  const original = TreeTabsService.getRootTabs;
+  let copiedEntries = 0;
+  TreeTabsService.getRootTabs = function (...args) {
+    const result = original.apply(this, args);
+    copiedEntries += result.length;
+    return result;
+  };
+  try {
+    resetWrites(mockStore);
+    for (const tab of tabs.slice(0, 32)) {
+      TreeTabsStore.onTreeEvent("tree-tabs-sticky-changed", { tab, sticky: true });
+    }
+    const pending = TreeTabsStore._pendingSaves.get(window);
+    Assert.ok(!pending.fullWindowSave, "Sticky events keep the save incremental");
+    clearTimeout(pending.timerId);
+    TreeTabsStore._flushWindowSave(window);
+    for (let index = 0; index < 32; index += 1) {
+      Assert.equal(
+        getTabJSON(mockStore, tabs[index], "insert-before").uniqueId,
+        `incremental-${index + 1}`
+      );
+      Assert.equal(
+        getTabJSON(mockStore, tabs[index], "insert-after")?.uniqueId ?? null,
+        index ? `incremental-${index - 1}` : null
+      );
+    }
+    Assert.ok(
+      !mockStore._writes.tab.some(write => write.tab === tabs[32]),
+      "Reading an unsaved neighbor does not rewrite it"
+    );
+    info(`incremental sibling copies: 32 of 64 tabs, ${copiedEntries} entries`);
+    Assert.lessOrEqual(copiedEntries, 128, "Incremental batches reuse sibling lists");
+  } finally {
+    TreeTabsService.getRootTabs = original;
+  }
+});
+
+add_task(function test_batch_save_discards_neighbor_cache_between_flushes() {
+  const mockStore = setupStore();
+  const window = createMockWindow();
+  const parent = createStoredTab(mockStore, window, "batch-parent");
+  const first = createStoredTab(mockStore, window, "batch-first");
+  const second = createStoredTab(mockStore, window, "batch-second");
+  const third = createStoredTab(mockStore, window, "batch-third");
+  TreeTabsService.init(window);
+  for (const tab of [first, second, third]) {
+    TreeTabsService.attachTab(tab, parent);
+  }
+  function flush() {
+    TreeTabsStore.onTreeEvent("tree-tabs-structure-changed", { window });
+    const pending = TreeTabsStore._pendingSaves.get(window);
+    clearTimeout(pending.timerId);
+    TreeTabsStore._flushWindowSave(window);
+  }
+  flush();
+  TreeTabsService.attachTab(third, parent, { insertBefore: first });
+  flush();
+  Assert.equal(getTabJSON(mockStore, third, "insert-after"), null);
+  Assert.equal(getTabJSON(mockStore, third, "insert-before").uniqueId, "batch-first");
+  Assert.equal(getTabJSON(mockStore, first, "insert-after").uniqueId, "batch-third");
+  Assert.equal(getTabJSON(mockStore, first, "insert-before").uniqueId, "batch-second");
+  Assert.equal(getTabJSON(mockStore, second, "insert-before"), null);
+  TreeTabsService.detachTab(first);
+  TreeTabsStore.saveTabState(first);
+  Assert.equal(getTabJSON(mockStore, first, "ancestors").length, 0);
+  Assert.equal(getTabJSON(mockStore, first, "insert-before"), null);
+  Assert.equal(getTabJSON(mockStore, first, "insert-after").uniqueId, "batch-parent");
+});
+
 add_task(function test_load_tab_state_parses_native_json_values() {
   const mockStore = setupStore();
   const window = createMockWindow();

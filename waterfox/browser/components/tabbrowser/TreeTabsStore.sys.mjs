@@ -765,7 +765,10 @@ export const TreeTabsStore = {
       specialStates.push("sticky");
     }
 
-    const { insertBefore, insertAfter } = this._getSiblingHints(tab);
+    const { insertBefore, insertAfter } = this._getSiblingHints(
+      tab,
+      options.siblingHints
+    );
 
     this._writeTabJSON(tab, "ancestors", ancestors);
     this._writeTabJSON(tab, "children", children);
@@ -1676,14 +1679,15 @@ export const TreeTabsStore = {
       return;
     }
 
+    const options = { siblingHints: new Map() };
     if (pending.fullWindowSave) {
       for (const tab of this._getWindowTabs(window)) {
-        this.saveTabState(tab);
+        this.saveTabState(tab, options);
       }
     } else {
       for (const tab of pending.tabs) {
         if (!tab?.closing) {
-          this.saveTabState(tab);
+          this.saveTabState(tab, options);
         }
       }
     }
@@ -1945,11 +1949,26 @@ export const TreeTabsStore = {
     return null;
   },
 
-  _getSiblingHints(tab) {
+  _getSiblingHints(tab, cache) {
+    if (cache?.has(tab)) {
+      const { before, after } = cache.get(tab);
+      return {
+        insertBefore: before ? this._toReference(before) : null,
+        insertAfter: after ? this._toReference(after) : null,
+      };
+    }
     const parent = lazy.TreeTabsService.getParent(tab);
     const siblings = parent
       ? lazy.TreeTabsService.getChildren(parent)
       : lazy.TreeTabsService.getRootTabs(this._getWindowForTab(tab));
+    if (cache) {
+      for (let index = 0; index < siblings.length; index += 1) {
+        cache.set(siblings[index], {
+          before: siblings[index + 1] ?? null,
+          after: siblings[index - 1] ?? null,
+        });
+      }
+    }
     const index = siblings.indexOf(tab);
     const insertBefore =
       index !== -1 && index + 1 < siblings.length
