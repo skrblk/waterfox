@@ -106,6 +106,9 @@ pref("browser.tabs.copyurl", true);
 pref("browser.tabs.copyurl.activetab", false);
 pref("browser.tabs.copyurl.shortcut", true);
 pref("browser.tabs.duplicateTab", true);
+pref("browser.tabs.contextMenu.anchorToTab", true);
+pref("browser.tabs.contextMenu.hideReloadOnActiveTab", true);
+pref("browser.tabs.contextMenu.showAskChat", false);
 pref("browser.tabs.pinnedIconOnly", true);
 pref("browser.tabs.italicizeUnread", false);
 

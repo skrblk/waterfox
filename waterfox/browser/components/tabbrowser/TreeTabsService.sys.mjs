@@ -606,6 +606,24 @@ export const TreeTabsService = {
     const opener = info.opener || info.openerTab || null;
     const current = info.currentTab || window?.gBrowser?.selectedTab || null;
 
+    if (info.treePlacement === "root-end") {
+      return { mode: 0, anchor: null };
+    }
+    if (info.treePlacement === "child") {
+      const anchor = info.anchor || opener || current;
+      if (anchor && !anchor.pinned) {
+        return { mode: 2, anchor };
+      }
+      return { mode: 0, anchor: null };
+    }
+    if (info.treePlacement === "next-sibling") {
+      const anchor = info.anchor || info.nextSiblingOf || opener || current;
+      if (anchor && !anchor.pinned) {
+        return { mode: 3, anchor };
+      }
+      return { mode: 0, anchor: null };
+    }
+
     if (info.duplicate && opener) {
       const mode = getIntPref(PREF_AUTO_ATTACH_DUPLICATED, -1);
       return mode >= 0

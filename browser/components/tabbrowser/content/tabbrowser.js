@@ -3258,15 +3258,19 @@
      *   New tab will be the `Tabbrowser.selectedTab` or the subject of a
      *   notification on the `browser-open-newtab-start` topic.
      */
-    addAdjacentNewTab(tab, { preserveGroupMembership = false } = {}) {
+    addAdjacentNewTab(
+      tab,
+      { preserveGroupMembership = false, treePlacement = null } = {}
+    ) {
       Services.obs.notifyObservers(
         {
           wrappedJSObject: new Promise(resolve => {
             const treeTabs = this.TreeTabsService;
+            const openInfo = treePlacement
+              ? { nextSiblingOf: tab, anchor: tab, treePlacement }
+              : { nextSiblingOf: tab };
             const treeAnchor = treeTabs.enabled
-              ? treeTabs.getTriggerStripAnchor(null, tab, {
-                  nextSiblingOf: tab,
-                })
+              ? treeTabs.getTriggerStripAnchor(null, tab, openInfo)
               : undefined;
             const tabIndex =
               treeAnchor === null
@@ -3278,16 +3282,97 @@
               tabGroup: tab.group,
               preserveGroupMembership: preserveGroupMembership && !!tab.group,
               focusUrlBar: true,
+              ...(treePlacement
+                ? { treePlacement, treeAnchorTab: tab }
+                : {}),
             });
             this.selectedTab = newTab;
             if (treeTabs.enabled) {
-              treeTabs.onTabOpened(newTab, { nextSiblingOf: tab });
+              treeTabs.onTabOpened(newTab, openInfo);
             }
             resolve(this.selectedBrowser);
           }),
         },
         "browser-open-newtab-start"
       );
+    }
+
+    /**
+     * Opens a new tab explicitly as a child of `tab` in vertical tree tabs.
+     *
+     * @param {MozTabbrowserTab} tab
+     * @param {object} [options]
+     * @returns {void}
+     */
+    addChildNewTab(tab, { preserveGroupMembership = false } = {}) {
+      Services.obs.notifyObservers(
+        {
+          wrappedJSObject: new Promise(resolve => {
+            const treeTabs = this.TreeTabsService;
+            const openInfo = {
+              anchor: tab,
+              treePlacement: "child",
+            };
+            const treeAnchor = treeTabs.enabled
+              ? treeTabs.getTriggerStripAnchor(tab, tab, openInfo)
+              : undefined;
+            const tabIndex =
+              treeAnchor === null
+                ? this.tabs.length
+                : (treeAnchor || tab)._tPos + 1;
+            const newTab = this.addTrustedTab(BROWSER_NEW_TAB_URL, {
+              tabIndex,
+              userContextId: tab.userContextId,
+              tabGroup: tab.group,
+              preserveGroupMembership: preserveGroupMembership && !!tab.group,
+              focusUrlBar: true,
+              treePlacement: "child",
+              treeAnchorTab: tab,
+            });
+            this.selectedTab = newTab;
+            if (treeTabs.enabled) {
+              treeTabs.onTabOpened(newTab, openInfo);
+            }
+            resolve(this.selectedBrowser);
+          }),
+        },
+        "browser-open-newtab-start"
+      );
+    }
+
+    /**
+     * Opens an independent, ungrouped root tab at the end of the tab strip.
+     *
+     * @param {object} [options]
+     * @returns {MozTabbrowserTab|null}
+     */
+    addNewTabAtEnd({
+      url = BROWSER_NEW_TAB_URL,
+      allowThirdPartyFixup = false,
+      inBackground = false,
+    } = {}) {
+      let createdTab = null;
+      Services.obs.notifyObservers(
+        {
+          wrappedJSObject: new Promise(resolve => {
+            createdTab = this.addTrustedTab(url, {
+              tabIndex: this.tabs.length,
+              tabGroup: null,
+              forceRootEnd: true,
+              treePlacement: "root-end",
+              allowThirdPartyFixup,
+              inBackground,
+              focusUrlBar: !inBackground && url === BROWSER_NEW_TAB_URL,
+            });
+            if (createdTab && !inBackground) {
+              this.selectedTab = createdTab;
+            }
+            resolve(createdTab?.linkedBrowser || this.selectedBrowser);
+          }),
+        },
+        "browser-open-newtab-start"
+      );
+      return createdTab;
     }
 
     /**
@@ -3358,7 +3443,10 @@
         focusUrlBar,
         forceNotRemote,
         forceAllowDataURI,
+        forceRootEnd = false,
         fromExternal,
+        treePlacement = null,
+        treeAnchorTab = null,
         inBackground = true,
         isCaptivePortalTab,
         elementIndex,
@@ -3491,6 +3579,9 @@
             loadedURIString: uriString,
             hasExplicitPolicyURL: Boolean(policyURL),
             fromExternal,
+            forceRootEnd,
+            treePlacement,
+            treeAnchorTab,
           });
         }
 
@@ -3580,11 +3671,16 @@
         const treeTabs = this.TreeTabsService;
         if (treeTabs.enabled) {
           treeTabs.onTabOpened(t, {
-            opener: t.openerTab,
+            opener: forceRootEnd ? null : t.openerTab,
             currentTab: this.selectedTab,
             url: uriString,
             fromExternal,
             bulk: bulkOrderedOpen,
+            ...(forceRootEnd
+              ? { treePlacement: "root-end" }
+              : treePlacement
+                ? { treePlacement, anchor: treeAnchorTab }
+                : {}),
           });
         }
 
@@ -4107,18 +4203,37 @@
      */
     ungroupTab(tab) {
       delete tab._initialGroupPolicyState;
-      if (!tab.group) {
+      const group = tab.group;
+      if (!group) {
         return;
       }
 
-      if (tab.group.noncontiguous) {
-        this.#handleTabMove(tab, () => tab.group._removeLogicalTab(tab));
+      if (group.noncontiguous) {
+        this.#handleTabMove(tab, () => group._removeLogicalTab(tab));
         return;
       }
 
-      this.#handleTabMove(tab, () =>
-        gBrowser.tabContainer.insertBefore(tab, tab.group.nextElementSibling)
-      );
+      const items = group.tabsAndSplitViews;
+      if (items.length <= 1 || items.at(-1) === tab) {
+        this.#handleTabMove(tab, () =>
+          gBrowser.tabContainer.insertBefore(tab, group.nextElementSibling)
+        );
+        return;
+      }
+
+      if (items[0] === tab) {
+        this.#handleTabMove(tab, () =>
+          gBrowser.tabContainer.insertBefore(tab, group)
+        );
+        return;
+      }
+
+      // Removing an interior tab from a contiguous group must not teleport it
+      // past the group: unwrap in place so every tab keeps its strip slot.
+      this.#handleTabMove(tab, () => {
+        group.noncontiguous = true;
+        group._removeLogicalTab(tab);
+      });
     }
 
     ungroupSplitView(splitView) {
@@ -4126,7 +4241,12 @@
         return;
       }
 
-      if (splitView.tabs[0].group?.noncontiguous) {
+      const group = splitView.tabs[0]?.group;
+      if (!group) {
+        return;
+      }
+
+      if (group.noncontiguous) {
         this.#handleTabMove(splitView, () => {
           for (const tab of splitView.tabs) {
             tab.group?._removeLogicalTab(tab);
@@ -4135,12 +4255,27 @@
         return;
       }
 
-      this.#handleTabMove(splitView, () =>
-        gBrowser.tabContainer.insertBefore(
-          splitView,
-          splitView.tabs[0].group.nextElementSibling
-        )
-      );
+      const items = group.tabsAndSplitViews;
+      if (items.length <= 1 || items.at(-1) === splitView) {
+        this.#handleTabMove(splitView, () =>
+          gBrowser.tabContainer.insertBefore(splitView, group.nextElementSibling)
+        );
+        return;
+      }
+
+      if (items[0] === splitView) {
+        this.#handleTabMove(splitView, () =>
+          gBrowser.tabContainer.insertBefore(splitView, group)
+        );
+        return;
+      }
+
+      this.#handleTabMove(splitView, () => {
+        group.noncontiguous = true;
+        for (const tab of splitView.tabs) {
+          group._removeLogicalTab(tab);
+        }
+      });
     }
 
     /**
@@ -5125,6 +5260,9 @@
         hasExplicitPolicyURL = false,
         fromExternal,
         skipGroupPolicy = false,
+        forceRootEnd = false,
+        treePlacement = null,
+        treeAnchorTab = null,
       } = {}
     ) {
       // If this new tab is owned by another, assert that relationship
@@ -5133,7 +5271,10 @@
       }
 
       // Ensure we have an index if one was not provided.
-      if (typeof elementIndex != "number" && typeof tabIndex != "number") {
+      if (forceRootEnd) {
+        elementIndex = Infinity;
+        tabGroup = null;
+      } else if (typeof elementIndex != "number" && typeof tabIndex != "number") {
         // Move the new tab after another tab if needed, to the end otherwise.
         elementIndex = Infinity;
         // Tree tabs place a new tab after the subtree it will join, so the
@@ -5150,7 +5291,13 @@
             treeAnchor = this.TreeTabsService.getNewTabAnchor(
               openerTab,
               this.selectedTab,
-              { url: uriString, fromExternal }
+              {
+                url: uriString,
+                fromExternal,
+                ...(treePlacement
+                  ? { treePlacement, anchor: treeAnchorTab }
+                  : {}),
+              }
             );
           }
         }
@@ -6690,7 +6837,29 @@
       } // Do nothing
 
       if (event.button == 1) {
-        BrowserCommands.openTab({ event });
+        if (
+          node?.id === "tabs-newtab-button" ||
+          node?.id === "vertical-tabs-newtab-button"
+        ) {
+          let url = BROWSER_NEW_TAB_URL;
+          let allowThirdPartyFixup = false;
+          if (
+            Services.prefs.getBoolPref("middlemouse.paste", false) &&
+            typeof gMiddleClickNewTabUsesPasteboard !== "undefined" &&
+            gMiddleClickNewTabUsesPasteboard &&
+            typeof readFromClipboard === "function"
+          ) {
+            let clipboard = readFromClipboard();
+            clipboard = UrlbarUtils.stripUnsafeProtocolOnPaste(clipboard).trim();
+            if (clipboard) {
+              url = clipboard;
+              allowThirdPartyFixup = true;
+            }
+          }
+          this.addNewTabAtEnd({ url, allowThirdPartyFixup });
+        } else {
+          BrowserCommands.openTab({ event });
+        }
         // Stop the propagation of the click event, to prevent the event from being
         // handled more than once.
         // E.g. see https://bugzilla.mozilla.org/show_bug.cgi?id=1657992#c4
@@ -8497,15 +8666,19 @@
      */
     duplicateTab(aTab, aRestoreTabImmediately, aOptions) {
       const treeTabs = this.TreeTabsService;
+      const treePlacement = aOptions?.treePlacement || null;
+      const openInfo = {
+        duplicate: true,
+        opener: aTab,
+        currentTab: aTab,
+        ...(treePlacement ? { treePlacement, anchor: aTab } : {}),
+      };
       if (
         treeTabs.enabled &&
         aTab.documentGlobal == window &&
         typeof aOptions?.tabIndex != "number"
       ) {
-        const anchor = treeTabs.getTriggerStripAnchor(aTab, aTab, {
-          duplicate: true,
-          opener: aTab,
-        });
+        const anchor = treeTabs.getTriggerStripAnchor(aTab, aTab, openInfo);
         if (anchor === null) {
           aOptions = { ...aOptions, tabIndex: this.tabs.length };
         } else if (anchor) {
@@ -8523,11 +8696,7 @@
         Glean.tabgroup.tabInteractions.duplicate.add();
       }
       if (newTab && treeTabs.enabled && aTab.documentGlobal == window) {
-        treeTabs.onTabOpened(newTab, {
-          opener: aTab,
-          currentTab: aTab,
-          duplicate: true,
-        });
+        treeTabs.onTabOpened(newTab, openInfo);
       }
       return newTab;
     }
@@ -11150,13 +11319,24 @@ var TabContextMenu = {
       menuItem.disabled = disabled;
     }
 
+    const treeTabsActive =
+      gBrowser.TreeTabsService?.isActive?.(window) && !this.contextTab.pinned;
+
+    let contextNewChildTabButton = document.getElementById(
+      "context_openNewChildTab"
+    );
+    if (contextNewChildTabButton) {
+      contextNewChildTabButton.hidden = !treeTabsActive;
+    }
     let contextNewTabButton = document.getElementById("context_openANewTab");
-    // update context menu item strings for vertical tabs
+    // update context menu item strings for vertical tree tabs vs horizontal
     document.l10n.setAttributes(
       contextNewTabButton,
-      gBrowser.tabContainer?.verticalMode
-        ? "tab-context-new-tab-open-vertical"
-        : "tab-context-new-tab-open"
+      treeTabsActive
+        ? "waterfox-tab-context-new-sibling-tab"
+        : gBrowser.tabContainer?.verticalMode
+          ? "tab-context-new-tab-open-vertical"
+          : "tab-context-new-tab-open"
     );
 
     // Session store
@@ -11398,10 +11578,24 @@ var TabContextMenu = {
       }
     }
 
-    // Only one of Reload_Tab/Reload_Selected_Tabs should be visible.
-    document.getElementById("context_reloadTab").hidden = this.multiselected;
+    // Context-adaptive Reload: hide top-level Reload on the active single tab
+    // (where F5 works), keeping it in More Actions ▸; keep top-level Reload for
+    // inactive background tabs and multi-selections.
+    const hideReloadOnActive =
+      !this.multiselected &&
+      this.contextTab === gBrowser.selectedTab &&
+      Services.prefs.getBoolPref(
+        "browser.tabs.contextMenu.hideReloadOnActiveTab",
+        true
+      );
+    document.getElementById("context_reloadTab").hidden =
+      this.multiselected || hideReloadOnActive;
     document.getElementById("context_reloadSelectedTabs").hidden =
       !this.multiselected;
+    let reloadTabMore = document.getElementById("context_reloadTabMore");
+    if (reloadTabMore) {
+      reloadTabMore.hidden = !hideReloadOnActive;
+    }
     let unloadTabItem = document.getElementById("context_unloadTab");
     if (gBrowser._unloadTabInContextMenu) {
       // linkedPanel is false if the tab is already unloaded
@@ -11446,11 +11640,16 @@ var TabContextMenu = {
     contextUnpinSelectedTabs.hidden =
       !this.contextTab.pinned || !this.multiselected;
 
-    // Build Ask Chat items
-    TabContextMenu.GenAI.buildTabMenu(
-      document.getElementById("context_askChat"),
-      this
-    );
+    // Build Ask Chat items only when explicitly opted in for the tab context menu
+    let askChatMenu = document.getElementById("context_askChat");
+    if (
+      askChatMenu &&
+      Services.prefs.getBoolPref("browser.tabs.contextMenu.showAskChat", false)
+    ) {
+      TabContextMenu.GenAI.buildTabMenu(askChatMenu, this);
+    } else if (askChatMenu) {
+      askChatMenu.hidden = true;
+    }
 
     // Move Tab items
     let contextMoveTabOptions = document.getElementById(
@@ -11513,15 +11712,41 @@ var TabContextMenu = {
       this.contextTab.hasAttribute("customizemode") ||
       this.contextTabs.length == gBrowser.openTabs.length;
 
-    // Only one of "Duplicate Tab"/"Duplicate Tabs" should be visible.
+    // Duplicate Tab / Duplicate Tabs: split into Child vs Sibling in active tree mode.
     let duplicateTabEnabled = Services.prefs.getBoolPref(
       "browser.tabs.duplicateTab",
       true
     );
-    document.getElementById("context_duplicateTab").hidden =
-      this.multiselected || !duplicateTabEnabled;
-    document.getElementById("context_duplicateTabs").hidden =
-      !this.multiselected || !duplicateTabEnabled;
+    let contextDuplicateTab = document.getElementById("context_duplicateTab");
+    let contextDuplicateTabs = document.getElementById("context_duplicateTabs");
+    let contextDuplicateTabAsChild = document.getElementById(
+      "context_duplicateTabAsChild"
+    );
+    let contextDuplicateTabsAsChild = document.getElementById(
+      "context_duplicateTabsAsChild"
+    );
+    contextDuplicateTab.hidden = this.multiselected || !duplicateTabEnabled;
+    contextDuplicateTabs.hidden = !this.multiselected || !duplicateTabEnabled;
+    if (contextDuplicateTabAsChild) {
+      contextDuplicateTabAsChild.hidden =
+        this.multiselected || !duplicateTabEnabled || !treeTabsActive;
+    }
+    if (contextDuplicateTabsAsChild) {
+      contextDuplicateTabsAsChild.hidden =
+        !this.multiselected || !duplicateTabEnabled || !treeTabsActive;
+    }
+    document.l10n.setAttributes(
+      contextDuplicateTab,
+      treeTabsActive
+        ? "waterfox-tab-context-duplicate-sibling"
+        : "duplicate-tab"
+    );
+    document.l10n.setAttributes(
+      contextDuplicateTabs,
+      treeTabsActive
+        ? "waterfox-tab-context-duplicate-selected-siblings"
+        : "duplicate-tabs"
+    );
 
     let closeTabsToTheStartItem = document.getElementById(
       "context_closeTabsToTheStart"
@@ -11583,7 +11808,8 @@ var TabContextMenu = {
     document.getElementById("context_closeTabOptions").disabled =
       closeTabsToTheStartItem.disabled &&
       closeTabsToTheEndItem.disabled &&
-      closeOtherTabsItem.disabled;
+      closeOtherTabsItem.disabled &&
+      closeDuplicateTabsItem.disabled;
 
     // Hide "Bookmark Tab…" for multiselection.
     // Update its state if visible.
@@ -11613,12 +11839,25 @@ var TabContextMenu = {
     let toggleMultiSelectMute = document.getElementById(
       "context_toggleMuteSelectedTabs"
     );
-
-    // Only one of mute_unmute_tab/mute_unmute_selected_tabs should be visible
-    toggleMute.hidden = this.multiselected;
-    toggleMultiSelectMute.hidden = !this.multiselected;
+    let toggleMuteMore = document.getElementById("context_toggleMuteTabMore");
 
     const isMuted = this.contextTab.hasAttribute("muted");
+    const hasAudioState =
+      isMuted || this.contextTab.hasAttribute("soundplaying");
+    const muteDemotedToMore = !this.multiselected && !hasAudioState && !!toggleMuteMore;
+
+    // Context-adaptive Mute: top-level when playing or muted (or multi-selected);
+    // tucked into More Actions ▸ when single silent tab.
+    toggleMute.hidden = this.multiselected || muteDemotedToMore;
+    toggleMultiSelectMute.hidden = !this.multiselected;
+    if (toggleMuteMore) {
+      toggleMuteMore.hidden = !muteDemotedToMore;
+      document.l10n.setAttributes(
+        toggleMuteMore,
+        isMuted ? "tabbrowser-context-unmute-tab" : "tabbrowser-context-mute-tab"
+      );
+    }
+
     document.l10n.setAttributes(
       toggleMute,
       isMuted ? "tabbrowser-context-unmute-tab" : "tabbrowser-context-mute-tab"
@@ -11724,6 +11963,24 @@ var TabContextMenu = {
         Glean.tabgroup.tabInteractions.duplicate.add();
       }
       gBrowser.moveTabTo(newTab, { tabIndex: newIndex++ });
+    }
+  },
+  duplicateTabWithPlacement(placement) {
+    const targets = this.multiselected ? [...this.contextTabs] : [this.contextTab];
+    const valid = targets.filter(tab => tab && !tab.closing);
+    if (!valid.length) {
+      return;
+    }
+    const single = valid.length === 1;
+    let lastCreated = null;
+    for (const tab of valid) {
+      lastCreated = gBrowser.duplicateTab(tab, true, {
+        inBackground: !single,
+        treePlacement: placement,
+      });
+    }
+    if (single && lastCreated) {
+      gBrowser.selectedTab = lastCreated;
     }
   },
   reopenInContainer(event) {

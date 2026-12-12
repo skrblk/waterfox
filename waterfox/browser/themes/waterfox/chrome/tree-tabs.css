@@ -818,3 +818,9 @@
   .tab-content[data-tree-counter]:not([data-tree-counter="0"])::before {
   content: none;
 }
+
+/* Prevent oversized tab context menus from spilling outside the viewport. */
+#tabContextMenu {
+  max-height: calc(100vh - 24px);
+}
+

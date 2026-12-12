@@ -2150,6 +2150,8 @@ function createTreeTabsController(window) {
       );
       this._newTabActionButton?.addEventListener("command", this);
       this._newTabActionButton?.addEventListener("popupshowing", this);
+      this._newTabCommandEl = document.getElementById("cmd_newNavigatorTab");
+      this._newTabCommandEl?.addEventListener("command", this, true);
 
       if (this._verticalTabsBox) {
         for (const type of ["dragenter", "dragover", "dragleave", "drop"]) {
@@ -2302,6 +2304,8 @@ function createTreeTabsController(window) {
       this._newTabActionButton?.removeEventListener("command", this);
       this._newTabActionButton?.removeEventListener("popupshowing", this);
       this._newTabActionButton = null;
+      this._newTabCommandEl?.removeEventListener("command", this, true);
+      this._newTabCommandEl = null;
       if (this._verticalTabsBox) {
         for (const type of ["dragenter", "dragover", "dragleave", "drop"]) {
           this._verticalTabsBox.removeEventListener(type, this);
@@ -2902,7 +2906,9 @@ function createTreeTabsController(window) {
           }
           break;
         case "command":
-          if (event.currentTarget == this._newTabActionButton) {
+          if (event.currentTarget == this._newTabCommandEl) {
+            this._handleStripNewTabButtonCommand(event);
+          } else if (event.currentTarget == this._newTabActionButton) {
             this._handleNewTabActionCommand(event);
           } else {
             this._handleTreeContextMenuCommand(event);
@@ -4525,20 +4531,67 @@ function createTreeTabsController(window) {
       });
     },
 
+    _handleStripNewTabButtonCommand(event) {
+      const src = event.sourceEvent;
+      if (src?.shiftKey || src?.ctrlKey || src?.metaKey || src?.altKey) {
+        return;
+      }
+      const fromStripBtn =
+        src?.target?.closest?.(
+          "#tabs-newtab-button, #vertical-tabs-newtab-button"
+        ) ||
+        (src?.type === "keydown" &&
+          document.activeElement?.closest?.(
+            "#tabs-newtab-button, #vertical-tabs-newtab-button"
+          ));
+      if (!fromStripBtn) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      window.gBrowser?.addNewTabAtEnd?.();
+    },
+
     _handleTabTwistyContextMenu(event) {
+      if (!this._isEnabled() || !this._tabContainer?.verticalMode) {
+        return;
+      }
+      if (event.target?.closest?.(".tab-tree-disclosure")) {
+        // .tab-tree-disclosure is a direct child of <tab>, so in vertical tabs its
+        // two-hop flattenedTreeParentNode is the <slot> inside #tabbrowser-arrowscrollbox's
+        // shadow root rather than an element under #vertical-tabs. Stop default-group
+        // bubbling at #tabbrowser-tabs so #sidebar-container's onSidebarPopupShowing
+        // does not call preventDefault() before <tab>'s system-group popup listener runs.
+        event.stopPropagation();
+      }
       if (
-        !this._isEnabled() ||
-        !this._tabContainer?.verticalMode ||
-        !event.target?.closest?.(".tab-tree-disclosure")
+        event.button !== 2 ||
+        !Services.prefs.getBoolPref("browser.tabs.contextMenu.anchorToTab", true)
       ) {
         return;
       }
-      // .tab-tree-disclosure is a direct child of <tab>, so in vertical tabs its
-      // two-hop flattenedTreeParentNode is the <slot> inside #tabbrowser-arrowscrollbox's
-      // shadow root rather than an element under #vertical-tabs. Stop default-group
-      // bubbling at #tabbrowser-tabs so #sidebar-container's onSidebarPopupShowing
-      // does not call preventDefault() before <tab>'s system-group popup listener runs.
+      const tab = event.target?.closest?.("tab.tabbrowser-tab");
+      if (!tab || !this._tabContextMenu) {
+        return;
+      }
+      // Anchor the popup flush against the inner edge of the vertical tab strip
+      // so right-side sidebars flare inward over the page instead of spilling off-monitor.
+      const tabRect = tab.getBoundingClientRect();
+      const isRightSidebar =
+        tabRect.left + tabRect.width / 2 > window.innerWidth / 2;
+      this._tabContextMenu.setAttribute("flip", "slide");
+      event.preventDefault();
       event.stopPropagation();
+      this._tabContextMenu.openPopup(
+        tab,
+        isRightSidebar ? "start_before" : "end_before",
+        0,
+        0,
+        true,
+        false,
+        event
+      );
     },
 
     _closeTreeTabs(tab) {
@@ -6542,10 +6595,22 @@ function createTreeTabsController(window) {
         this._getTreeContextMenuElements();
       const managedTopSeparators = [
         "context_tabStateSeparator",
+        "context_tabTreeSeparator",
         "context_tabIdentitySeparator",
         "context_tabOrganizeSeparator",
         "context_tabCloseSeparator",
       ];
+      const syncSubmenuVisibility = (menuId, popupId) => {
+        const menuEl = document.getElementById(menuId);
+        const popupEl = document.getElementById(popupId);
+        if (!menuEl || !popupEl) {
+          return;
+        }
+        this._normalizeMenuSeparators(popupEl);
+        menuEl.hidden = !Array.from(popupEl.children).some(
+          child => child.localName != "menuseparator" && !child.hidden
+        );
+      };
       if (!separator) {
         return;
       }
@@ -6562,6 +6627,11 @@ function createTreeTabsController(window) {
 
       if (!treeContextEnabled) {
         this._setTreeContextMenuHidden(true);
+        syncSubmenuVisibility("context_tabModeMenu", "context_tabModeMenuPopup");
+        syncSubmenuVisibility(
+          "context_moreTabActions",
+          "context_moreTabActionsPopup"
+        );
         this._normalizeMenuSeparators(
           this._tabContextMenu,
           managedTopSeparators
@@ -6749,11 +6819,64 @@ function createTreeTabsController(window) {
           contextCollapseAll.hidden &&
           contextExpandAll.hidden;
       }
+      syncSubmenuVisibility("context_tabModeMenu", "context_tabModeMenuPopup");
+      syncSubmenuVisibility(
+        "context_moreTabActions",
+        "context_moreTabActionsPopup"
+      );
       this._normalizeMenuSeparators(this._tabContextMenu, managedTopSeparators);
     },
 
     _handleTreeContextMenuCommand(event) {
       const target = event.target;
+      const cmdId = target?.id;
+      const ctxMenu = window.TabContextMenu;
+      const treeMenuActive =
+        this._isEnabled() &&
+        this._tabContainer?.verticalMode &&
+        !!ctxMenu?.contextTab &&
+        !ctxMenu.contextTab.pinned;
+      if (cmdId === "context_openNewChildTab" && ctxMenu?.contextTab) {
+        event.stopPropagation();
+        window.focus();
+        window.gBrowser.addChildNewTab(ctxMenu.contextTab);
+        return;
+      }
+      if (cmdId === "context_openANewTab" && treeMenuActive) {
+        event.stopPropagation();
+        window.focus();
+        window.gBrowser.addAdjacentNewTab(ctxMenu.contextTab, {
+          treePlacement: "next-sibling",
+        });
+        return;
+      }
+      if (
+        (cmdId === "context_duplicateTabAsChild" ||
+          cmdId === "context_duplicateTabsAsChild") &&
+        ctxMenu?.contextTab
+      ) {
+        event.stopPropagation();
+        ctxMenu.duplicateTabWithPlacement("child");
+        return;
+      }
+      if (
+        (cmdId === "context_duplicateTab" || cmdId === "context_duplicateTabs") &&
+        treeMenuActive
+      ) {
+        event.stopPropagation();
+        ctxMenu.duplicateTabWithPlacement("next-sibling");
+        return;
+      }
+      if (cmdId === "context_reloadTabMore" && ctxMenu?.contextTab) {
+        event.stopPropagation();
+        window.gBrowser.reloadTab(ctxMenu.contextTab);
+        return;
+      }
+      if (cmdId === "context_toggleMuteTabMore" && ctxMenu?.contextTab) {
+        event.stopPropagation();
+        ctxMenu.contextTab.toggleMuteAudio();
+        return;
+      }
       if (target?.dataset?.workspaceTarget || target?.dataset?.workspaceNew) {
         const movableTabs = this._getWorkspaceContextTabs();
         if (!movableTabs.length) {

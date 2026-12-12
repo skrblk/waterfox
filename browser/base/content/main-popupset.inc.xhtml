@@ -6,41 +6,80 @@
   <script src="chrome://browser/content/main-popupset.js" />
 
   <menupopup id="tabContextMenu">
+    <menuitem id="context_openNewChildTab" hidden="true" data-l10n-id="waterfox-tab-context-new-child-tab"/>
     <menuitem id="context_openANewTab" data-lazy-l10n-id="tab-context-new-tab-open"/>
+    <menuitem id="context_duplicateTabAsChild" hidden="true" data-l10n-id="waterfox-tab-context-duplicate-child"/>
+    <menuitem id="context_duplicateTabsAsChild" hidden="true" data-l10n-id="waterfox-tab-context-duplicate-selected-children"/>
+    <menuitem id="context_duplicateTab" data-lazy-l10n-id="duplicate-tab"/>
+    <menuitem id="context_duplicateTabs" data-lazy-l10n-id="duplicate-tabs"/>
     <menuitem id="context_reloadTab" data-lazy-l10n-id="reload-tab"/>
     <menuitem id="context_reloadSelectedTabs" data-lazy-l10n-id="reload-tabs" hidden="true"/>
     <menuitem id="context_playTab" data-lazy-l10n-id="tab-context-play-tab" hidden="true"/>
     <menuitem id="context_playSelectedTabs" data-lazy-l10n-id="tab-context-play-tabs" hidden="true"/>
     <menuitem id="context_toggleMuteTab" />
     <menuitem id="context_toggleMuteSelectedTabs" hidden="true"/>
-    <menuitem id="context_pinTab" data-lazy-l10n-id="pin-tab"/>
-    <menuitem id="context_unpinTab" data-lazy-l10n-id="unpin-tab" hidden="true"/>
-    <menuitem id="context_pinSelectedTabs" data-lazy-l10n-id="pin-selected-tabs" hidden="true"/>
-    <menuitem id="context_unpinSelectedTabs" data-lazy-l10n-id="unpin-selected-tabs" hidden="true"/>
-    <menuitem id="context_toggleSticky" hidden="true"
-              data-l10n-id="waterfox-tab-context-stick-to-edges"/>
     <menuitem id="context_unloadTab"
               data-lazy-l10n-id="tab-context-unload-n-tabs"
               data-l10n-args='{"tabCount": 1}'/>
-    <menuitem id="context_duplicateTab" data-lazy-l10n-id="duplicate-tab"/>
-    <menuitem id="context_duplicateTabs" data-lazy-l10n-id="duplicate-tabs"/>
     <menuseparator id="context_tabStateSeparator"/>
-    <menuitem id="context_renameTab" data-l10n-id="tab-controls-rename"/>
-    <menuitem id="context_resetTabTitle" data-l10n-id="tab-controls-reset-title" hidden="true"/>
-    <menuitem id="context_copyTabUrl" class="tabFeature"
-              data-lazy-l10n-id="copy-tab-link"
-              preference="browser.tabs.copyurl"/>
-    <menuitem id="context_copyAllTabUrls" class="tabFeature"
-              data-lazy-l10n-id="copy-all-urls"
-              preference="browser.tabs.copyallurls"/>
-    <menuitem id="context_bookmarkSelectedTabs"
+    <menuitem id="context_collapseTree"
               hidden="true"
-              data-lazy-l10n-id="bookmark-selected-tabs"/>
-    <menuitem id="context_bookmarkTab"
-              data-lazy-l10n-id="tab-context-bookmark-tab"/>
-    <menuitem id="context_addNote" hidden="true" data-lazy-l10n-id="tab-context-add-note" />
-    <menuitem id="context_editNote" hidden="true" data-lazy-l10n-id="tab-context-edit-note" />
-    <menuseparator id="context_tabIdentitySeparator"/>
+              data-l10n-id="waterfox-tab-context-collapse-tree"/>
+    <menuitem id="context_expandTree"
+              hidden="true"
+              data-l10n-id="waterfox-tab-context-expand-tree"/>
+    <menuitem id="context_unloadTree"
+              hidden="true"
+              data-l10n-id="waterfox-tab-context-unload-tree"/>
+    <menuitem id="context_outdentTree" hidden="true"
+              data-l10n-id="waterfox-tab-context-outdent-tree"/>
+    <menuitem id="context_indentTree" hidden="true"
+              data-l10n-id="waterfox-tab-context-indent-tree"/>
+    <menu id="context_treeTabMenu"
+          hidden="true"
+          data-l10n-id="waterfox-tab-context-tree-menu">
+      <menupopup id="context_treeTabMenuPopup">
+        <menuitem id="context_flattenTree" hidden="true"
+                  data-l10n-id="waterfox-tab-context-flatten-tree"/>
+        <menuitem id="context_groupTabsUnderNewGroupTab" hidden="true"
+                  data-l10n-id="waterfox-tab-context-group-under-new-group-tab"/>
+        <menuseparator id="context_treeTabStructureSeparator" hidden="true"/>
+        <menuitem id="context_collapseTreeRecursively"
+                  hidden="true"
+                  data-l10n-id="waterfox-tab-context-collapse-tree-recursively"/>
+        <menuitem id="context_expandTreeRecursively"
+                  hidden="true"
+                  data-l10n-id="waterfox-tab-context-expand-tree-recursively"/>
+        <menuitem id="context_collapseAll"
+                  hidden="true"
+                  data-l10n-id="waterfox-tab-context-collapse-all-trees"/>
+        <menuitem id="context_expandAll"
+                  hidden="true"
+                  data-l10n-id="waterfox-tab-context-expand-all-trees"/>
+        <menuseparator id="context_treeTabCommandsSeparator" hidden="true"/>
+        <menuitem id="context_reloadTree"
+                  hidden="true"
+                  data-l10n-id="waterfox-tab-context-reload-tree"/>
+        <menuitem id="context_toggleMuteTree"
+                  hidden="true"
+                  data-l10n-id="waterfox-tab-context-mute-tree"/>
+        <menuitem id="context_bookmarkTree"
+                  hidden="true"
+                  data-l10n-id="waterfox-tab-context-bookmark-tree"/>
+        <menuitem id="context_copyTreeLinks"
+                  hidden="true"
+                  data-l10n-id="waterfox-tab-context-copy-tree-links"/>
+        <menuitem id="context_copyDescendantsLinks"
+                  hidden="true"
+                  data-l10n-id="waterfox-tab-context-copy-descendants-links"/>
+      </menupopup>
+    </menu>
+    <menuseparator id="context_tabTreeSeparator"/>
+    <menu id="context_moveTabToWorkspace"
+          hidden="true"
+          data-l10n-id="tab-context-move-to-workspace">
+      <menupopup id="context_moveTabToWorkspacePopup"/>
+    </menu>
     <menuitem id="context_moveTabToNewGroup"
       data-lazy-l10n-id="tab-context-move-tab-to-new-group"
       data-l10n-args='{"tabCount": 1}'
@@ -80,63 +119,8 @@
     <menuitem id="context_reverseSplitView"
       data-lazy-l10n-id="tab-context-reverse-split-view"
       hidden="true"/>
-    <menu id="context_moveTabToWorkspace"
-          hidden="true"
-          data-l10n-id="tab-context-move-to-workspace">
-      <menupopup id="context_moveTabToWorkspacePopup"/>
-    </menu>
-    <menu id="context_treeTabMenu"
-          hidden="true"
-          data-l10n-id="waterfox-tab-context-tree-menu">
-      <menupopup id="context_treeTabMenuPopup">
-        <menuitem id="context_indentTree" hidden="true"
-                  data-l10n-id="waterfox-tab-context-indent-tree"/>
-        <menuitem id="context_outdentTree" hidden="true"
-                  data-l10n-id="waterfox-tab-context-outdent-tree"/>
-        <menuitem id="context_flattenTree" hidden="true"
-                  data-l10n-id="waterfox-tab-context-flatten-tree"/>
-        <menuitem id="context_groupTabsUnderNewGroupTab" hidden="true"
-                  data-l10n-id="waterfox-tab-context-group-under-new-group-tab"/>
-        <menuseparator id="context_treeTabStructureSeparator" hidden="true"/>
-        <menuitem id="context_collapseTree"
-                  hidden="true"
-                  data-l10n-id="waterfox-tab-context-collapse-tree"/>
-        <menuitem id="context_expandTree"
-                  hidden="true"
-                  data-l10n-id="waterfox-tab-context-expand-tree"/>
-        <menuitem id="context_collapseTreeRecursively"
-                  hidden="true"
-                  data-l10n-id="waterfox-tab-context-collapse-tree-recursively"/>
-        <menuitem id="context_expandTreeRecursively"
-                  hidden="true"
-                  data-l10n-id="waterfox-tab-context-expand-tree-recursively"/>
-        <menuitem id="context_collapseAll"
-                  hidden="true"
-                  data-l10n-id="waterfox-tab-context-collapse-all-trees"/>
-        <menuitem id="context_expandAll"
-                  hidden="true"
-                  data-l10n-id="waterfox-tab-context-expand-all-trees"/>
-        <menuseparator id="context_treeTabCommandsSeparator" hidden="true"/>
-        <menuitem id="context_reloadTree"
-                  hidden="true"
-                  data-l10n-id="waterfox-tab-context-reload-tree"/>
-        <menuitem id="context_toggleMuteTree"
-                  hidden="true"
-                  data-l10n-id="waterfox-tab-context-mute-tree"/>
-        <menuitem id="context_unloadTree"
-                  hidden="true"
-                  data-l10n-id="waterfox-tab-context-unload-tree"/>
-        <menuitem id="context_bookmarkTree"
-                  hidden="true"
-                  data-l10n-id="waterfox-tab-context-bookmark-tree"/>
-        <menuitem id="context_copyTreeLinks"
-                  hidden="true"
-                  data-l10n-id="waterfox-tab-context-copy-tree-links"/>
-        <menuitem id="context_copyDescendantsLinks"
-                  hidden="true"
-                  data-l10n-id="waterfox-tab-context-copy-descendants-links"/>
-      </menupopup>
-    </menu>
+    <menuitem id="context_toggleSticky" hidden="true"
+              data-l10n-id="waterfox-tab-context-stick-to-edges"/>
     <menu id="context_moveTabOptions"
           data-lazy-l10n-id="tab-context-move-tabs"
           data-l10n-args='{"tabCount": 1}'>
@@ -153,33 +137,65 @@
         <menuseparator id="moveTabSeparator" hidden="true"/>
       </menupopup>
     </menu>
-    <menuitem id="context_selectAllTabs" data-lazy-l10n-id="select-all-tabs"/>
     <menuseparator id="context_tabOrganizeSeparator"/>
-    <menu id="context_reopenInContainer"
-          data-lazy-l10n-id="tab-context-open-in-new-container-tab"
-          hidden="true">
-      <menupopup id="context_reopenInContainerPopupMenu"/>
+    <menuitem id="context_copyTabUrl" class="tabFeature"
+              data-lazy-l10n-id="copy-tab-link"
+              preference="browser.tabs.copyurl"/>
+    <menuitem id="context_renameTab" data-l10n-id="tab-controls-rename"/>
+    <menuitem id="context_resetTabTitle" data-l10n-id="tab-controls-reset-title" hidden="true"/>
+    <menu id="context_tabModeMenu"
+          data-l10n-id="waterfox-tab-context-container-isolation-menu">
+      <menupopup id="context_tabModeMenuPopup">
+        <menu id="context_reopenInContainer"
+              data-lazy-l10n-id="tab-context-open-in-new-container-tab"
+              hidden="true">
+          <menupopup id="context_reopenInContainerPopupMenu"/>
+        </menu>
+        <menuitem id="toggleTabPrivateState"
+                  data-lazy-l10n-id="private-tab"
+                  data-l10n-args='{"isPrivate": false}'/>
+        <menuitem id="context_isolateTab" data-l10n-id="tab-isolation-enter"/>
+        <menuitem id="context_leaveTabIsolation" data-l10n-id="tab-isolation-leave" hidden="true"/>
+        <menuitem id="context_copyLinkedTab" data-l10n-id="linked-tab-copy"/>
+        <menuitem id="context_linkSelectedTabs" data-l10n-id="linked-tab-consolidate" hidden="true"/>
+        <menuitem id="context_breakTabLink" data-l10n-id="linked-tab-break" hidden="true"/>
+      </menupopup>
     </menu>
-    <menuitem id="toggleTabPrivateState"
-              data-lazy-l10n-id="private-tab"
-              data-l10n-args='{"isPrivate": false}'/>
-    <menuitem id="context_isolateTab" data-l10n-id="tab-isolation-enter"/>
-    <menuitem id="context_leaveTabIsolation" data-l10n-id="tab-isolation-leave" hidden="true"/>
-    <menuitem id="context_copyLinkedTab" data-l10n-id="linked-tab-copy"/>
-    <menuitem id="context_linkSelectedTabs" data-l10n-id="linked-tab-consolidate" hidden="true"/>
-    <menuitem id="context_breakTabLink" data-l10n-id="linked-tab-break" hidden="true"/>
-    <menu id="context_askChat"/>
-    <menuitem id="context_shareSelectedTabs"
-          hidden="true"
-          data-lazy-l10n-id="tab-context-share-selected-tabs"/>
-    <menuseparator id="context_shareSelectedTabsSeparator" hidden="true"/>
-    <menu id="context_sendTabToDevice"
-          class="sync-ui-item"
-          data-lazy-l10n-id="tab-context-send-to-device"
-          data-l10n-args='{"tabCount": 1}'>
-      <menupopup id="context_sendTabToDevicePopupMenu" class="sync-ui-item"/>
+    <menu id="context_moreTabActions"
+          data-l10n-id="waterfox-tab-context-more-actions-menu">
+      <menupopup id="context_moreTabActionsPopup">
+        <menuitem id="context_reloadTabMore" data-lazy-l10n-id="reload-tab" hidden="true"/>
+        <menuitem id="context_toggleMuteTabMore" hidden="true"/>
+        <menuitem id="context_pinTab" data-lazy-l10n-id="pin-tab"/>
+        <menuitem id="context_unpinTab" data-lazy-l10n-id="unpin-tab" hidden="true"/>
+        <menuitem id="context_pinSelectedTabs" data-lazy-l10n-id="pin-selected-tabs" hidden="true"/>
+        <menuitem id="context_unpinSelectedTabs" data-lazy-l10n-id="unpin-selected-tabs" hidden="true"/>
+        <menuitem id="context_bookmarkSelectedTabs"
+                  hidden="true"
+                  data-lazy-l10n-id="bookmark-selected-tabs"/>
+        <menuitem id="context_bookmarkTab"
+                  data-lazy-l10n-id="tab-context-bookmark-tab"/>
+        <menuitem id="context_addNote" hidden="true" data-lazy-l10n-id="tab-context-add-note" />
+        <menuitem id="context_editNote" hidden="true" data-lazy-l10n-id="tab-context-edit-note" />
+        <menuitem id="context_copyAllTabUrls" class="tabFeature"
+                  data-lazy-l10n-id="copy-all-urls"
+                  preference="browser.tabs.copyallurls"/>
+        <menuitem id="context_selectAllTabs" data-lazy-l10n-id="select-all-tabs"/>
+        <menu id="context_askChat" hidden="true"/>
+        <menuitem id="context_shareSelectedTabs"
+                  hidden="true"
+                  data-lazy-l10n-id="tab-context-share-selected-tabs"/>
+        <menuseparator id="context_shareSelectedTabsSeparator" hidden="true"/>
+        <menu id="context_sendTabToDevice"
+              class="sync-ui-item"
+              data-lazy-l10n-id="tab-context-send-to-device"
+              data-l10n-args='{"tabCount": 1}'>
+          <menupopup id="context_sendTabToDevicePopupMenu" class="sync-ui-item"/>
+        </menu>
+        <menuseparator id="context_sendTabToDeviceSeparator" class="sync-ui-item" hidden="true"/>
+      </menupopup>
     </menu>
-    <menuseparator id="context_sendTabToDeviceSeparator" class="sync-ui-item"/>
+    <menuseparator id="context_tabIdentitySeparator" hidden="true"/>
     <menuseparator id="context_tabCloseSeparator"/>
     <menuitem id="context_closeTab"
               data-lazy-l10n-id="tab-context-close-n-tabs"
@@ -190,11 +206,11 @@
     <menuitem id="context_closeDescendants"
               hidden="true"
               data-l10n-id="waterfox-tab-context-close-descendants"/>
-    <menuitem id="context_closeDuplicateTabs"
-              data-lazy-l10n-id="tab-context-close-duplicate-tabs"/>
     <menu id="context_closeTabOptions"
           data-lazy-l10n-id="tab-context-close-multiple-tabs">
       <menupopup id="closeTabOptions">
+        <menuitem id="context_closeDuplicateTabs"
+                  data-lazy-l10n-id="tab-context-close-duplicate-tabs"/>
         <menuitem id="context_closeTabsToTheStart" data-lazy-l10n-id="close-tabs-to-the-start"/>
         <menuitem id="context_closeTabsToTheEnd" data-lazy-l10n-id="close-tabs-to-the-end"/>
         <menuitem id="context_closeOtherTabs" data-lazy-l10n-id="close-other-tabs"/>
