@@ -4083,7 +4083,11 @@
           this.removeTabs(members, options);
         }
         for (const g of groupsToRemove.reverse()) {
-          if (g.isConnected) {
+          if (
+            g.isConnected &&
+            !g.tabs.some(t => t.isConnected && !t.closing) &&
+            !(g.childGroups || []).some(cg => cg.isConnected)
+          ) {
             g.dispatchEvent(new CustomEvent("TabGroupRemoved", { bubbles: true }));
             g.remove();
             Services.obs.notifyObservers(g, "browser-tabgroup-removed-from-dom");
