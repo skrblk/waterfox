@@ -8,6 +8,7 @@ const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
   ContentSearch: "resource:///actors/ContentSearchParent.sys.mjs",
+  LinkedTabs: "resource:///modules/LinkedTabs.sys.mjs",
   ContextualIdentityService:
     "resource://gre/modules/ContextualIdentityService.sys.mjs",
   PlacesUIUtils: "moz-src:///browser/components/places/PlacesUIUtils.sys.mjs",
@@ -18,6 +19,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   StyleSheetUtils: "resource:///modules/StyleSheetUtils.sys.mjs",
   TabStateCache: "resource:///modules/sessionstore/TabStateCache.sys.mjs",
   TabStateFlusher: "resource:///modules/sessionstore/TabStateFlusher.sys.mjs",
+  TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
 });
 
 const CONTAINER_NAME = "Private";
@@ -34,6 +36,9 @@ const PLACES_ITEMS = [
 export const PrivateTab = {
   _initialized: false,
   _windows: new WeakSet(),
+  // Private tabs moved in from another window keep their live session;
+  // the restore cleanup in a new window must leave them alone.
+  _adoptedTabs: new WeakSet(),
   container: null,
 
   init() {
@@ -61,6 +66,7 @@ export const PrivateTab = {
 
     this._overrideContentSearch();
     Services.obs.addObserver(this, "domwindowclosed");
+    Services.obs.addObserver(this, "sessionstore-single-window-restored");
   },
 
   _ensureContainer() {
@@ -84,9 +90,23 @@ export const PrivateTab = {
     return this.container?.userContextId;
   },
 
+  ensureUserContextId() {
+    if (
+      !lazy.ContextualIdentityService.getPublicIdentityFromId(
+        this.container?.userContextId
+      )
+    ) {
+      this.container = this._ensureContainer();
+    }
+    return this.container.userContextId;
+  },
+
   isPrivate(tab) {
     return (
-      !!this.container && tab?.userContextId == this.container.userContextId
+      (!!this.container &&
+        tab?.userContextId == this.container.userContextId) ||
+      !!lazy.ContextualIdentityService.getTabIsolation(tab?.userContextId)
+        ?.privateTab
     );
   },
 
@@ -95,12 +115,17 @@ export const PrivateTab = {
       browser?.getAttribute?.("usercontextid") || "0",
       10
     );
-    return !!contextId && contextId == this.container?.userContextId;
+    return (
+      (!!contextId && contextId == this.container?.userContextId) ||
+      !!lazy.ContextualIdentityService.getTabIsolation(contextId)?.privateTab
+    );
   },
 
-  observe(_subject, topic) {
+  observe(subject, topic) {
     if (topic == "domwindowclosed" && !this._anyPrivateTabs()) {
       this.clearData();
+    } else if (topic == "sessionstore-single-window-restored") {
+      this._discardRestoredPrivateTabs(subject);
     }
   },
 
@@ -124,6 +149,13 @@ export const PrivateTab = {
       Services.clearData.deleteDataFromOriginAttributesPattern({
         userContextId: this.container.userContextId,
       });
+      for (const identity of lazy.ContextualIdentityService.getTabIsolations()) {
+        if (identity.privateTab) {
+          lazy.ContextualIdentityService.removeTabIsolation(
+            identity.userContextId
+          );
+        }
+      }
     } catch (error) {
       console.error("PrivateTab failed to clear container data:", error);
     }
@@ -178,6 +210,17 @@ export const PrivateTab = {
       }
     });
     tabContainer.addEventListener("TabClose", event => {
+      const adoptedBy = event.detail?.adoptedBy;
+      if (adoptedBy && this.isPrivate(event.target)) {
+        this._adoptedTabs.add(adoptedBy);
+        // The destination tab may receive its container ID after this event.
+        Services.tm.dispatchToMainThread(() => {
+          if (!this._anyPrivateTabs()) {
+            this.clearData();
+          }
+        });
+        return;
+      }
       if (this.isPrivate(event.target) && !this._anyPrivateTabs()) {
         this.clearData();
       }
@@ -195,7 +238,15 @@ export const PrivateTab = {
   },
 
   _discardRestoredPrivateTabs(win) {
-    const privateTabs = win.gBrowser.tabs.filter(tab => this.isPrivate(tab));
+    if (!win.gBrowser || lazy.PrivateBrowsingUtils.isWindowPrivate(win)) {
+      return;
+    }
+    const privateTabs = win.gBrowser.tabs.filter(
+      tab =>
+        this.isPrivate(tab) &&
+        !this._adoptedTabs.has(tab) &&
+        lazy.SessionStore.isTabRestoring(tab)
+    );
     if (!privateTabs.length) {
       return;
     }
@@ -204,6 +255,7 @@ export const PrivateTab = {
         win.BROWSER_NEW_TAB_URL,
         {
           skipAnimation: true,
+          userContextId: 0,
         }
       );
     }
@@ -214,7 +266,9 @@ export const PrivateTab = {
         skipSessionStore: true,
       });
     }
-    this.clearData();
+    if (!this._anyPrivateTabs()) {
+      this.clearData();
+    }
   },
 
   _markPrivateTab(tab) {
@@ -252,20 +306,65 @@ export const PrivateTab = {
       return null;
     }
     const { gBrowser, gURLBar } = win;
-    const targetContextId = this.isPrivate(tab)
-      ? 0
-      : this.container.userContextId;
-
-    await lazy.TabStateFlusher.flush(tab.linkedBrowser);
-    if (tab.closing) {
+    const targetPrivate = !this.isPrivate(tab);
+    if (lazy.LinkedTabs.isLinked(tab)) {
+      const replacements = await lazy.TabIsolation.changeLinkedPrivacy(
+        tab,
+        targetPrivate
+      );
+      return replacements.get(tab) || null;
+    }
+    const unchanged = () =>
+      tab.isConnected &&
+      !tab.closing &&
+      tab.documentGlobal == win &&
+      !lazy.LinkedTabs.isLinked(tab);
+    if (
+      !unchanged() ||
+      (await gBrowser.runBeforeUnloadForTabs([tab])) ||
+      !unchanged()
+    ) {
       return null;
     }
-    const state = JSON.parse(lazy.SessionStore.getTabState(tab));
+    const isolation = lazy.TabIsolation.getContext(tab);
+    const targetContextId = await lazy.TabIsolation.contextForPrivacy(
+      tab,
+      targetPrivate
+    );
+
+    if (!unchanged()) {
+      return null;
+    }
+    await lazy.TabStateFlusher.flush(tab.linkedBrowser);
+    if (!unchanged()) {
+      return null;
+    }
+    let state = JSON.parse(lazy.SessionStore.getTabState(tab));
+    const originalExtData = state.extData ? { ...state.extData } : null;
+    const treeSnapshot = gBrowser.TreeTabsService.snapshotSubtree(tab);
+    if (isolation) {
+      state = lazy.TabIsolation.sanitizeState(state, targetContextId);
+      state.extData ||= {};
+      if (!gBrowser.TreeTabsService.enabled && originalExtData) {
+        for (const [key, value] of Object.entries(originalExtData)) {
+          if (key.startsWith("treeTabs:")) {
+            state.extData[key] = value;
+          }
+        }
+      }
+      state.extData["waterfox-isolation-source-context"] = String(
+        lazy.ContextualIdentityService.getTabIsolation(targetContextId)
+          .originContextId
+      );
+    }
     if (targetContextId) {
       state.userContextId = targetContextId;
-      state.isPrivate = true;
     } else {
       delete state.userContextId;
+    }
+    if (targetPrivate) {
+      state.isPrivate = true;
+    } else {
       delete state.isPrivate;
     }
     delete state.pinned;
@@ -278,8 +377,9 @@ export const PrivateTab = {
       tabIndex: tab._tPos + 1,
       tabGroup: tab.group ?? undefined,
       skipLoad: true,
+      preserveGroupMembership: true,
     });
-    if (targetContextId) {
+    if (targetPrivate) {
       this._markPrivateTab(newTab);
     }
     lazy.SessionStore.setTabState(newTab, JSON.stringify(state));
@@ -292,16 +392,38 @@ export const PrivateTab = {
         gURLBar.focus();
       }
     }
-    gBrowser.removeTab(tab);
+    gBrowser.removeTab(tab, { skipPermitUnload: true });
+    if (treeSnapshot) {
+      const tabMap = new Map(gBrowser.tabs.map(item => [item, item]));
+      tabMap.set(tab, newTab);
+      gBrowser.TreeTabsService.restoreSubtreeSnapshot(treeSnapshot, tabMap);
+      gBrowser.TreeTabsStore.completeExternalRestore(win);
+    } else if (originalExtData) {
+      if (originalExtData["treeTabs:data-persistent-id"]) {
+        lazy.SessionStore.setCustomTabValue(
+          newTab,
+          "treeTabs:data-persistent-id",
+          originalExtData["treeTabs:data-persistent-id"]
+        );
+        gBrowser.TreeTabsStore.getTabGuid(newTab, { refresh: true });
+      }
+      gBrowser.TreeTabsStore.deferExternalRestore(win);
+    }
     return newTab;
   },
 
-  openNewPrivateTab(win) {
+  openNewPrivateTab(win, { userContextId } = {}) {
     if (!this.container || lazy.PrivateBrowsingUtils.isWindowPrivate(win)) {
       return null;
     }
+    const source = win.gBrowser.selectedTab;
+    if (userContextId == null && lazy.TabIsolation.isIsolated(source)) {
+      return lazy.TabIsolation.contextForPrivacy(source, true).then(contextId =>
+        this.openNewPrivateTab(win, { userContextId: contextId })
+      );
+    }
     const tab = win.gBrowser.addTrustedTab(win.BROWSER_NEW_TAB_URL, {
-      userContextId: this.container.userContextId,
+      userContextId: userContextId ?? this.ensureUserContextId(),
       focusUrlBar: true,
     });
     this._markPrivateTab(tab);
@@ -338,7 +460,6 @@ export const PrivateTab = {
     // browser.xhtml supplies it here.
     const linkItem = doc.getElementById("openLinkInPrivateTab");
     linkItem.setAttribute("data-l10n-id", "open-link-private");
-    linkItem.setAttribute("data-usercontextid", this.container.userContextId);
     const contentContext = doc.getElementById("contentAreaContextMenu");
     contentContext.addEventListener("popupshowing", event => {
       if (event.target != contentContext) {
@@ -347,8 +468,8 @@ export const PrivateTab = {
       const openInTab = doc.getElementById("context-openlinkintab");
       linkItem.hidden = !openInTab || openInTab.hidden;
     });
-    linkItem.addEventListener("command", event => {
-      win.gContextMenu?.openLinkInTab(event);
+    linkItem.addEventListener("command", () => {
+      this._openLinkPrivate(win);
     });
 
     // The Library window keeps these items hidden and untranslated;
@@ -389,7 +510,40 @@ export const PrivateTab = {
       );
   },
 
-  _openPlacesPrivate(win, mode) {
+  async _openLinkPrivate(win) {
+    const context = win.gContextMenu;
+    if (!context) {
+      return;
+    }
+    // Capture the source and navigation data before the menu closes while a
+    // new private isolation partition is being persisted.
+    const source = win.gBrowser.getTabForBrowser(context.browser);
+    const sourceContextId =
+      context.contentData?.userContextId ?? source?.userContextId ?? 0;
+    const url = context.linkURL;
+    const params = context._openLinkInParameters(
+      context._getGlobalHistoryOptions()
+    );
+    const userContextId = await lazy.TabIsolation.contextForPrivacy(
+      source,
+      true
+    );
+    if (userContextId != sourceContextId && params.referrerInfo) {
+      const referrerInfo = Cc["@mozilla.org/referrer-info;1"].createInstance(
+        Ci.nsIReferrerInfo
+      );
+      referrerInfo.init(
+        params.referrerInfo.referrerPolicy,
+        false,
+        params.referrerInfo.originalReferrer
+      );
+      params.referrerInfo = referrerInfo;
+    }
+    win.openLinkIn(url, "tab", { ...params, userContextId });
+  },
+
+  async _openPlacesPrivate(win, mode) {
+    const source = win.gBrowser.selectedTab;
     const popup = win.document.getElementById("placesContext");
     const view =
       popup.triggerNode && lazy.PlacesUIUtils.getViewForNode(popup.triggerNode);
@@ -411,8 +565,12 @@ export const PrivateTab = {
     if (!urls.length) {
       return;
     }
+    const userContextId = await lazy.TabIsolation.contextForPrivacy(
+      source,
+      true
+    );
     win.gBrowser.loadTabs(urls, {
-      userContextId: this.container.userContextId,
+      userContextId,
       inBackground: Services.prefs.getBoolPref(
         "browser.tabs.loadBookmarksInBackground",
         false

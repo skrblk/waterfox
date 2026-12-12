@@ -90,7 +90,7 @@ export class PageDataChild extends JSWindowActorChild {
       case "PageData:CheckLoaded":
         // The service just started in the parent. Check if this document is
         // already loaded.
-        if (this.document.readystate == "complete") {
+        if (this.document.readyState == "complete") {
           this.#deferReady();
         }
         break;
