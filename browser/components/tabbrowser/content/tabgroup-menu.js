@@ -35,6 +35,13 @@
       "green",
       "gray",
       "red",
+      "teal",
+      "indigo",
+      "magenta",
+      "coral",
+      "lime",
+      "brown",
+      "slate",
     ];
 
     static MESSAGE_IDS = {
@@ -47,6 +54,13 @@
       green: "tab-group-editor-color-selector2-green",
       gray: "tab-group-editor-color-selector2-gray",
       red: "tab-group-editor-color-selector2-red",
+      teal: "tab-group-editor-color-selector2-teal",
+      indigo: "tab-group-editor-color-selector2-indigo",
+      magenta: "tab-group-editor-color-selector2-magenta",
+      coral: "tab-group-editor-color-selector2-coral",
+      lime: "tab-group-editor-color-selector2-lime",
+      brown: "tab-group-editor-color-selector2-brown",
+      slate: "tab-group-editor-color-selector2-slate",
     };
 
     static AI_ICON = "chrome://global/skin/icons/highlights.svg";
@@ -85,6 +99,32 @@
           id="tabGroupEditor_moveGroupToNewWindow"
           class="subviewbutton"
           data-l10n-id="tab-group-editor-action-new-window">
+        </toolbarbutton>
+        <toolbarbutton
+          tabindex="0"
+          id="tabGroupEditor_moveGroupToWorkspace"
+          class="subviewbutton subviewbutton-nav"
+          label="Move Group to Workspace">
+        </toolbarbutton>
+        <toolbarbutton
+          tabindex="0"
+          id="tabGroupEditor_nestGroupIntoGroup"
+          class="subviewbutton subviewbutton-nav"
+          label="Put Group Into Group">
+        </toolbarbutton>
+        <toolbarbutton
+          tabindex="0"
+          id="tabGroupEditor_unnestGroup"
+          class="subviewbutton"
+          label="Unnest from Parent Group"
+          hidden="">
+        </toolbarbutton>
+        <toolbarbutton
+          tabindex="0"
+          id="tabGroupEditor_detachGroupFromTab"
+          class="subviewbutton"
+          label="Detach Group from Parent Tab"
+          hidden="">
         </toolbarbutton>
         <toolbarbutton
           tabindex="0"
@@ -248,6 +288,22 @@
 
             <toolbarseparator class="tab-group-edit-mode-only"/>
 
+            <html:div class="tab-group-properties">
+              <html:moz-checkbox id="group-properties-persistent" checked="" data-l10n-id="waterfox-group-properties-persistent" />
+              <html:p data-l10n-id="waterfox-group-properties-persistent-help" />
+              <html:moz-checkbox id="group-properties-scattered" data-l10n-id="group-properties-scattered" />
+              <html:p data-l10n-id="group-properties-scattered-help" />
+              <html:moz-checkbox id="group-properties-strict" data-l10n-id="group-properties-strict" />
+              <html:p data-l10n-id="group-properties-strict-help" />
+              <html:label for="group-properties-allow" data-l10n-id="group-properties-allow" />
+              <html:textarea id="group-properties-allow" rows="2" />
+              <html:label for="group-properties-block" data-l10n-id="group-properties-block" />
+              <html:textarea id="group-properties-block" rows="2" />
+              <html:p data-l10n-id="group-properties-pattern-help" />
+              <html:moz-button id="group-properties-apply" data-l10n-id="group-properties-apply" />
+              <html:p id="group-properties-error" role="alert" hidden="" data-l10n-id="group-properties-invalid" />
+            </html:div>
+
             ${this.editActions}
 
             <toolbarseparator id="tab-group-suggestions-separator" hidden="true"/>
@@ -345,6 +401,7 @@
     #suggestionsOptinContainer;
     #suggestionsOptin;
     #suggestionsRunToken;
+    #rulesDirty = false;
 
     constructor() {
       super();
@@ -400,6 +457,40 @@
       );
       this.#panel = this.querySelector("panel");
       this.#nameField = this.querySelector("#tab-group-name");
+      this.querySelector("#group-properties-persistent")?.addEventListener(
+        "change",
+        event => {
+          if (this.activeGroup) {
+            this.activeGroup.persistent = Boolean(event.target.checked);
+            if (!this.createMode) {
+              this.#maybeDisableOrHideSaveButton();
+            }
+          }
+        }
+      );
+      this.querySelector("#group-properties-scattered").addEventListener("change", event => {
+        if (this.createMode && this.activeGroup) {
+          this.activeGroup._pendingContiguousCreation = !event.target.checked;
+        } else if (this.activeGroup) {
+          this.activeGroup.noncontiguous = event.target.checked;
+        }
+      });
+      this.querySelector("#group-properties-strict").addEventListener("change", event => {
+        if (this.activeGroup) {
+          this.activeGroup.strict = event.target.checked;
+          this.activeGroup.dispatchEvent(new CustomEvent("TabGroupUpdate", { bubbles: true }));
+        }
+      });
+      const allowField = this.querySelector("#group-properties-allow");
+      const blockField = this.querySelector("#group-properties-block");
+      for (const field of [allowField, blockField]) {
+        field.addEventListener("input", () => {
+          this.#rulesDirty = true;
+        });
+      }
+      this.querySelector("#group-properties-apply").addEventListener("click", () => {
+        this.#applyPolicyRules();
+      });
       this.#panel.addEventListener("click", e => {
         if (e.target !== this.#nameField) {
           this.#nameField.blur();
@@ -429,6 +520,9 @@
       });
 
       this.#createButton.addEventListener("click", () => {
+        if (this.#rulesDirty && !this.#applyPolicyRules()) {
+          return;
+        }
         this.#handleMlTelemetry("save");
         this.close();
       });
@@ -462,6 +556,16 @@
         moveGroupToNewWindow: document.getElementById(
           "tabGroupEditor_moveGroupToNewWindow"
         ),
+        moveGroupToWorkspace: document.getElementById(
+          "tabGroupEditor_moveGroupToWorkspace"
+        ),
+        nestGroupIntoGroup: document.getElementById(
+          "tabGroupEditor_nestGroupIntoGroup"
+        ),
+        unnestGroup: document.getElementById("tabGroupEditor_unnestGroup"),
+        detachGroupFromTab: document.getElementById(
+          "tabGroupEditor_detachGroupFromTab"
+        ),
         copyAllLinks: document.getElementById("tabGroupEditor_copyAllLinks"),
         ungroupTabs: document.getElementById("tabGroupEditor_ungroupTabs"),
         saveAndCloseGroup: document.getElementById(
@@ -481,6 +585,32 @@
           gBrowser.replaceGroupWithWindow(this.activeGroup);
         }
       );
+
+      this.#commandButtons.moveGroupToWorkspace.addEventListener(
+        "command",
+        event => {
+          this.#openMoveGroupToWorkspacePopup(event.currentTarget);
+        }
+      );
+
+      this.#commandButtons.nestGroupIntoGroup.addEventListener(
+        "command",
+        event => {
+          this.#openNestGroupIntoGroupPopup(event.currentTarget);
+        }
+      );
+
+      this.#commandButtons.unnestGroup.addEventListener("command", () => {
+        if (this.activeGroup?.unnestFromParentGroup?.()) {
+          this.close();
+        }
+      });
+
+      this.#commandButtons.detachGroupFromTab.addEventListener("command", () => {
+        if (this.activeGroup?.detachFromParentTab?.()) {
+          this.close();
+        }
+      });
 
       this.#commandButtons.copyAllLinks.addEventListener("command", () => {
         let links = this.#getGroupLinks(this.activeGroup);
@@ -786,7 +916,23 @@
 
     set activeGroup(group = null) {
       this.#activeGroup = group;
+      this.#rulesDirty = false;
       this.#nameField.value = group ? group.label : "";
+      const persistentToggle = this.querySelector(
+        "#group-properties-persistent"
+      );
+      if (persistentToggle) {
+        persistentToggle.checked = group ? group.persistent !== false : true;
+      }
+      this.querySelector("#group-properties-scattered").checked = !!group?.noncontiguous && !group?._pendingContiguousCreation;
+      this.querySelector("#group-properties-strict").checked = !!group?.strict;
+      const allow = this.querySelector("#group-properties-allow");
+      const block = this.querySelector("#group-properties-block");
+      allow.value = group?.allowlist.join("\n") ?? "";
+      block.value = group?.blocklist.join("\n") ?? "";
+      allow.removeAttribute("aria-invalid");
+      block.removeAttribute("aria-invalid");
+      this.querySelector("#group-properties-error").hidden = true;
       this.#swatches.forEach(node => {
         if (group && node.value == group.color) {
           node.checked = true;
@@ -794,6 +940,113 @@
           node.checked = false;
         }
       });
+      this.#refreshHierarchyButtons(group);
+    }
+
+    #refreshHierarchyButtons(group) {
+      if (!this.#commandButtons) {
+        return;
+      }
+      const wsInfo = gBrowser.TreeTabsWorkspaces?.getWorkspaces?.(window);
+      this.#commandButtons.moveGroupToWorkspace.hidden = !wsInfo || !group;
+      const candidates = group
+        ? gBrowser.tabGroups.filter(
+            other =>
+              other !== group &&
+              other.visible &&
+              other !== group.parentGroup &&
+              !group.descendantGroups?.includes(other)
+          )
+        : [];
+      this.#commandButtons.nestGroupIntoGroup.hidden = !candidates.length;
+      this.#commandButtons.unnestGroup.hidden = !group?.parentGroup;
+      this.#commandButtons.detachGroupFromTab.hidden = !group?.parentTab;
+    }
+
+    #openMoveGroupToWorkspacePopup(anchor) {
+      const group = this.activeGroup;
+      const wsModule = gBrowser.TreeTabsWorkspaces;
+      const controller = wsModule?.getController?.(window);
+      if (!group || !controller?.enabled) {
+        return;
+      }
+      const popup = document.createXULElement("menupopup");
+      const allTabs = (group.allDescendantTabs || group.tabs).filter(
+        t => !t.pinned && !t.closing
+      );
+      const currentWsId = allTabs.length
+        ? controller.membership(allTabs[0])
+        : group.workspaceId || controller.state.active;
+
+      controller.state.workspaces.forEach(ws => {
+        const item = document.createXULElement("menuitem");
+        const labelText = controller.label(ws);
+        item.setAttribute(
+          "label",
+          ws.id === currentWsId ? `✓ ${labelText}` : `   ${labelText}`
+        );
+        if (ws.id === currentWsId) {
+          item.disabled = true;
+        } else {
+          item.addEventListener("command", () => {
+            controller.moveGroupToWorkspace(group, ws.id, {
+              switchToTarget: false,
+            });
+            this.close();
+          });
+        }
+        popup.append(item);
+      });
+      popup.append(document.createXULElement("menuseparator"));
+      const newWsItem = document.createXULElement("menuitem");
+      newWsItem.setAttribute("label", "+ New Workspace");
+      newWsItem.addEventListener("command", () => {
+        const tabsToMove = group.allDescendantTabs || group.tabs;
+        void controller.createWithTabs(tabsToMove, { switchToTarget: false });
+        this.close();
+      });
+      popup.append(newWsItem);
+      popup.addEventListener("popuphidden", () => popup.remove(), {
+        once: true,
+      });
+      document.getElementById("mainPopupSet").append(popup);
+      popup.openPopup(anchor, "after_start");
+    }
+
+    #openNestGroupIntoGroupPopup(anchor) {
+      const group = this.activeGroup;
+      if (!group) {
+        return;
+      }
+      const candidates = gBrowser.tabGroups.filter(
+        other =>
+          other !== group &&
+          other.visible &&
+          other !== group.parentGroup &&
+          !group.descendantGroups?.includes(other)
+      );
+      if (!candidates.length) {
+        return;
+      }
+      const popup = document.createXULElement("menupopup");
+      for (const target of candidates) {
+        const item = document.createXULElement("menuitem");
+        const indent = "  ".repeat(target.groupDepth || 0);
+        item.setAttribute(
+          "label",
+          `${indent}${target.label || target.defaultGroupName} (${target.color})`
+        );
+        item.addEventListener("command", () => {
+          group.nestIntoGroup(target);
+          this.close();
+        });
+        popup.append(item);
+      }
+      popup.addEventListener("popuphidden", () => popup.remove(), {
+        once: true,
+      });
+      document.getElementById("mainPopupSet").append(popup);
+      popup.openPopup(anchor, "after_start");
     }
 
     get nextUnusedColor() {
@@ -942,10 +1195,14 @@
       const saveAndCloseGroup = document.getElementById(
         "tabGroupEditor_saveAndCloseGroup"
       );
-      if (PrivateBrowsingUtils.isWindowPrivate(this.documentGlobal)) {
+      if (
+        PrivateBrowsingUtils.isWindowPrivate(this.documentGlobal) ||
+        this.activeGroup?.persistent === false
+      ) {
         saveAndCloseGroup.hidden = true;
         return;
       }
+      saveAndCloseGroup.hidden = false;
 
       let flushes = [];
       this.activeGroup.tabs.forEach(tab => {
@@ -984,9 +1241,59 @@
         !ContentSharingUtils.isEnabled;
     }
 
+    #applyPolicyRules({ silent = false } = {}) {
+      if (!this.activeGroup) {
+        return true;
+      }
+      const allow = this.querySelector("#group-properties-allow");
+      const block = this.querySelector("#group-properties-block");
+      const error = this.querySelector("#group-properties-error");
+      try {
+        const policy = gBrowser.TabGroupPolicy.normalize({
+          strict: this.activeGroup.strict,
+          allowlist: allow.value.split(/\r?\n/).filter(line => line.trim()),
+          blocklist: block.value.split(/\r?\n/).filter(line => line.trim()),
+        });
+        allow.removeAttribute("aria-invalid");
+        block.removeAttribute("aria-invalid");
+        Object.assign(this.activeGroup, policy);
+        allow.value = policy.allowlist.join("\n");
+        block.value = policy.blocklist.join("\n");
+        error.hidden = true;
+        this.#rulesDirty = false;
+        this.activeGroup.dispatchEvent(
+          new CustomEvent("TabGroupUpdate", { bubbles: true })
+        );
+        return true;
+      } catch (exception) {
+        this.#rulesDirty = true;
+        if (!silent) {
+          allow.removeAttribute("aria-invalid");
+          block.removeAttribute("aria-invalid");
+          error.hidden = false;
+          (exception.list == "blocklist" ? block : allow).setAttribute(
+            "aria-invalid",
+            "true"
+          );
+        }
+        return false;
+      }
+    }
+
     on_popuphidden() {
+      if (
+        this.activeGroup &&
+        this.#rulesDirty &&
+        (!this.createMode || this.#keepNewlyCreatedGroup)
+      ) {
+        this.#applyPolicyRules({ silent: true });
+      }
       if (this.createMode) {
         if (this.#keepNewlyCreatedGroup) {
+          if (this.activeGroup?._pendingContiguousCreation) {
+            this.activeGroup._pendingContiguousCreation = false;
+            this.activeGroup.noncontiguous = false;
+          }
           this.dispatchEvent(
             new CustomEvent("TabGroupCreateDone", { bubbles: true })
           );
@@ -1025,12 +1332,16 @@
           this.close(false);
           break;
         case KeyEvent.DOM_VK_RETURN:
-          // When focus is on a button, we need to let that handle the Enter key,
-          // which should ultimately close the panel as well.
+          // When focus is on a button or multiline rule textarea, let that
+          // control handle the Enter key directly.
           if (
             event.target.localName != "toolbarbutton" &&
-            event.target.localName != "moz-button"
+            event.target.localName != "moz-button" &&
+            event.target.localName != "textarea"
           ) {
+            if (this.#rulesDirty && !this.#applyPolicyRules()) {
+              return;
+            }
             this.close();
           }
           break;
@@ -1051,20 +1362,25 @@
     }
 
     async #handleNewTabInGroup() {
-      let lastTab = this.activeGroup?.tabs.at(-1);
+      const targetGroup = this.activeGroup;
+      let lastTab = targetGroup?.tabs.at(-1);
+      if (!lastTab) {
+        return;
+      }
       let onTabOpened = async aEvent => {
-        this.activeGroup?.addTabs([aEvent.target]);
+        targetGroup?.addTabs([aEvent.target]);
         this.close();
-        window.removeEventListener("TabOpen", onTabOpened);
       };
-      window.addEventListener("TabOpen", onTabOpened);
+      gBrowser.tabContainer.addEventListener("TabOpen", onTabOpened, {
+        once: true,
+      });
       // The tab group menu can be invoked on a window that isn't the OS-level
       // frontmost window (most reproducibly on macOS in a multi-monitor
       // setup). Raise the window so the new tab's focusUrlBar request can
       // actually land OS keyboard focus on the address bar. Bug 2039674
       // tracks routing this through URILoadingHelper instead.
       window.focus();
-      gBrowser.addAdjacentNewTab(lastTab);
+      gBrowser.addAdjacentNewTab(lastTab, { preserveGroupMembership: true });
     }
 
     /**
@@ -1074,7 +1390,7 @@
     #getGroupLinks(group) {
       let links = [];
       for (let tab of group.tabs) {
-        let browser = tab.linkedBrowser;
+        let browser = gBrowser.getTabContentBrowser(tab);
         let shareableURL = BrowserUtils.getShareableURL(browser.currentURI);
         if (shareableURL) {
           links.push({
@@ -1143,6 +1459,19 @@
       swatches.forEach(input => {
         input.disabled = state;
       });
+
+      for (const selector of [
+        "#group-properties-scattered",
+        "#group-properties-strict",
+        "#group-properties-allow",
+        "#group-properties-block",
+        "#group-properties-apply",
+      ]) {
+        const control = this.querySelector(selector);
+        if (control) {
+          control.disabled = state;
+        }
+      }
     }
 
     async #handleFirstDownloadAndSuggest() {

@@ -10,6 +10,28 @@ ChromeUtils.defineESModuleGetters(this, {
 var { ExtensionError } = ExtensionUtils;
 
 const spellColour = color => (color === "grey" ? "gray" : color);
+const STANDARD_COLORS = new Set([
+  "blue",
+  "purple",
+  "cyan",
+  "orange",
+  "yellow",
+  "pink",
+  "green",
+  "gray",
+  "red",
+]);
+const EXTENDED_COLORS = new Map([
+  ["teal", "cyan"],
+  ["indigo", "blue"],
+  ["magenta", "pink"],
+  ["coral", "red"],
+  ["lime", "green"],
+  ["brown", "orange"],
+  ["slate", "gray"],
+]);
+const standardColor = color =>
+  EXTENDED_COLORS.get(color) || (STANDARD_COLORS.has(color) ? color : "gray");
 
 /**
  * Validates whether the tab group can move to the specified index.
@@ -19,25 +41,42 @@ const spellColour = color => (color === "grey" ? "gray" : color);
  * @param {integer} tabIndex The desired position of the group in the window
  */
 function validateTabIndexForMove(group, window, tabIndex) {
-  if (group.documentGlobal === window) {
-    let group_tabs = group.tabs;
-    if (tabIndex > group_tabs[0]._tPos) {
-      // When group is moving to a higher index, we need to increase the
-      // index to account for the fact that the act of moving tab groups
-      // causes all following tabs to have a decreased index.
-      tabIndex += group_tabs.length;
+  let prevTab = null;
+  let nextTab = null;
+  if (group.documentGlobal === window && group.noncontiguous) {
+    let groupTabSet = new Set(group.tabs);
+    let nonMemberTabs = window.gBrowser.tabs.filter(
+      tab => !groupTabSet.has(tab)
+    );
+    let clamped = Math.min(Math.max(0, tabIndex), nonMemberTabs.length);
+    prevTab = clamped > 0 ? nonMemberTabs[clamped - 1] : null;
+    nextTab = nonMemberTabs[clamped] || null;
+  } else {
+    if (group.documentGlobal === window) {
+      let group_tabs = group.tabs;
+      if (tabIndex > group_tabs[0]._tPos) {
+        // When group is moving to a higher index, we need to increase the
+        // index to account for the fact that the act of moving tab groups
+        // causes all following tabs to have a decreased index.
+        tabIndex += group_tabs.length;
+      }
     }
-  }
-  tabIndex = Math.min(tabIndex, window.gBrowser.tabs.length);
+    tabIndex = Math.min(tabIndex, window.gBrowser.tabs.length);
 
-  let prevTab = tabIndex > 0 ? window.gBrowser.tabs.at(tabIndex - 1) : null;
-  let nextTab = window.gBrowser.tabs.at(tabIndex);
+    prevTab = tabIndex > 0 ? window.gBrowser.tabs.at(tabIndex - 1) : null;
+    nextTab = window.gBrowser.tabs.at(tabIndex);
+  }
   if (nextTab?.pinned) {
     throw new ExtensionError(
       "Cannot move the group to an index that is in the middle of pinned tabs."
     );
   }
-  if (prevTab && nextTab?.group && prevTab.group === nextTab.group) {
+  if (
+    prevTab &&
+    nextTab?.group &&
+    !nextTab.group.noncontiguous &&
+    prevTab.group === nextTab.group
+  ) {
     throw new ExtensionError(
       "Cannot move the group to an index that is in the middle of another group."
     );
@@ -61,7 +100,7 @@ this.tabGroups = class extends ExtensionAPIPersistent {
       .filter(
         group =>
           (collapsed == null || group.collapsed === collapsed) &&
-          (color == null || group.color === color) &&
+          (color == null || standardColor(group.color) === color) &&
           (title == null || glob.matches(group.name))
       );
   }
@@ -83,7 +122,10 @@ this.tabGroups = class extends ExtensionAPIPersistent {
     return {
       collapsed: !!group.collapsed,
       /** Internally we use "gray", but Chrome uses "grey" @see spellColour. */
-      color: group.color === "gray" ? "grey" : group.color,
+      color:
+        standardColor(group.color) === "gray"
+          ? "grey"
+          : standardColor(group.color),
       id: getExtTabGroupIdForInternalTabGroupId(group.id),
       title: group.name,
       windowId: windowTracker.getId(group.documentGlobal),
