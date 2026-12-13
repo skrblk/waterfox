@@ -78,6 +78,7 @@ add_task(function test_group_colors_are_compatible_with_sync() {
     ["hsl(205 80% 40%)", "cyan"],
     ["rebeccapurple", "purple"],
     ["#808080", "gray"],
+    ["rgb(256, 0, 0)", "gray"],
     ["unknown", "gray"],
   ];
   const tabGroups = cases.map(([color], index) => ({
