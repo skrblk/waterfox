@@ -1213,12 +1213,54 @@ class WorkspaceController {
 
   clearDragIndicators() {
     for (const el of this.row?.querySelectorAll(
-      "[data-drop-target], [data-drop-mirror], [data-reorder-position]"
+      "[data-drop-target], [data-reorder-position]"
     ) || []) {
       el.removeAttribute("data-drop-target");
-      el.removeAttribute("data-drop-mirror");
       el.removeAttribute("data-reorder-position");
     }
+  }
+
+  openDropTransferMenu(
+    event,
+    sourceController,
+    workspaceId,
+    { targetId = null, insertAfter = false } = {}
+  ) {
+    if (
+      !sourceController ||
+      sourceController === this ||
+      !compatible(sourceController, this) ||
+      !sourceController.item(workspaceId) ||
+      this.item(workspaceId)
+    ) {
+      return;
+    }
+    const document = this.window.document;
+    const popup = document.createXULElement("menupopup");
+    const addChoice = (l10nId, mirror) => {
+      const menuitem = document.createXULElement("menuitem");
+      document.l10n.setAttributes(menuitem, l10nId);
+      menuitem.addEventListener("command", () => {
+        if (
+          sourceController.transfer(workspaceId, this.window, { mirror }) &&
+          targetId &&
+          targetId != workspaceId &&
+          this.item(workspaceId)
+        ) {
+          this.reorderWorkspace(workspaceId, targetId, insertAfter);
+        }
+      });
+      popup.append(menuitem);
+    };
+    addChoice("waterfox-tree-workspace-drop-move", false);
+    addChoice("waterfox-tree-workspace-drop-mirror", true);
+    popup.addEventListener("popuphidden", e => {
+      if (e.target == popup) {
+        popup.remove();
+      }
+    });
+    document.getElementById("mainPopupSet").append(popup);
+    popup.openPopupAtScreen(event.screenX, event.screenY, true);
   }
 
   ensureRow() {
@@ -1265,10 +1307,8 @@ class WorkspaceController {
       ) {
         event.preventDefault();
         event.stopPropagation();
-        const wantsMirror = Boolean(event.ctrlKey || event.shiftKey);
-        event.dataTransfer.dropEffect = wantsMirror ? "link" : "move";
-        add.toggleAttribute("data-drop-mirror", wantsMirror);
-        add.toggleAttribute("data-drop-target", !wantsMirror);
+        event.dataTransfer.dropEffect = "move";
+        add.dataset.dropTarget = "true";
         return;
       }
       if (!this.getDraggedTabs(event).length) {
@@ -1281,11 +1321,9 @@ class WorkspaceController {
     });
     add.addEventListener("dragleave", () => {
       add.removeAttribute("data-drop-target");
-      add.removeAttribute("data-drop-mirror");
     });
     add.addEventListener("drop", event => {
       add.removeAttribute("data-drop-target");
-      add.removeAttribute("data-drop-mirror");
       const draggedWs = this.getDraggedWorkspaceInfo(event);
       if (
         draggedWs &&
@@ -1295,11 +1333,9 @@ class WorkspaceController {
       ) {
         event.preventDefault();
         event.stopPropagation();
-        const wantsMirror = Boolean(event.ctrlKey || event.shiftKey);
+        const { controller: srcCtrl, id: wsId } = draggedWs;
         draggingWorkspace = null;
-        draggedWs.controller.transfer(draggedWs.id, this.window, {
-          mirror: wantsMirror,
-        });
+        this.openDropTransferMenu(event, srcCtrl, wsId);
         return;
       }
       const draggedTabs = this.getDraggedTabs(event);
@@ -1438,7 +1474,7 @@ class WorkspaceController {
       this._draggingWorkspaceId = current.id;
       draggingWorkspace = { id: current.id, controller: this };
       event.dataTransfer.setData(WORKSPACE_DROP_TYPE, current.id);
-      event.dataTransfer.effectAllowed = "copyMoveLink";
+      event.dataTransfer.effectAllowed = "move";
     });
     button.addEventListener("dragend", () => {
       this._draggingWorkspaceId = null;
@@ -1462,7 +1498,6 @@ class WorkspaceController {
             const rect = button.getBoundingClientRect();
             const after = event.clientX >= rect.left + rect.width / 2;
             button.removeAttribute("data-drop-target");
-            button.removeAttribute("data-drop-mirror");
             button.dataset.reorderPosition = after ? "after" : "before";
           }
           return;
@@ -1470,13 +1505,11 @@ class WorkspaceController {
         if (compatible(draggedWs.controller, this) && !this.item(draggedWs.id)) {
           event.preventDefault();
           event.stopPropagation();
-          const wantsMirror = Boolean(event.ctrlKey || event.shiftKey);
-          event.dataTransfer.dropEffect = wantsMirror ? "link" : "move";
+          event.dataTransfer.dropEffect = "move";
           const rect = button.getBoundingClientRect();
           const after = event.clientX >= rect.left + rect.width / 2;
           button.dataset.reorderPosition = after ? "after" : "before";
-          button.toggleAttribute("data-drop-mirror", wantsMirror);
-          button.toggleAttribute("data-drop-target", !wantsMirror);
+          button.dataset.dropTarget = "true";
           return;
         }
       }
@@ -1485,13 +1518,11 @@ class WorkspaceController {
         event.stopPropagation();
         event.dataTransfer.dropEffect = "move";
         button.removeAttribute("data-reorder-position");
-        button.removeAttribute("data-drop-mirror");
         button.dataset.dropTarget = "true";
       }
     });
     button.addEventListener("dragleave", () => {
       button.removeAttribute("data-drop-target");
-      button.removeAttribute("data-drop-mirror");
       button.removeAttribute("data-reorder-position");
     });
     button.addEventListener("drop", event => {
@@ -1516,17 +1547,12 @@ class WorkspaceController {
         if (compatible(draggedWs.controller, this) && !this.item(draggedWs.id)) {
           event.preventDefault();
           event.stopPropagation();
-          const wantsMirror = Boolean(event.ctrlKey || event.shiftKey);
+          const { controller: srcCtrl, id: wsId } = draggedWs;
           draggingWorkspace = null;
-          if (
-            draggedWs.controller.transfer(draggedWs.id, this.window, {
-              mirror: wantsMirror,
-            }) &&
-            this.item(draggedWs.id) &&
-            draggedWs.id != current.id
-          ) {
-            this.reorderWorkspace(draggedWs.id, current.id, reorderPos == "after");
-          }
+          this.openDropTransferMenu(event, srcCtrl, wsId, {
+            targetId: current.id,
+            insertAfter: reorderPos == "after",
+          });
           return;
         }
       }
