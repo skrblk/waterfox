@@ -6564,13 +6564,9 @@ function createTreeTabsController(window) {
       }
       workspaceMenu.hidden = false;
       workspacePopup.replaceChildren();
-      const defaultName =
-        lazy.tabControlsL10n.formatValueSync(
-          "waterfox-tree-workspace-default-name"
-        ) || "Workspace 1";
       for (const ws of wsInfo.workspaces) {
         const item = document.createXULElement("menuitem");
-        const name = ws.id == "default" && !ws.name ? defaultName : ws.name;
+        const name = ws.name;
         item.setAttribute("label", `${name} (${ws.count})`);
         item.dataset.workspaceTarget = ws.id;
         if (ws.active) {

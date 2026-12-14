@@ -177,7 +177,10 @@ export const TabFeatures = {
           tab.hasAttribute("customizemode");
         const breakItem = doc.getElementById("context_breakTabLink");
         breakItem.hidden = !tabs.some(t => lazy.LinkedTabs.isLinked(t));
-        breakItem.disabled = tabs.some(t => t.hasAttribute("customizemode"));
+        // An entry in a shared tree needs its page in each view. Removing
+        // a view is an explicit action on the workspace menu.
+        breakItem.disabled = tabs.some(t => t.hasAttribute("customizemode") ||
+          lazy.LinkedTabs.isWorkspaceEntry(t));
         const consolidateItem = doc.getElementById("context_linkSelectedTabs");
         const linkedEntries = lazy.LinkedTabs.getEntries(tab);
         const canConsolidate =
@@ -185,6 +188,7 @@ export const TabFeatures = {
           tabs.every(
             t =>
               !t.hasAttribute("customizemode") &&
+              (linkedEntries.includes(t) || !lazy.LinkedTabs.isWorkspaceEntry(t)) &&
               t.userContextId == tab.userContextId
           ) &&
           !tabs.every(t => linkedEntries.includes(t));

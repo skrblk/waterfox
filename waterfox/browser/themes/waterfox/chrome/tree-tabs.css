@@ -180,12 +180,32 @@
   }
 }
 
+#waterfox-tree-workspaces .waterfox-tree-workspace[data-mirrored] {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--focus-outline-color, AccentColor) 48%, transparent);
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace[data-mirrored][aria-pressed="true"] {
+  box-shadow:
+    inset 0 -2px 0 var(--focus-outline-color, AccentColor),
+    inset 0 0 0 1px color-mix(in srgb, var(--focus-outline-color, AccentColor) 55%, transparent);
+}
+
 #waterfox-tree-workspaces :is(.waterfox-tree-workspace, .waterfox-tree-workspace-add)[data-drop-target="true"] {
   outline: 2px solid var(--focus-outline-color, AccentColor);
   outline-offset: -2px;
   background-color: color-mix(
     in srgb,
     var(--focus-outline-color, AccentColor) 14%,
+    transparent
+  );
+}
+
+#waterfox-tree-workspaces :is(.waterfox-tree-workspace, .waterfox-tree-workspace-add)[data-drop-mirror="true"] {
+  outline: 2px dashed var(--focus-outline-color, AccentColor);
+  outline-offset: -2px;
+  background-color: color-mix(
+    in srgb,
+    var(--focus-outline-color, AccentColor) 12%,
     transparent
   );
 }

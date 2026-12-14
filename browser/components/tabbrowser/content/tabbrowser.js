@@ -1661,7 +1661,7 @@
         wsInfo &&
         wsActive &&
         (wsInfo.workspaces.length > 1 || Boolean(wsActive.name))
-          ? `[${wsActive.name || `WS ${wsInfo.workspaces.indexOf(wsActive) + 1}`}]`
+          ? `[${wsActive.name || wsActive.id}]`
           : "";
       let titledContent =
         wsPrefix && contentTitle

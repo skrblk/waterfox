@@ -959,9 +959,9 @@
         ? controller.membership(allTabs[0])
         : group.workspaceId || controller.state.active;
 
-      controller.state.workspaces.forEach((ws, idx) => {
+      controller.state.workspaces.forEach(ws => {
         const item = document.createXULElement("menuitem");
-        const labelText = ws.name || `Workspace ${idx + 1}`;
+        const labelText = controller.label(ws);
         item.setAttribute(
           "label",
           ws.id === currentWsId ? `✓ ${labelText}` : `   ${labelText}`

@@ -60,7 +60,7 @@ add_task(async function test_workspace_menus_follow_restored_state() {
     );
     is(
       list.firstElementChild.getAttribute("label"),
-      "Restored workspace",
+      controller.label(menuItem),
       "The workspace button reflects the edited name"
     );
   } finally {
@@ -100,7 +100,7 @@ add_task(async function test_workspace_strip_lifecycle_and_groups() {
     is(win.gBrowser.tabs.length, 2, "Both workspaces retain their tabs");
 
     row
-      .querySelector('.waterfox-tree-workspace[data-workspace-id="default"]')
+      .querySelector(`.waterfox-tree-workspace[data-workspace-id="${controller.fallbackWorkspaceId()}"]`)
       .doCommand();
     await BrowserTestUtils.waitForCondition(
       () => win.gBrowser.selectedTab === original && other.hidden,
@@ -109,7 +109,7 @@ add_task(async function test_workspace_strip_lifecycle_and_groups() {
     ok(!original.hidden, "Original tab is visible again");
 
     const secondButton = row.querySelector(
-      '.waterfox-tree-workspace:not([data-workspace-id="default"])'
+      `.waterfox-tree-workspace:not([data-workspace-id="${controller.fallbackWorkspaceId()}"])`
     );
     const secondId = secondButton.dataset.workspaceId;
     SessionStore.setCustomTabValue(
@@ -119,7 +119,7 @@ add_task(async function test_workspace_strip_lifecycle_and_groups() {
     );
     secondButton.doCommand();
     row
-      .querySelector('.waterfox-tree-workspace[data-workspace-id="default"]')
+      .querySelector(`.waterfox-tree-workspace[data-workspace-id="${controller.fallbackWorkspaceId()}"]`)
       .doCommand();
     await BrowserTestUtils.waitForCondition(
       () => win.gBrowser.selectedTab !== original && original.hidden,
@@ -129,7 +129,7 @@ add_task(async function test_workspace_strip_lifecycle_and_groups() {
     // Merge second workspace back into default without closing tabs.
     const countBeforeMerge = win.gBrowser.tabs.length;
     ok(
-      controller.mergeWorkspace(secondId, "default"),
+      controller.mergeWorkspace(secondId, controller.fallbackWorkspaceId()),
       "Merged second workspace into default"
     );
     is(
@@ -146,7 +146,7 @@ add_task(async function test_workspace_strip_lifecycle_and_groups() {
     // Create another workspace and close it cleanly.
     await controller.create();
     const thirdButton = row.querySelector(
-      '.waterfox-tree-workspace:not([data-workspace-id="default"])'
+      `.waterfox-tree-workspace:not([data-workspace-id="${controller.fallbackWorkspaceId()}"])`
     );
     ok(thirdButton, "Created third workspace");
     const thirdId = thirdButton.dataset.workspaceId;
@@ -217,7 +217,7 @@ add_task(async function test_workspace_refresh_preserves_pinned_selection() {
     const secondTab = win.gBrowser.selectedTab;
     isnot(secondTab, pinned, "Creating a workspace selects its new tab");
     await BrowserTestUtils.switchTab(win.gBrowser, pinned);
-    controller.switchTo("default");
+    controller.switchTo(controller.fallbackWorkspaceId());
     is(
       win.gBrowser.selectedTab,
       ordinary,
@@ -366,7 +366,7 @@ add_task(async function test_workspace_moves_keep_split_panes_together() {
         }
         is(
           controller.membership(parent),
-          "default",
+          controller.fallbackWorkspaceId(),
           "The former ancestor stays behind"
         );
         is(
@@ -386,7 +386,7 @@ add_task(async function test_workspace_moves_keep_split_panes_together() {
         for (const tab of [primary, secondary, child]) {
           ok(!tab.hidden, "The destination reveals the complete split tree");
         }
-        controller.switchTo("default", parent);
+        controller.switchTo(controller.fallbackWorkspaceId(), parent);
         ok(primary.hidden && secondary.hidden, "Both panes hide again together");
       });
     }
@@ -416,7 +416,7 @@ add_task(async function test_new_workspace_accepts_a_split_drag_wrapper() {
       }
       is(
         controller.membership(parent),
-        "default",
+        controller.fallbackWorkspaceId(),
         "The former ancestor remains behind"
       );
       is(primary.splitview, split, "Workspace creation keeps the existing split");

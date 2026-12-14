@@ -41,7 +41,7 @@ add_task(async function test_moving_a_nested_group_member_keeps_its_workspace() 
     ok(controller.moveTabsToWorkspace([member], "target"), "Moved group member");
     is(controller.membership(member), "target", "The member stays moved");
     is(controller.membership(descendant), "target", "Nested members move too");
-    is(controller.membership(original), "default", "The old ancestor stays put");
+    is(controller.membership(original), controller.fallbackWorkspaceId(), "The old ancestor stays put");
     is(inner.parentGroup, null, "The old workspace cannot reclaim the child group");
     is(nested.parentGroup, inner, "Nesting within the moved group is preserved");
     ok(member.hidden && descendant.hidden, "Moved groups leave the source view");
@@ -69,10 +69,10 @@ add_task(async function test_moving_a_tab_owned_group_clears_only_the_old_owner(
     controller.moveTabsToWorkspace([member], "target");
     is(group.parentTabId, null, "Moving a member clears the unmoved group owner");
     is(browser.TreeTabsService.getParent(member), null, "The tree owner is cleared");
-    is(controller.membership(owner), "default", "The former owner stays put");
+    is(controller.membership(owner), controller.fallbackWorkspaceId(), "The former owner stays put");
     is(controller.membership(member), "target", "The member stays moved");
 
-    controller.moveTabsToWorkspace([member], "default");
+    controller.moveTabsToWorkspace([member], controller.fallbackWorkspaceId());
     ok(group.attachUnderTab(owner), "The group can be attached again");
     controller.moveTabsToWorkspace([owner], "target");
     is(group.parentTab, owner, "Moving the owner and group preserves ownership");
@@ -86,7 +86,7 @@ add_task(async function test_workspace_moves_keep_links_inside_the_destination()
     const parent = browser.selectedTab;
     const child = BrowserTestUtils.addTab(browser, "about:blank?child");
     browser.TreeTabsService.attachTab(child, parent);
-    controller.moveTabsToWorkspace([child], "default");
+    controller.moveTabsToWorkspace([child], controller.fallbackWorkspaceId());
     is(browser.TreeTabsService.getParent(child), parent, "Same-workspace moves keep parents");
 
     const outer = browser.addTabGroup([parent]);
@@ -100,7 +100,7 @@ add_task(async function test_workspace_moves_keep_links_inside_the_destination()
 
     const newcomer = BrowserTestUtils.addTab(browser, "about:blank?newcomer");
     const group = browser.addTabGroup([newcomer]);
-    controller.moveTabsToWorkspace([newcomer], "default");
+    controller.moveTabsToWorkspace([newcomer], controller.fallbackWorkspaceId());
     group.parentGroupId = outer.id;
     controller.moveTabsToWorkspace([newcomer], "target");
     is(group.parentGroup, outer, "An existing destination parent is retained");

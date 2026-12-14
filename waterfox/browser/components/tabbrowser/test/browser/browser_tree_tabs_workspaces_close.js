@@ -41,7 +41,7 @@ add_task(async function test_workspace_close_respects_unload_cancellation() {
       return true;
     };
     for (const active of [true, false]) {
-      controller.switchTo(active ? id : "default");
+      controller.switchTo(active ? id : controller.fallbackWorkspaceId());
       const stateBefore = SessionStore.getCustomWindowValue(
         win,
         "waterfox:tree-workspaces"
@@ -119,7 +119,7 @@ add_task(async function test_workspace_native_close_veto_keeps_survivors() {
           "Workspace tabs are registered"
         );
         if (!active) {
-          controller.switchTo("default");
+          controller.switchTo(controller.fallbackWorkspaceId());
         }
         protectedTabs.add(survivor);
         ok(
@@ -128,7 +128,7 @@ add_task(async function test_workspace_native_close_veto_keeps_survivors() {
         );
         ok(win.gBrowser.tabs.includes(survivor), "The refused tab remains open");
         is(controller.membership(survivor), id, "The survivor keeps its workspace");
-        is(controller.state.active, active ? id : "default");
+        is(controller.state.active, active ? id : controller.fallbackWorkspaceId());
         ok(
           JSON.parse(SessionStore.getCustomWindowValue(
             win,
@@ -191,7 +191,7 @@ add_task(async function test_workspace_close_revalidates_tabs_after_unload() {
         SessionStore.setCustomTabValue(
           change == "move-out" ? other : original,
           "waterfox:tree-workspace-id",
-          change == "move-out" ? "default" : id
+          change == "move-out" ? controller.fallbackWorkspaceId() : id
         );
         allowClose(false);
         ok(!(await pending), "A changed tab set cancels the stale close");
@@ -204,7 +204,7 @@ add_task(async function test_workspace_close_revalidates_tabs_after_unload() {
         }
         is(
           controller.membership(change == "move-out" ? other : original),
-          change == "move-out" ? "default" : id,
+          change == "move-out" ? controller.fallbackWorkspaceId() : id,
           "The concurrent workspace move is preserved"
         );
       } finally {

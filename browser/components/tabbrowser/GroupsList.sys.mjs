@@ -119,10 +119,10 @@ export class GroupsPanel {
     }
     const popup = this.doc.createXULElement("menupopup");
     popup.setAttribute("closemenu", "none");
-    wsInfo.workspaces.forEach((ws, idx) => {
+    wsInfo.workspaces.forEach(ws => {
       const item = this.doc.createXULElement("menuitem");
       item.setAttribute("closemenu", "none");
-      const labelText = ws.name || `Workspace ${idx + 1}`;
+      const labelText = ws.name || ws.id;
       item.setAttribute(
         "label",
         ws.active ? `Open in ${labelText} (Current)` : `Open in ${labelText}`

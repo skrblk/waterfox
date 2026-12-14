@@ -174,7 +174,7 @@ var gTabsPanel = {
         for (let idx = 0; idx < wsInfo.workspaces.length; idx++) {
           const ws = wsInfo.workspaces[idx];
           const item = document.createXULElement("menuitem");
-          const wsName = ws.name || `Workspace ${idx + 1}`;
+          const wsName = ws.name || ws.id;
           item.setAttribute(
             "label",
             ws.active ? `${wsName} (Current)` : wsName

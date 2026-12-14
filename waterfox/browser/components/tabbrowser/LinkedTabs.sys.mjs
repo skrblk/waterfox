@@ -50,6 +50,21 @@ export const LinkedTabs = {
     return this.getOwner(tab) != tab;
   },
 
+  getLinkId(tab) {
+    return this._tabs.get(tab)?.id || null;
+  },
+
+  findPeerInWindow(tab, targetWin) {
+    if (!tab || !targetWin) {
+      return null;
+    }
+    return (
+      this.getEntries(tab).find(
+        entry => entry != tab && entry.documentGlobal == targetWin
+      ) || null
+    );
+  },
+
   onWindowOpened(win) {
     if (this._windows.has(win)) {
       return;
@@ -60,6 +75,52 @@ export const LinkedTabs = {
       this._observingWindows = true;
     }
     win.addEventListener("activate", () => this.activate(win.gBrowser.selectedTab));
+    win.gBrowser.tabContainer.addEventListener("TabSelect", event => {
+      const prev = event.detail?.previousTab;
+      if (
+        prev &&
+        prev != event.target &&
+        !this._switching &&
+        prev.linkedPanel &&
+        !prev.hasAttribute("pending")
+      ) {
+        const prevGroup = this._tabs.get(prev);
+        if (prevGroup && prevGroup.owner == prev) {
+          const waitingPeer = [...prevGroup.entries].find(
+            entry =>
+              entry != prev &&
+              entry.isConnected &&
+              !entry.closing &&
+              entry.selected &&
+              entry.documentGlobal != win
+          );
+          if (waitingPeer) {
+            this.activate(waitingPeer);
+          }
+        }
+      }
+    });
+    win.addEventListener(
+      "unload",
+      () => {
+        for (const group of this._groups.values()) {
+          if (group.owner?.documentGlobal != win) {
+            continue;
+          }
+          const survivor = [...group.entries].find(
+            tab => tab.isConnected && !tab.closing && tab.documentGlobal != win
+          );
+          if (survivor) {
+            try {
+              this._transferOwnership(group.owner, survivor);
+            } catch (error) {
+              Cu.reportError(error);
+            }
+          }
+        }
+      },
+      { once: true }
+    );
     win.gBrowser.tabContainer.addEventListener("TabAttrModified", event => {
       const group = this._tabs.get(event.target);
       if (group?.owner == event.target && !this._syncing && !this._switching) {
@@ -128,12 +189,19 @@ export const LinkedTabs = {
     }
   },
 
-  copy(tab, { tabIndex, tabGroup } = {}) {
+  copy(tab, { tabIndex, tabGroup, targetWindow } = {}) {
     if (!tab?.isConnected || tab.closing) {
       return null;
     }
-    const browser = tab.documentGlobal.gBrowser;
     const owner = this.getOwner(tab);
+    const target = targetWindow || tab.documentGlobal;
+    if (!target.gBrowser || target.closed ||
+        target.gFissionBrowser != owner.documentGlobal.gFissionBrowser ||
+        lazy.PrivateBrowsingUtils.isWindowPrivate(target) !=
+          lazy.PrivateBrowsingUtils.isWindowPrivate(owner.documentGlobal)) {
+      return null;
+    }
+    const browser = target.gBrowser;
     let group = this._tabs.get(tab);
     if (!group) {
       group = { id: Services.uuid.generateUUID().toString(), owner, entries: new Set() };
@@ -148,9 +216,14 @@ export const LinkedTabs = {
       skipLoad: true,
       skipAnimation: true,
       tabIndex: tabIndex ?? (browser.TreeTabsService.getSubtreeEndAnchor(tab) || tab)._tPos + 1,
-      tabGroup: tabGroup ?? tab.group ?? undefined,
+      tabGroup: tabGroup ?? (targetWindow ? undefined : tab.group) ?? undefined,
+      ...(targetWindow ? { treePlacement: "root-end" } : {}),
     });
     if (!copy) {
+      return null;
+    }
+    if (copy.userContextId != owner.userContextId) {
+      browser.removeTab(copy, { skipSessionStore: true });
       return null;
     }
     this._register(copy, group);
@@ -158,7 +231,9 @@ export const LinkedTabs = {
     if (sourceContext) {
       lazy.SessionStore.setCustomTabValue(copy, "waterfox-isolation-source-context", sourceContext);
     }
-    browser.TreeTabsService.onTabOpened(copy, { opener: tab, currentTab: tab, duplicate: true });
+    if (!targetWindow) {
+      browser.TreeTabsService.onTabOpened(copy, { opener: tab, currentTab: tab, duplicate: true });
+    }
     this._sync(group);
     return copy;
   },
@@ -279,11 +354,15 @@ export const LinkedTabs = {
     return this.activate(survivor);
   },
 
+  isWorkspaceEntry(tab) {
+    return !!tab?.documentGlobal?.gBrowser?.TreeTabsWorkspaces?.isMirroredTab?.(tab);
+  },
+
   async unlink(tabs) {
     const targets = [...new Set(tabs)].filter(
       tab => tab?.isConnected && !tab.closing && this.isLinked(tab)
     );
-    if (!targets.length) {
+    if (!targets.length || targets.some(tab => this.isWorkspaceEntry(tab))) {
       return [];
     }
     const groups = new Set(targets.map(tab => this._tabs.get(tab)).filter(Boolean));
@@ -310,7 +389,7 @@ export const LinkedTabs = {
         continue;
       }
       entries = this.getEntries(owner);
-      if (entries.length < 2) {
+      if (entries.length < 2 || targets.some(tab => this.isWorkspaceEntry(tab))) {
         continue;
       }
       const baseState = JSON.parse(lazy.SessionStore.getTabState(group.owner));
@@ -417,6 +496,9 @@ export const LinkedTabs = {
     if (!toLink.length) {
       return true;
     }
+    if (toLink.some(tab => this.isWorkspaceEntry(tab))) {
+      return false;
+    }
     const byBrowser = new Map();
     for (const tab of toLink) {
       const gBrowser = tab.documentGlobal.gBrowser;
@@ -433,6 +515,7 @@ export const LinkedTabs = {
     if (
       !owner.isConnected ||
       owner.closing ||
+      toLink.some(tab => this.isWorkspaceEntry(tab)) ||
       this._tabs.get(anchor) != group ||
       this.getOwner(anchor) != owner
     ) {
@@ -643,6 +726,7 @@ export const LinkedTabs = {
     if (state.extData) {
       state.extData = { ...state.extData };
       delete state.extData[STATE_KEY];
+      delete state.extData["waterfox:workspace-node"];
     }
   },
 
