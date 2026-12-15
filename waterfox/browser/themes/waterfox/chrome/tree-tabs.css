@@ -190,6 +190,23 @@
     inset 0 0 0 1px color-mix(in srgb, var(--focus-outline-color, AccentColor) 55%, transparent);
 }
 
+#waterfox-tree-workspaces .waterfox-tree-workspace[data-muted] {
+  opacity: 0.88;
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace[data-offline] {
+  background-color: color-mix(in srgb, #d97706 14%, transparent);
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace[data-agents-banned] {
+  outline: 1px dashed color-mix(in srgb, #dc2626 62%, transparent);
+  outline-offset: -1px;
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace[data-offline][data-agents-banned] {
+  background-color: color-mix(in srgb, #dc2626 12%, transparent);
+}
+
 #waterfox-tree-workspaces :is(.waterfox-tree-workspace, .waterfox-tree-workspace-add)[data-drop-target="true"] {
   outline: 2px solid var(--focus-outline-color, AccentColor);
   outline-offset: -2px;

@@ -426,3 +426,53 @@ add_task(async function test_new_workspace_accepts_a_split_drag_wrapper() {
     await disableTreeTabs();
   }
 });
+
+add_task(async function test_workspace_recursive_collapse_mute_and_offline() {
+  await enableTreeTabs();
+  try {
+    const controller = TreeTabsWorkspaces.getController(window);
+    const service = gBrowser.TreeTabsService;
+    const wsId = await controller.create({ switchToTarget: true });
+    const root = gBrowser.selectedTab;
+    const child = BrowserTestUtils.addTab(gBrowser, "about:blank");
+    const grandchild = BrowserTestUtils.addTab(gBrowser, "about:blank");
+    service.attachTab(child, root);
+    service.attachTab(grandchild, child);
+
+    const collapsed = TreeTabsWorkspaces.collapseWorkspaceTabsRecursively(
+      window,
+      wsId
+    );
+    is(collapsed, 2, "Recursive collapse folds both root and nested parent");
+    ok(service.isCollapsed(root), "Root parent is collapsed");
+    ok(service.isCollapsed(child), "Nested parent is collapsed");
+
+    ok(TreeTabsWorkspaces.setWorkspaceMuted(window, wsId, true), "Workspace muted");
+    ok(root.hasAttribute("muted"), "Loaded workspace tab is muted");
+    ok(TreeTabsWorkspaces.setWorkspaceMuted(window, wsId, false), "Workspace unmuted");
+    ok(!root.hasAttribute("muted"), "Workspace tab is unmuted");
+
+    ok(
+      TreeTabsWorkspaces.setWorkspaceOffline(window, wsId, true),
+      "Workspace disconnected from internet"
+    );
+    is(
+      root.linkedBrowser.browsingContext.forceOffline,
+      true,
+      "Loaded workspace tab browsingContext.forceOffline is true"
+    );
+    ok(
+      TreeTabsWorkspaces.setWorkspaceOffline(window, wsId, false),
+      "Workspace reconnected to internet"
+    );
+    is(
+      root.linkedBrowser.browsingContext.forceOffline,
+      false,
+      "Loaded workspace tab browsingContext.forceOffline resets to false"
+    );
+
+    await controller.closeWorkspace(wsId, { confirm: false });
+  } finally {
+    await disableTreeTabs();
+  }
+});

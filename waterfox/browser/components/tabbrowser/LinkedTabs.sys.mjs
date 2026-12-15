@@ -127,6 +127,13 @@ export const LinkedTabs = {
         this._sync(group);
       }
     });
+    win.gBrowser.tabContainer.addEventListener("TabBrowserInserted", event => {
+      const tab = event.target;
+      const group = this._tabs.get(tab);
+      if (group && group.owner != tab && !this._switching) {
+        this._updatePlaceholder(tab, group.owner);
+      }
+    });
     win.gBrowser.tabContainer.addEventListener("TabClose", event => {
       if (event.detail?.adoptedBy) {
         this.onAdopted(event.target, event.detail.adoptedBy);
@@ -211,8 +218,8 @@ export const LinkedTabs = {
     const copy = browser.addTrustedTab("about:blank", {
       userContextId: owner.userContextId,
       policyURL: owner.linkedBrowser.currentURI.spec,
-      preferredRemoteType: owner.linkedBrowser.remoteType,
-      initialBrowsingContextGroupId: owner.linkedBrowser.browsingContext?.group.id,
+      createLazyBrowser: true,
+      skipSessionStoreInit: true,
       skipLoad: true,
       skipAnimation: true,
       tabIndex: tabIndex ?? (browser.TreeTabsService.getSubtreeEndAnchor(tab) || tab)._tPos + 1,
@@ -254,21 +261,53 @@ export const LinkedTabs = {
         tab.documentGlobal.gFissionBrowser != owner.documentGlobal.gFissionBrowser) {
       return false;
     }
-    if (owner.hasAttribute("pending") || lazy.SessionStore.isTabRestoring(owner)) {
+    if (
+      owner.hasAttribute("pending") ||
+      !owner.linkedPanel ||
+      lazy.SessionStore.isTabRestoring(owner)
+    ) {
       group.pendingActivation = tab;
       lazy.SessionStore.restoreLinkedTabContent(owner);
-      this._sync(group);
-      return false;
+      if (
+        owner.hasAttribute("pending") ||
+        !owner.linkedPanel ||
+        lazy.SessionStore.isTabRestoring(owner)
+      ) {
+        this._sync(group);
+        return false;
+      }
+      if (group.pendingActivation == tab) {
+        delete group.pendingActivation;
+      }
     }
     const targetBrowser = tab.documentGlobal.gBrowser;
     const sourceBrowser = owner.documentGlobal.gBrowser;
     const liveContext = owner.linkedBrowser.browsingContext;
     this._switching = true;
     try {
+      if (!tab.linkedPanel) {
+        const b = tab.linkedBrowser;
+        const ownerRemote = owner.linkedBrowser.remoteType;
+        if (ownerRemote) {
+          b.setAttribute("remoteType", ownerRemote);
+          b.setAttribute("remote", "true");
+        } else {
+          b.removeAttribute("remoteType");
+          b.removeAttribute("remote");
+        }
+        const bcGroupId = owner.linkedBrowser.browsingContext?.group?.id;
+        if (bcGroupId) {
+          b.setAttribute("initialBrowsingContextGroupId", bcGroupId);
+        } else {
+          b.removeAttribute("initialBrowsingContextGroupId");
+        }
+      }
       targetBrowser._insertBrowser(tab);
-      targetBrowser.updateBrowserRemoteness(tab.linkedBrowser, {
-        remoteType: owner.linkedBrowser.remoteType,
-      });
+      if (tab.linkedBrowser.remoteType != owner.linkedBrowser.remoteType) {
+        targetBrowser.updateBrowserRemoteness(tab.linkedBrowser, {
+          remoteType: owner.linkedBrowser.remoteType,
+        });
+      }
       targetBrowser.swapBrowsers(tab, owner);
       if (tab.linkedBrowser.browsingContext != liveContext) {
         throw new Error("The linked page could not be transferred");
@@ -380,6 +419,7 @@ export const LinkedTabs = {
         continue;
       }
       if (
+        owner.linkedPanel &&
         owner.linkedBrowser?.isConnected &&
         !owner.hasAttribute("pending")
       ) {
@@ -403,9 +443,11 @@ export const LinkedTabs = {
         lazy.SessionStore.deleteCustomTabValue(tab, STATE_KEY);
         tab.removeAttribute("waterfox-linked-tab");
         tab.removeAttribute("waterfox-linked-active");
-        tab.linkedBrowser?.parentNode
-          ?.querySelector(".linked-tab-placeholder")
-          ?.remove();
+        if (tab.linkedPanel) {
+          tab.linkedBrowser?.parentNode
+            ?.querySelector(".linked-tab-placeholder")
+            ?.remove();
+        }
       };
 
       const buildCopyState = ownState => {
@@ -555,7 +597,7 @@ export const LinkedTabs = {
       }
       const prevState = JSON.parse(lazy.SessionStore.getTabState(tab));
       const tabBrowser = tab.documentGlobal.gBrowser;
-      if (tab.linkedBrowser?.isConnected) {
+      if (tab.linkedPanel && tab.linkedBrowser?.isConnected) {
         tabBrowser.resetBrowserSharing(tab.linkedBrowser);
         tab.documentGlobal.webrtcUI?.forgetStreamsFromBrowserContext(
           tab.linkedBrowser.browsingContext
@@ -771,6 +813,9 @@ export const LinkedTabs = {
   },
 
   _updatePlaceholder(tab, owner) {
+    if (!tab?.linkedPanel) {
+      return;
+    }
     const browser = tab.linkedBrowser;
     if (!browser?.isConnected) {
       return;
