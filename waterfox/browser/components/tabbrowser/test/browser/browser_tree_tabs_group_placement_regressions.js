@@ -228,9 +228,16 @@ add_task(async function test_child_opened_across_native_group_boundary() {
         "Children of the original opener"
       );
       is(getTreeParent(grandchild), last, "The nested branch is preserved");
-      is(group.noncontiguous, noncontiguous, "Opening keeps the group mode");
-      const predecessor = noncontiguous ? grandchild : nextRoot;
-      is(newest._tPos, predecessor._tPos + 1, "Child uses the next free slot");
+      is(
+        group.noncontiguous,
+        true,
+        "An interior ungrouped child unwraps a contiguous group in place"
+      );
+      is(
+        newest._tPos,
+        grandchild._tPos + 1,
+        "Child lands immediately after its opener's subtree without jumping past the group"
+      );
       is(
         openChild(grandchild).group,
         group,

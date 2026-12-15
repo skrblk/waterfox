@@ -854,9 +854,12 @@ export const TreeTabsService = {
     }
     const autoAttach = getIntPref(PREF_AUTO_ATTACH, 1);
     let base = null;
+    let useLocalContiguous = false;
     if (autoAttach === 1) {
       base = opener && !opener.pinned ? opener : null;
-      if (!base && !opener) {
+      if (base) {
+        useLocalContiguous = true;
+      } else if (!opener) {
         base = this._getSameSiteBase(
           { ...info, currentTab },
           this._getWindowForTab(currentTab)
@@ -876,7 +879,9 @@ export const TreeTabsService = {
     if (this._wouldExceedMaxDepth(state, base, null)) {
       return null;
     }
-    return this.getSubtreeEndAnchor(base);
+    return useLocalContiguous
+      ? this.getLocalSubtreeEndAnchor(base)
+      : this.getSubtreeEndAnchor(base);
   },
 
   // A tab opened from a pinned tab stays a root but is grouped at the top of
@@ -973,6 +978,185 @@ export const TreeTabsService = {
       }
     }
     return anchor;
+  },
+
+  // The last physical descendant in `base`'s local contiguous subtree run.
+  // Counts folded descendants, split-view panes, and grouped descendants,
+  // skips closing / natively-hidden / inactive-workspace tabs, and stops
+  // before the first unrelated tab so a previously separated descendant cannot
+  // pull newly opened children across an existing gap.
+  getLocalSubtreeEndAnchor(base) {
+    const window = this._getWindowForTab(base);
+    if (!base || !this.isActive(window)) {
+      return null;
+    }
+    const { state } = this._getStateForTab(base);
+    if (!state) {
+      return null;
+    }
+    const tabs = window?.gBrowser?.tabs;
+    const baseEnd = base.splitview?.tabs?.at(-1) || base;
+    if (!tabs || !Number.isInteger(baseEnd._tPos)) {
+      return this.getSubtreeEndAnchor(base);
+    }
+    const descendants = this._getDescendantsFromState(state, base);
+    if (!descendants.length) {
+      return base;
+    }
+    const descendantSet = new Set(descendants);
+    let anchor = base;
+    for (let i = baseEnd._tPos + 1; i < tabs.length; i += 1) {
+      const candidate = tabs[i];
+      if (
+        !candidate ||
+        candidate.closing ||
+        candidate.hidden ||
+        candidate.hasAttribute?.("data-workspace-hidden")
+      ) {
+        continue;
+      }
+      const logical = candidate.splitview?.tabs?.[0] || candidate;
+      if (!descendantSet.has(logical)) {
+        break;
+      }
+      const endTab = candidate.splitview?.tabs?.at(-1) || candidate;
+      anchor = logical;
+      if (Number.isInteger(endTab._tPos) && endTab._tPos > i) {
+        i = endTab._tPos;
+      }
+    }
+    return anchor;
+  },
+
+  // True when at least one live descendant of `base` sits physically outside
+  // `base`'s contiguous local run (either before `base` or past an unrelated
+  // visible tab in the same workspace).
+  hasSeparatedDescendants(base) {
+    const window = this._getWindowForTab(base);
+    if (!base || !this.isActive(window)) {
+      return false;
+    }
+    const { state } = this._getStateForTab(base);
+    const tabs = window?.gBrowser?.tabs;
+    if (!state || !tabs || !Number.isInteger(base._tPos)) {
+      return false;
+    }
+    const liveDescendants = this._getDescendantsFromState(state, base).filter(
+      desc =>
+        desc &&
+        !desc.closing &&
+        !desc.hidden &&
+        !desc.hasAttribute?.("data-workspace-hidden") &&
+        Number.isInteger(desc._tPos)
+    );
+    if (!liveDescendants.length) {
+      return false;
+    }
+    const descendantSet = new Set(liveDescendants);
+    const seen = new Set();
+    const baseEnd = base.splitview?.tabs?.at(-1) || base;
+    for (let i = baseEnd._tPos + 1; i < tabs.length; i += 1) {
+      const candidate = tabs[i];
+      if (
+        !candidate ||
+        candidate.closing ||
+        candidate.hidden ||
+        candidate.hasAttribute?.("data-workspace-hidden")
+      ) {
+        continue;
+      }
+      const logical = candidate.splitview?.tabs?.[0] || candidate;
+      if (!descendantSet.has(logical)) {
+        break;
+      }
+      seen.add(logical);
+      const endTab = candidate.splitview?.tabs?.at(-1) || candidate;
+      if (Number.isInteger(endTab._tPos) && endTab._tPos > i) {
+        i = endTab._tPos;
+      }
+    }
+    return seen.size < liveDescendants.length;
+  },
+
+  // Gather any physically separated descendants of `base` directly back under
+  // `base` in tree pre-order without waking unloaded tabs or destroying group
+  // membership (blocking contiguous groups unwrap in place).
+  reuniteSubtree(base) {
+    const window = this._getWindowForTab(base);
+    const gBrowser = window?.gBrowser;
+    if (!base || !gBrowser || !this.isActive(window)) {
+      return { moved: 0, reunited: false };
+    }
+    const { state } = this._getStateForTab(base);
+    if (!state) {
+      return { moved: 0, reunited: false };
+    }
+    const descendants = this._getDescendantsFromState(state, base).filter(
+      desc =>
+        desc &&
+        !desc.closing &&
+        !desc.pinned &&
+        !desc.hasAttribute?.("data-workspace-hidden")
+    );
+    if (!descendants.length || !this.hasSeparatedDescendants(base)) {
+      return { moved: 0, reunited: false };
+    }
+    const baseGroup =
+      base.group && !base.group.noncontiguous ? base.group : null;
+    const elements = [];
+    const seenEl = new Set();
+    for (const desc of descendants) {
+      const descGroup =
+        desc.group && !desc.group.noncontiguous ? desc.group : null;
+      if (descGroup && descGroup !== baseGroup) {
+        descGroup.noncontiguous = true;
+      }
+      const el = desc.splitview || desc;
+      if (!seenEl.has(el)) {
+        seenEl.add(el);
+        elements.push(el);
+      }
+    }
+    const anchor = base.splitview || base;
+    if (baseGroup) {
+      const anchorEnd = base.splitview?.tabs?.at(-1) || base;
+      const nextAfterAnchor =
+        Number.isInteger(anchorEnd._tPos)
+          ? gBrowser.tabs[anchorEnd._tPos + 1]
+          : null;
+      const anyForeignDescendant = descendants.some(
+        desc => desc.group !== baseGroup
+      );
+      if (
+        anyForeignDescendant &&
+        nextAfterAnchor?.group === baseGroup
+      ) {
+        baseGroup.noncontiguous = true;
+      }
+    }
+    const movedBefore = descendants.map(desc => desc._tPos);
+    const runMove = () => {
+      if (typeof gBrowser.moveTabsAfter == "function") {
+        gBrowser.moveTabsAfter(elements, anchor);
+      }
+    };
+    const dnd = window.TreeTabsDnD;
+    if (dnd?.withSuppressedMoveFixup) {
+      dnd.withSuppressedMoveFixup(runMove);
+    } else {
+      runMove();
+    }
+    this.syncTabOrder(window);
+    let moved = 0;
+    for (let i = 0; i < descendants.length; i += 1) {
+      if (descendants[i]._tPos !== movedBefore[i]) {
+        moved += 1;
+      }
+    }
+    if (moved > 0) {
+      this._notifyStructureChanged(window);
+    }
+    return { moved, reunited: moved > 0 };
   },
 
   // Tree-aware pick for the tab to select when the active tab goes away:

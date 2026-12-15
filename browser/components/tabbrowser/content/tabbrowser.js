@@ -3384,13 +3384,9 @@
      *   Options from `Tabbrowser.addTab`.
      */
     addAdjacentTab(adjacentTab, uriString, options = {}) {
-      // If the caller opted out of tab group membership but `tab` is in a
-      // tab group, insert the tab after `tab`'s group. Otherwise, insert the
-      // new tab right after `tab`.
-      const tabIndex =
-        !options.tabGroup && adjacentTab.group
-          ? adjacentTab.group.tabs.at(-1)._tPos + 1
-          : adjacentTab._tPos + 1;
+      // Groups are logical membership overlays and never push adjacent tabs
+      // past the rest of a group; #insertTabAtIndex unwraps in place if needed.
+      const tabIndex = adjacentTab._tPos + 1;
 
       return this.addTab(uriString, {
         ...options,
@@ -5284,11 +5280,15 @@
         tab.owner = ownerTab;
       }
 
+      const hasExplicitIndex =
+        typeof elementIndex == "number" || typeof tabIndex == "number";
+      let hasSpatialTarget = hasExplicitIndex;
       // Ensure we have an index if one was not provided.
       if (forceRootEnd) {
         elementIndex = Infinity;
         tabGroup = null;
-      } else if (typeof elementIndex != "number" && typeof tabIndex != "number") {
+        hasSpatialTarget = false;
+      } else if (!hasExplicitIndex) {
         // Move the new tab after another tab if needed, to the end otherwise.
         elementIndex = Infinity;
         // Tree tabs place a new tab after the subtree it will join, so the
@@ -5331,6 +5331,24 @@
           if (tabGroup === undefined) {
             tabGroup = this.selectedTab.group;
           }
+          const anchorEndTab =
+            previousTab?.splitview?.tabs?.at(-1) || previousTab;
+          const nextPhysicalAfterAnchor =
+            Number.isInteger(anchorEndTab?._tPos)
+              ? this.tabs[anchorEndTab._tPos + 1]
+              : null;
+          const usePhysicalTreeIndex = Boolean(
+            treeAnchor &&
+              previousTab === treeAnchor &&
+              previousTab.isOpen &&
+              !previousTab.hidden &&
+              !previousTab.pinned &&
+              !previousTab.hasAttribute?.("data-workspace-hidden") &&
+              previousTab.documentGlobal == window &&
+              Number.isInteger(anchorEndTab?._tPos) &&
+              (!previousTab.visible ||
+                nextPhysicalAfterAnchor?.dataset?.treeHidden == "true")
+          );
           if (
             !treeAnchor &&
             Services.prefs.getBoolPref(
@@ -5339,15 +5357,25 @@
             previousTab.pinned
           ) {
             elementIndex = Infinity;
+          } else if (usePhysicalTreeIndex) {
+            // A folded tree descendant, collapsed-group member, or folded
+            // immediate child has no row in dragAndDropElements, so use its
+            // live physical index after the last pane of any split view.
+            elementIndex = undefined;
+            tabIndex = anchorEndTab._tPos + 1;
+            hasSpatialTarget = true;
           } else if (previousTab.visible && previousTab.splitview) {
             elementIndex =
               this.tabContainer.dragAndDropElements.indexOf(
                 previousTab.splitview
               ) + 1;
+            hasSpatialTarget = true;
           } else if (previousTab.visible) {
             elementIndex = previousTab.elementIndex + 1;
+            hasSpatialTarget = true;
           } else if (previousTab == FirefoxViewHandler.tab) {
             elementIndex = 0;
+            hasSpatialTarget = true;
           }
 
           if (lastRelatedTab) {
@@ -5392,26 +5420,66 @@
         tabGroup = null;
         tab._rejectedByGroupPolicy = true;
       }
+      // When a new tab inherits a contiguous group but its true spatial slot
+      // lies outside that group's physical span (for example, after an
+      // ungrouped or differently grouped child subtree), unwrap the inherited
+      // group in place so groups never block or yank tabs out of tree order.
+      if (tabGroup && !tabGroup.noncontiguous && hasSpatialTarget) {
+        const groupFirstTab = tabGroup.tabs?.[0];
+        const groupLastTab = tabGroup.tabs?.at(-1);
+        const nextAfterGroup =
+          groupLastTab && Number.isInteger(groupLastTab._tPos)
+            ? this.tabs[groupLastTab._tPos + 1]
+            : undefined;
+        const atGroupPhysicalSpan =
+          itemAfter?.group == tabGroup ||
+          (!itemAfter && !nextAfterGroup) ||
+          (nextAfterGroup &&
+            (itemAfter === nextAfterGroup ||
+              itemAfter === nextAfterGroup.splitview ||
+              (this.isTabGroupLabel(itemAfter) &&
+                nextAfterGroup.group === itemAfter.group))) ||
+          itemAfter === tabGroup ||
+          (groupFirstTab &&
+            (itemAfter === groupFirstTab ||
+              itemAfter === groupFirstTab.splitview)) ||
+          (this.isTabGroupLabel(itemAfter) && itemAfter.group === tabGroup);
+        if (!atGroupPhysicalSpan) {
+          tabGroup.noncontiguous = true;
+        }
+      }
       let logicalGroup = tabGroup?.noncontiguous ? tabGroup : null;
       if (logicalGroup) {
         tabGroup = null;
       }
       const physicalGroup = itemAfter?.closest?.("tab-group");
       if (!tabGroup && physicalGroup && !physicalGroup.noncontiguous) {
-        if (logicalGroup) {
+        const firstTab = physicalGroup.tabs[0];
+        const atStartEdge =
+          this.isTabGroupLabel(itemAfter) ||
+          itemAfter == firstTab ||
+          itemAfter == firstTab?.splitview;
+        const rejectedByPhysicalGroup =
+          !logicalGroup &&
+          !keepUngrouped &&
+          (rejectedGroup ||
+            (!skipGroupPolicy &&
+              !this.TabGroupPolicy.admits(physicalGroup, uriString)));
+        if (atStartEdge && (logicalGroup || keepUngrouped || rejectedByPhysicalGroup)) {
+          // Outer leading edge: place cleanly before the group without
+          // needing to unwrap its contiguous DOM container.
+          itemAfter = physicalGroup;
+          if (rejectedByPhysicalGroup) {
+            tab._rejectedByGroupPolicy = true;
+          }
+        } else if (logicalGroup || keepUngrouped || rejectedByPhysicalGroup) {
+          // Interior slot: groups are logical membership overlays and must not
+          // block ungrouped tabs, policy-rejected tabs, or other groups.
+          // Unwrap the group in place so every existing tab keeps its slot.
           physicalGroup.noncontiguous = true;
-        } else if (keepUngrouped) {
-          const firstTab = physicalGroup.tabs[0];
-          itemAfter =
-            this.isTabGroupLabel(itemAfter) ||
-            itemAfter == firstTab ||
-            itemAfter == firstTab?.splitview
-              ? physicalGroup
-              : physicalGroup.nextElementSibling;
-        } else if (rejectedGroup || (!skipGroupPolicy &&
-          !this.TabGroupPolicy.admits(physicalGroup, uriString))) {
-          itemAfter = physicalGroup.nextElementSibling;
-          tab._rejectedByGroupPolicy = true;
+          if (rejectedByPhysicalGroup) {
+            tab._rejectedByGroupPolicy = true;
+          }
         }
       }
 
@@ -7987,7 +8055,18 @@
           let neighbor =
             explicitNeighbor !== undefined ? explicitNeighbor : this.tabs[tabIndex];
           if (forceUngrouped && neighbor?.group && !neighbor.group.noncontiguous) {
-            neighbor = neighbor.group;
+            const grp = neighbor.group;
+            const atOuterEdge = movingForwards
+              ? neighbor === grp.tabs.at(-1)
+              : neighbor === grp.tabs[0];
+            if (atOuterEdge) {
+              neighbor = grp;
+            } else {
+              // Moving an ungrouped tab or group to an interior slot of a
+              // contiguous group unwraps it in place instead of teleporting
+              // past all of its remaining members.
+              grp.noncontiguous = true;
+            }
           }
           if (neighbor?.splitview) {
             neighbor = neighbor.splitview;

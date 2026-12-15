@@ -1697,7 +1697,7 @@ function createTreeTabsController(window) {
 
       const physicalGroup = item =>
         item?.group && !item.group.noncontiguous ? item.group : null;
-      const tabPhysicalGroup = physicalGroup(tab);
+      let tabPhysicalGroup = physicalGroup(tab);
       const subtree = this._collectSubtreeTabs(tab, service);
       const subtreeSet = new Set(subtree);
       const ownedChildGroups = new Set();
@@ -1707,21 +1707,30 @@ function createTreeTabsController(window) {
           ownedChildGroups.add(grp);
         }
       }
-      if (
-        subtree.some(moving => {
-          if (moving.pinned) {
-            return true;
-          }
-          const grp = physicalGroup(moving);
-          return grp != tabPhysicalGroup && !ownedChildGroups.has(grp);
-        })
-      ) {
+      if (subtree.some(moving => moving.pinned)) {
         return;
       }
-      if (tabPhysicalGroup && physicalGroup(anchor) != tabPhysicalGroup) {
-        anchor = null;
-      } else if (!tabPhysicalGroup && physicalGroup(anchor)) {
-        anchor = physicalGroup(anchor);
+      // Groups are logical overlays and must never block tree-order strip sync:
+      // unwrap any foreign contiguous group encountered inside the moving
+      // subtree or at the target anchor boundary in place.
+      for (const moving of subtree) {
+        const grp = physicalGroup(moving);
+        if (grp && grp !== tabPhysicalGroup && !ownedChildGroups.has(grp)) {
+          grp.noncontiguous = true;
+        }
+      }
+      const anchorGroup = physicalGroup(anchor);
+      if (tabPhysicalGroup && anchor && anchorGroup !== tabPhysicalGroup) {
+        tabPhysicalGroup.noncontiguous = true;
+        tabPhysicalGroup = null;
+      }
+      if (!tabPhysicalGroup && anchor && anchorGroup) {
+        const anchorEnd = anchor.splitview?.tabs?.at(-1) || anchor;
+        if (anchorGroup.tabs?.at(-1) === anchorEnd) {
+          anchor = anchorGroup;
+        } else {
+          anchorGroup.noncontiguous = true;
+        }
       }
 
       const elements = [];
