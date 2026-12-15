@@ -4,6 +4,7 @@
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
+  LinkedTabs: "resource:///modules/LinkedTabs.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   SessionStore: "resource:///modules/sessionstore/SessionStore.sys.mjs",
   TreeTabsService: "resource:///modules/TreeTabsService.sys.mjs",
@@ -28,6 +29,141 @@ const windows = new Set();
 const openingWindows = new WeakMap();
 let draggingWorkspace = null;
 const NODE_KEY = "waterfox:workspace-node";
+const QUERY_PROJECTED_KEY = "waterfox:workspace-query-projected";
+const MAX_QUERY_FIELD_LENGTH = 512;
+
+export function normalizeWorkspaceQuery(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const out = {};
+  for (const key of ["domain", "url", "title", "group"]) {
+    if (typeof raw[key] === "string") {
+      const trimmed = raw[key].trim().slice(0, MAX_QUERY_FIELD_LENGTH);
+      if (trimmed) {
+        out[key] = trimmed;
+      }
+    }
+  }
+  if (typeof raw.loaded === "boolean") {
+    out.loaded = raw.loaded;
+  }
+  if (typeof raw.audible === "boolean") {
+    out.audible = raw.audible;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function globOrSubstrMatches(text, pattern) {
+  const hay = String(text || "").toLowerCase();
+  const pat = String(pattern || "").toLowerCase();
+  if (!pat) {
+    return true;
+  }
+  if (!pat.includes("*")) {
+    return hay.includes(pat);
+  }
+  const parts = pat.split("*");
+  let offset = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (!part) {
+      continue;
+    }
+    const idx = hay.indexOf(part, offset);
+    if (idx < 0 || (i === 0 && idx !== 0)) {
+      return false;
+    }
+    offset = idx + part.length;
+  }
+  const last = parts[parts.length - 1];
+  return !last || hay.endsWith(last);
+}
+
+export function inspectTabMetadataWithoutWaking(tab) {
+  const isLoaded = Boolean(
+    tab?.linkedPanel &&
+      !tab.hasAttribute?.("pending") &&
+      tab.linkedBrowser?.currentURI
+  );
+  let url = "";
+  if (tab?.linkedBrowser?.currentURI?.spec) {
+    url = String(tab.linkedBrowser.currentURI.spec || "");
+  }
+  if ((!url || url === "about:blank") && !isLoaded) {
+    const lazyUrl =
+      tab?.__SS_lazyData?.url ||
+      tab?.linkedBrowser?.userTypedValue ||
+      "";
+    if (lazyUrl) {
+      url = String(lazyUrl);
+    } else {
+      try {
+        const rawState = lazy.SessionStore.getTabState?.(tab);
+        if (rawState) {
+          const parsed = typeof rawState === "string" ? JSON.parse(rawState) : rawState;
+          const entries = Array.isArray(parsed?.entries) ? parsed.entries : [];
+          const idx = Math.max(0, Math.min(entries.length - 1, (parsed?.index || entries.length) - 1));
+          if (entries[idx]?.url) {
+            url = String(entries[idx].url);
+          }
+        }
+      } catch {}
+    }
+  }
+  let host = "";
+  if (url) {
+    try {
+      host = new URL(url).hostname.toLowerCase().replace(/\.$/, "");
+    } catch {}
+  }
+  const title = String(
+    tab?.getAttribute?.("waterfox-custom-title") ||
+      tab?.label ||
+      tab?.__SS_lazyData?.title ||
+      ""
+  );
+  const groupLabel = String(tab?.group?.label || "");
+  const groupId = tab?.group?.id != null ? String(tab.group.id) : "";
+  const audible = Boolean(tab?.soundPlaying || tab?.hasAttribute?.("soundplaying"));
+  return { url, host, title, groupLabel, groupId, loaded: isLoaded, audible };
+}
+
+export function tabMatchesWorkspaceQuery(tab, query) {
+  const q = normalizeWorkspaceQuery(query);
+  if (!q || !tab || tab.pinned || tab.closing) {
+    return false;
+  }
+  const meta = inspectTabMetadataWithoutWaking(tab);
+  if (typeof q.loaded === "boolean" && meta.loaded !== q.loaded) {
+    return false;
+  }
+  if (typeof q.audible === "boolean" && meta.audible !== q.audible) {
+    return false;
+  }
+  if (q.domain) {
+    const wanted = q.domain.toLowerCase().replace(/^\.+|\.+$/g, "");
+    if (!meta.host || (meta.host !== wanted && !meta.host.endsWith("." + wanted))) {
+      return false;
+    }
+  }
+  if (q.url && !globOrSubstrMatches(meta.url, q.url)) {
+    return false;
+  }
+  if (q.title && !meta.title.toLowerCase().includes(q.title.toLowerCase())) {
+    return false;
+  }
+  if (q.group) {
+    const wantedGroup = q.group.toLowerCase();
+    if (
+      meta.groupId.toLowerCase() !== wantedGroup &&
+      !meta.groupLabel.toLowerCase().includes(wantedGroup)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 const viewEvents = [
   "TabMove", "TabGroupCreate", "TabGroupUpdate", "TabGroupRemoved",
   "SplitViewCreated", "SplitViewRemoved",
@@ -737,6 +873,12 @@ function parseState(raw) {
         } else {
           delete normalized.offline;
         }
+        const normalizedQuery = normalizeWorkspaceQuery(item.query);
+        if (normalizedQuery) {
+          normalized.query = normalizedQuery;
+        } else {
+          delete normalized.query;
+        }
         workspaces.push(normalized);
       }
       if (workspaces.length > 0) {
@@ -994,6 +1136,7 @@ class WorkspaceController {
       "TabUnpinned",
       "TabGrouped",
       "TabUngrouped",
+      "TabAttrModified",
       "SSTabRestored",
     ]) {
       container.addEventListener(type, this);
@@ -1024,6 +1167,10 @@ class WorkspaceController {
       this.window.clearTimeout(this.countTimer);
       this.countTimer = null;
     }
+    if (this.querySyncTimer) {
+      this.window.clearTimeout(this.querySyncTimer);
+      this.querySyncTimer = null;
+    }
     const container = this.browser.tabContainer;
     for (const type of [
       ...viewEvents,
@@ -1035,6 +1182,7 @@ class WorkspaceController {
       "TabUnpinned",
       "TabGrouped",
       "TabUngrouped",
+      "TabAttrModified",
       "SSTabRestored",
     ]) {
       container.removeEventListener(type, this);
@@ -1202,11 +1350,25 @@ class WorkspaceController {
           this.scheduleApply();
         }
         break;
+      case "TabAttrModified": {
+        if (!this.restoring && !this._syncingQuery && this.hasQueryWorkspaces()) {
+          const changed = event.detail?.changed || [];
+          if (
+            changed.includes("label") ||
+            changed.includes("soundplaying") ||
+            changed.includes("waterfox-custom-title")
+          ) {
+            this.scheduleQuerySync();
+          }
+        }
+        break;
+      }
       case "SSTabRestored":
         applyTabMute(event.target);
         networkGuard.applyTabOffline(event.target);
         if (!this.restoring) {
           this.scheduleApply();
+          this.scheduleQuerySync();
         }
         break;
       case "TabGrouped":
@@ -1225,7 +1387,158 @@ class WorkspaceController {
     }
     if (event.type != "TabSelect" && event.type != "unload") {
       views.queue(this);
+      if (
+        !this.restoring &&
+        !this._syncingQuery &&
+        event.type !== "TabAttrModified" &&
+        this.hasQueryWorkspaces()
+      ) {
+        this.scheduleQuerySync();
+      }
     }
+  }
+
+  hasQueryWorkspaces() {
+    return this.state.workspaces.some(item => Boolean(item.query));
+  }
+
+  scheduleQuerySync() {
+    if (this.querySyncTimer || this.restoring || this._syncingQuery || !this.hasQueryWorkspaces()) {
+      return;
+    }
+    this.querySyncTimer = this.window.setTimeout(() => {
+      this.querySyncTimer = null;
+      this.syncQueryWorkspaces();
+    }, 60);
+  }
+
+  syncQueryWorkspaces(onlyWorkspaceId = null, { clearProjectedWhenUnset = false } = {}) {
+    if (this._syncingQuery || this.restoring || this.window.closed) {
+      return { synced: 0, added: 0, removed: 0 };
+    }
+    const links = this.browser?.LinkedTabs || lazy.LinkedTabs;
+    if (!links) {
+      return { synced: 0, added: 0, removed: 0 };
+    }
+    this._syncingQuery = true;
+    let synced = 0;
+    let totalAdded = 0;
+    let totalRemoved = 0;
+    try {
+      const targets = onlyWorkspaceId
+        ? this.state.workspaces.filter(item => item.id == onlyWorkspaceId)
+        : this.state.workspaces.filter(item => Boolean(item.query));
+      for (const item of targets) {
+        const q = normalizeWorkspaceQuery(item.query);
+        if (!q && !clearProjectedWhenUnset) {
+          continue;
+        }
+        synced++;
+        const desiredFamilies = new Map();
+        if (q) {
+          for (const tab of this.browser.tabs) {
+            if (!tab || tab.pinned || tab.closing) {
+              continue;
+            }
+            if (this.membership(tab) == item.id) {
+              continue;
+            }
+            if (lazy.SessionStore.getCustomTabValue(tab, QUERY_PROJECTED_KEY)) {
+              continue;
+            }
+            const canonical = links.getOwner?.(tab) || tab;
+            if (!desiredFamilies.has(canonical) && tabMatchesWorkspaceQuery(canonical, q)) {
+              desiredFamilies.set(canonical, tab);
+            }
+          }
+        }
+
+        const existingFamilies = new Set();
+        const toRemove = [];
+        for (const tab of this.members(item.id)) {
+          const canonical = links.getOwner?.(tab) || tab;
+          const projectedBy = lazy.SessionStore.getCustomTabValue(tab, QUERY_PROJECTED_KEY);
+          if (projectedBy == item.id) {
+            if (q && desiredFamilies.has(canonical) && !existingFamilies.has(canonical)) {
+              existingFamilies.add(canonical);
+            } else if ((links.getEntries?.(tab)?.length ?? 1) > 1) {
+              toRemove.push(tab);
+            }
+          } else {
+            existingFamilies.add(canonical);
+          }
+        }
+
+        const prevPending = this.pendingWorkspace;
+        this.pendingWorkspace = item.id;
+        try {
+          lazy.TreeTabsUI.withFinalTreeRender(this.window, () => {
+            for (const stale of toRemove) {
+              if (!stale.closing && (links.getEntries?.(stale)?.length ?? 1) > 1) {
+                this.browser.removeTab(stale, { animate: false });
+                totalRemoved++;
+              }
+            }
+            for (const [canonical, sourceTab] of desiredFamilies) {
+              if (existingFamilies.has(canonical)) {
+                continue;
+              }
+              const copy = links.copy(sourceTab, {
+                targetWindow: this.window,
+                tabIndex: this.browser.tabs.length,
+              });
+              if (!copy) {
+                continue;
+              }
+              lazy.SessionStore.setCustomTabValue(copy, TAB_KEY, item.id);
+              lazy.SessionStore.setCustomTabValue(copy, QUERY_PROJECTED_KEY, item.id);
+              if (sourceTab.hasAttribute?.("waterfox-custom-title")) {
+                copy.setAttribute(
+                  "waterfox-custom-title",
+                  sourceTab.getAttribute("waterfox-custom-title")
+                );
+                this.browser.setTabTitle?.(copy);
+                this.browser._tabAttrModified?.(copy, ["waterfox-custom-title"]);
+              }
+              existingFamilies.add(canonical);
+              totalAdded++;
+            }
+          });
+        } finally {
+          this.pendingWorkspace = prevPending;
+        }
+      }
+      if (totalAdded > 0 || totalRemoved > 0) {
+        this.apply();
+      }
+    } finally {
+      this._syncingQuery = false;
+    }
+    return { synced, added: totalAdded, removed: totalRemoved };
+  }
+
+  setWorkspaceQuery(id, rawQuery, { clearProjected = true } = {}) {
+    const item = this.item(id);
+    if (!item) {
+      return null;
+    }
+    const normalized = normalizeWorkspaceQuery(rawQuery);
+    if (normalized) {
+      item.query = normalized;
+    } else {
+      delete item.query;
+    }
+    this.save();
+    const stats = this.syncQueryWorkspaces(id, {
+      clearProjectedWhenUnset: !normalized && clearProjected,
+    });
+    this.render();
+    return {
+      id: item.id,
+      query: item.query || null,
+      count: this.members(item.id).length,
+      ...stats,
+    };
   }
 
   membership(tab) {
@@ -2783,6 +3096,7 @@ export const TreeTabsWorkspaces = {
           active: item.id == controller.state.active,
           muted: Boolean(item.muted),
           offline: Boolean(item.offline),
+          query: item.query || null,
           count: counts.get(item.id) || 0,
         };
       }),
@@ -2909,6 +3223,20 @@ export const TreeTabsWorkspaces = {
   isWorkspaceOffline(window, id) {
     const controller = controllers.get(window);
     return Boolean(controller?.item(id)?.offline);
+  },
+  setWorkspaceQuery(window, id, query, options = {}) {
+    const controller = controllers.get(window);
+    return controller ? controller.setWorkspaceQuery(id, query, options) : null;
+  },
+  getWorkspaceQuery(window, id) {
+    const controller = controllers.get(window);
+    return controller?.item(id)?.query || null;
+  },
+  syncQueryWorkspaces(window, id = null) {
+    const controller = controllers.get(window);
+    return controller
+      ? controller.syncQueryWorkspaces(id)
+      : { synced: 0, added: 0, removed: 0 };
   },
   registerBadgeProvider(provider) {
     if (typeof provider === "function") {
