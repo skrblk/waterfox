@@ -74,3 +74,8 @@ pref("extensions.webextensions.restrictedDomains", "accounts-static.cdn.mozilla.
 pref("media.navigator.mediadatadecoder_vpx_enabled", true);
 pref("media.allowed-to-play.enabled", true);
 pref("svg.context-properties.content.enabled", true);
+
+// Ignore hostile website `debugger;` statements by default while keeping manual
+// breakpoints intact, and never let `debugger;` steal panel focus from Inspector.
+pref("devtools.debugger.pause-on-debugger-statement", false);
+pref("devtools.debugger.focus-on-debugger-statement", false);

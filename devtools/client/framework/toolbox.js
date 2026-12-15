@@ -248,6 +248,10 @@ const BOOLEAN_CONFIGURATION_PREFS = {
     name: "pauseOverlay",
     thread: true,
   },
+  "devtools.debugger.pause-on-debugger-statement": {
+    name: "shouldPauseOnDebuggerStatement",
+    thread: true,
+  },
   "devtools.command-button-jstracer.enabled": {
     name: "isTracerFeatureEnabled",
   },
@@ -802,8 +806,17 @@ class Toolbox extends EventEmitter {
       reason === "XHR" ||
       reason === "breakpointConditionThrown"
     ) {
-      this.raise();
-      this.selectTool("jsdebugger", reason);
+      const allowFocusSwitch =
+        reason !== "debuggerStatement" ||
+        this.currentToolId === "jsdebugger" ||
+        Services.prefs.getBoolPref(
+          "devtools.debugger.focus-on-debugger-statement",
+          false
+        );
+      if (allowFocusSwitch) {
+        this.raise();
+        this.selectTool("jsdebugger", reason);
+      }
       // Each Target/Thread can be paused only once at a time,
       // so, for each pause, we should have a related resumed event.
       // But we may have multiple targets paused at the same time

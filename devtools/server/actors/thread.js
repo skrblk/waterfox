@@ -180,9 +180,17 @@ class ThreadActor extends Actor {
     // This attribute is used by various other actors to find the target actor
     this.targetActor = targetActor;
 
+    const defaultPauseOnDebuggerStatement =
+      !isWorker && typeof Services === "object" && Services.prefs
+        ? Services.prefs.getBoolPref(
+            "devtools.debugger.pause-on-debugger-statement",
+            false
+          )
+        : false;
     this._state = STATES.DETACHED;
     this._options = {
       skipBreakpoints: false,
+      shouldPauseOnDebuggerStatement: defaultPauseOnDebuggerStatement,
     };
     this._gripDepth = 0;
     this._targetActorClosed = false;
@@ -408,13 +416,15 @@ class ThreadActor extends Actor {
       };
     }
 
-    this.dbg.onDebuggerStatement = this.onDebuggerStatement;
     this.dbg.onNewScript = this.onNewScript;
     this.dbg.onNewDebuggee = this._onNewDebuggee;
 
     this.sourcesManager.on("newSource", this.onNewSourceEvent);
 
     this.reconfigure(options);
+    this.setPauseOnDebuggerStatement(
+      Boolean(this._options.shouldPauseOnDebuggerStatement)
+    );
 
     // Switch state from DETACHED to RUNNING
     this._state = STATES.RUNNING;
@@ -2079,6 +2089,39 @@ class ThreadActor extends Actor {
     return undefined;
   }
 
+  _isTrivialDebuggerTrapSource(source) {
+    if (!source || this._options.shouldPauseOnDebuggerStatement) {
+      return false;
+    }
+    const intro = source.introductionType;
+    if (
+      intro !== "eval" &&
+      intro !== "Function" &&
+      intro !== "GeneratorFunction" &&
+      intro !== "AsyncFunction" &&
+      intro !== "setTimeout" &&
+      intro !== "setInterval"
+    ) {
+      return false;
+    }
+    const raw = source.text;
+    if (typeof raw !== "string" || raw.length === 0 || raw.length > 256) {
+      return false;
+    }
+    let body = raw
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/\/\/[^\r\n]*/g, "")
+      .trim();
+    const fnMatch =
+      /^(?:async\s+)?function(?:\s*\*)?(?:\s+[A-Za-z_$][\w$]*)?\s*\([^)]*\)\s*\{([\s\S]*)\}$/.exec(
+        body
+      );
+    if (fnMatch) {
+      body = fnMatch[1].trim();
+    }
+    return /^(?:[\s;{}]*debugger\b[\s;{}]*)+$/.test(body);
+  }
+
   /**
    * A function that the engine calls when a new script has been loaded.
    *
@@ -2086,6 +2129,9 @@ class ThreadActor extends Actor {
    *        The source script that has been loaded into a debuggee compartment.
    */
   onNewScript(script) {
+    if (this._isTrivialDebuggerTrapSource(script?.source)) {
+      return;
+    }
     this._addSource(script.source);
 
     this._maybeTrackFirstStatementBreakpoint(script);
