@@ -29,11 +29,16 @@ export class GroupsPanel {
         }
         break;
       case "PanelMultiViewHidden":
-        if ((this.panelMultiView = event.target)) {
+        if (this.panelMultiView == event.target) {
           this.#cleanup();
           this.#removeObservers();
           this.panelMultiView = null;
         }
+        break;
+      case "TabGroupCreate":
+      case "TabGroupRemoved":
+      case "TabGroupUpdate":
+        this.#refreshInPlace();
         break;
       case "unload":
         if (this.panelMultiView) {
@@ -43,56 +48,163 @@ export class GroupsPanel {
       case "command":
         this.#handleCommand(event);
         break;
+      case "auxclick":
+        this.#handleAuxClick(event);
+        break;
     }
   }
 
   #addObservers() {
     Services.obs.addObserver(this, "sessionstore-closed-objects-changed");
+    Services.obs.addObserver(this, "sessionstore-saved-tab-groups-changed");
     Services.obs.addObserver(this, "browser-tabgroup-removed-from-dom");
+    this.win.addEventListener("TabGroupCreate", this);
+    this.win.addEventListener("TabGroupRemoved", this);
+    this.win.addEventListener("TabGroupUpdate", this);
   }
 
   #removeObservers() {
     Services.obs.removeObserver(this, "sessionstore-closed-objects-changed");
+    Services.obs.removeObserver(this, "sessionstore-saved-tab-groups-changed");
     Services.obs.removeObserver(this, "browser-tabgroup-removed-from-dom");
+    this.win.removeEventListener("TabGroupCreate", this);
+    this.win.removeEventListener("TabGroupRemoved", this);
+    this.win.removeEventListener("TabGroupUpdate", this);
   }
 
   observe(aSubject, aTopic) {
     switch (aTopic) {
       case "sessionstore-closed-objects-changed":
+      case "sessionstore-saved-tab-groups-changed":
       case "browser-tabgroup-removed-from-dom":
-        this.#cleanup();
-        this.#populate();
+        this.#refreshInPlace();
         break;
     }
   }
 
+  #refreshInPlace() {
+    const scrollBox = this.view?.querySelector(".panel-subview-body");
+    const prevScroll = scrollBox ? scrollBox.scrollTop : 0;
+    this.#cleanup();
+    this.#populate();
+    if (scrollBox) {
+      scrollBox.scrollTop = prevScroll;
+    }
+  }
+
+  #restoreGroupById(tabGroupId, sourceType = "saved", workspaceId = null) {
+    if (sourceType === "closed") {
+      this.win.SessionStore.undoCloseTabGroup(
+        this.win,
+        tabGroupId,
+        this.win,
+        { select: false, workspaceId }
+      );
+    } else {
+      this.win.SessionStore.openSavedTabGroup(tabGroupId, this.win, {
+        source: TabMetrics.METRIC_SOURCE.TAB_OVERFLOW_MENU,
+        select: false,
+        workspaceId,
+      });
+    }
+    this.#refreshInPlace();
+  }
+
+  #openWorkspacePickerForClosedGroup(anchor, tabGroupId, sourceType) {
+    const wsModule = this.win.gBrowser?.TreeTabsWorkspaces;
+    const controller = wsModule?.getController?.(this.win);
+    const wsInfo = wsModule?.getWorkspaces?.(this.win);
+    if (!controller?.enabled || !wsInfo) {
+      return;
+    }
+    const popup = this.doc.createXULElement("menupopup");
+    popup.setAttribute("closemenu", "none");
+    wsInfo.workspaces.forEach(ws => {
+      const item = this.doc.createXULElement("menuitem");
+      item.setAttribute("closemenu", "none");
+      const labelText = ws.name || ws.id;
+      item.setAttribute(
+        "label",
+        ws.active ? `Open in ${labelText} (Current)` : `Open in ${labelText}`
+      );
+      item.addEventListener("command", event => {
+        event.stopPropagation();
+        this.#restoreGroupById(tabGroupId, sourceType, ws.id);
+      });
+      popup.append(item);
+    });
+    popup.append(this.doc.createXULElement("menuseparator"));
+    const newWsItem = this.doc.createXULElement("menuitem");
+    newWsItem.setAttribute("closemenu", "none");
+    newWsItem.setAttribute("label", "Open in + New Workspace");
+    newWsItem.addEventListener("command", async event => {
+      event.stopPropagation();
+      const newId = await controller.createWithTabs([], {
+        switchToTarget: false,
+      });
+      const targetId = newId || controller.state.workspaces.at(-1)?.id || null;
+      this.#restoreGroupById(tabGroupId, sourceType, targetId);
+    });
+    popup.append(newWsItem);
+    popup.addEventListener("popuphidden", () => popup.remove(), { once: true });
+    this.doc.getElementById("mainPopupSet").append(popup);
+    popup.openPopup(anchor, "after_end");
+  }
+
+  #handleAuxClick(event) {
+    if (event.button !== 1) {
+      return;
+    }
+    const btn = event.target?.closest?.("[data-tab-group-id]");
+    if (!btn) {
+      return;
+    }
+    const { tabGroupId, command, closedSourceType } = btn.dataset;
+    if (command === "allTabsGroupView_restoreGroup") {
+      event.preventDefault();
+      event.stopPropagation();
+      this.#restoreGroupById(tabGroupId, closedSourceType || "saved", null);
+    }
+  }
+
   #handleCommand(event) {
-    let { tabGroupId, command } = event.target.dataset;
+    let { tabGroupId, command, closedSourceType } = event.target.dataset;
 
     switch (command) {
       case "allTabsGroupView_selectGroup": {
         let group = this.win.gBrowser.getTabGroupById(tabGroupId);
-        group.select();
-        group.documentGlobal.focus();
+        if (group) {
+          group.select();
+          group.documentGlobal.focus();
+        }
         break;
       }
 
       case "allTabsGroupView_restoreGroup":
-        this.win.SessionStore.openSavedTabGroup(tabGroupId, this.win, {
-          source: TabMetrics.METRIC_SOURCE.TAB_OVERFLOW_MENU,
-        });
+        this.#restoreGroupById(tabGroupId, closedSourceType || "saved", null);
+        break;
+
+      case "allTabsGroupView_restoreGroupInWorkspace":
+        event.stopPropagation();
+        this.#openWorkspacePickerForClosedGroup(
+          event.target,
+          tabGroupId,
+          closedSourceType || "saved"
+        );
         break;
     }
   }
 
   #setupListeners() {
     this.view.addEventListener("command", this);
+    this.view.addEventListener("auxclick", this);
     this.panelMultiView.addEventListener("PanelMultiViewHidden", this);
   }
 
   #cleanup() {
     this.containerNode.innerHTML = "";
     this.view.removeEventListener("command", this);
+    this.view.removeEventListener("auxclick", this);
   }
 
   #showAll;
@@ -104,8 +216,23 @@ export class GroupsPanel {
     });
     let savedGroups = [];
     if (!PrivateBrowsingUtils.isWindowPrivate(this.win)) {
-      savedGroups = this.win.SessionStore.savedGroups.toSorted(
-        (group1, group2) => group2.closedAt - group1.closedAt
+      const saved = (this.win.SessionStore.savedGroups || []).map(g => ({
+        ...g,
+        _closedSourceType: "saved",
+      }));
+      const seenIds = new Set([
+        ...openGroups.map(g => g.id),
+        ...saved.map(g => g.id),
+      ]);
+      const closed = (
+        this.win.SessionStore.getClosedTabGroups?.({
+          sourceWindow: this.win,
+        }) || []
+      )
+        .filter(g => g && !seenIds.has(g.id))
+        .map(g => ({ ...g, _closedSourceType: "closed" }));
+      savedGroups = [...saved, ...closed].toSorted(
+        (group1, group2) => (group2.closedAt || 0) - (group1.closedAt || 0)
       );
     }
 
@@ -188,12 +315,28 @@ export class GroupsPanel {
       "all-tabs-button subviewbutton subviewbutton-iconic all-tabs-group-action-button tab-group-icon"
     );
     button.dataset.tabGroupId = group.id;
+    const isPinned = this.view?.hasAttribute("data-pinned");
+    if (isPinned) {
+      button.setAttribute("closemenu", "none");
+    }
+    button.addEventListener(
+      "click",
+      event => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey) {
+          button.setAttribute("closemenu", "none");
+        } else if (!this.view?.hasAttribute("data-pinned")) {
+          button.removeAttribute("closemenu");
+        }
+      },
+      true
+    );
     if (!isOpen) {
       button.classList.add(
         "all-tabs-group-saved-group",
         "tab-group-icon-closed"
       );
       button.dataset.command = "allTabsGroupView_restoreGroup";
+      button.dataset.closedSourceType = group._closedSourceType || "saved";
       button.setAttribute("context", "saved-tab-group-context-menu");
     } else {
       button.dataset.command = "allTabsGroupView_selectGroup";
@@ -202,14 +345,36 @@ export class GroupsPanel {
     button.setAttribute("flex", "1");
     button.setAttribute("crop", "end");
 
+    const wsInfo =
+      isOpen && group.documentGlobal === this.win
+        ? this.win.gBrowser?.TreeTabsWorkspaces?.getWorkspaces?.(this.win)
+        : null;
+    let wsBadge = "";
+    if (wsInfo && wsInfo.workspaces.length > 1) {
+      const controller = this.win.gBrowser.TreeTabsWorkspaces.getController(
+        this.win
+      );
+      const allTabs = (group.allDescendantTabs || group.tabs || []).filter(
+        t => !t.pinned && !t.closing
+      );
+      const gid = allTabs.length
+        ? controller?.membership(allTabs[0])
+        : group.workspaceId;
+      const wsIndex = wsInfo.workspaces.findIndex(w => w.id === gid);
+      if (wsIndex >= 0 && !wsInfo.workspaces[wsIndex].active) {
+        wsBadge = ` [${wsInfo.workspaces[wsIndex].name || `WS ${wsIndex + 1}`}]`;
+      }
+    }
+
     let setName = tabGroupName => {
+      const fullLabel = `${tabGroupName}${wsBadge}`;
       if (group.saved) {
         doc.l10n.setAttributes(button, "tabbrowser-manager-closed-tab-group", {
-          tabGroupName,
+          tabGroupName: fullLabel,
         });
       } else {
-        button.setAttribute("label", tabGroupName);
-        button.setAttribute("tooltiptext", tabGroupName);
+        button.setAttribute("label", fullLabel);
+        button.setAttribute("tooltiptext", fullLabel);
       }
     };
 
@@ -223,6 +388,29 @@ export class GroupsPanel {
         });
     }
     row.appendChild(button);
+
+    if (!isOpen) {
+      const allWs = this.win.gBrowser?.TreeTabsWorkspaces?.getWorkspaces?.(
+        this.win
+      );
+      if (allWs && allWs.workspaces.length > 1) {
+        const wsBtn = doc.createXULElement("toolbarbutton");
+        wsBtn.setAttribute(
+          "class",
+          "subviewbutton subviewbutton-iconic all-tabs-secondary-button"
+        );
+        wsBtn.setAttribute("closemenu", "none");
+        wsBtn.setAttribute("label", "▾");
+        wsBtn.setAttribute(
+          "tooltiptext",
+          "Open closed group directly into a specific workspace"
+        );
+        wsBtn.dataset.tabGroupId = group.id;
+        wsBtn.dataset.closedSourceType = group._closedSourceType || "saved";
+        wsBtn.dataset.command = "allTabsGroupView_restoreGroupInWorkspace";
+        row.appendChild(wsBtn);
+      }
+    }
     return row;
   }
 }

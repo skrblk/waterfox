@@ -14,6 +14,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   TabGrouping: "resource:///modules/TabGrouping.sys.mjs",
   TreeTabsStore: "resource:///modules/TreeTabsStore.sys.mjs",
   TreeTabsUI: "resource:///modules/TreeTabsUI.sys.mjs",
+  TreeTabsWorkspaces: "resource:///modules/TreeTabsWorkspaces.sys.mjs",
   UICustomizations: "resource:///modules/UICustomizations.sys.mjs",
   WaterfoxBlockerExtensionDetector:
     "resource:///modules/WaterfoxBlockerExtensionDetector.sys.mjs",
@@ -103,6 +104,28 @@ export const WaterfoxGlue = {
       allFrames: true,
     });
 
+    // Middle-click smart open handles native link shielding, declared custom
+    // destinations, URL pagination, hard navigation diversion, and URL-less
+    // role="link" clone-and-replay inside Gecko core.
+    ChromeUtils.registerWindowActor("MiddleClickSmartOpen", {
+      parent: {
+        esModuleURI: "resource:///modules/MiddleClickSmartOpenParent.sys.mjs",
+      },
+      child: {
+        esModuleURI: "resource:///modules/MiddleClickSmartOpenChild.sys.mjs",
+        events: {
+          pointerdown: { capture: true },
+          mousedown: { capture: true },
+          auxclick: { capture: true },
+          click: { capture: true },
+        },
+      },
+      matches: ["http://*/*", "https://*/*", "file://*/*"],
+      allFrames: true,
+      messageManagerGroups: ["browsers"],
+      enablePreference: "browser.tabs.middleClickSmartOpen.enabled",
+    });
+
     // The onboarding page is served as about:welcome and talks to the parent
     // through this actor for locale switching and applying setup choices.
     ChromeUtils.registerWindowActor("WaterfoxOnboarding", {
@@ -144,6 +167,7 @@ export const WaterfoxGlue = {
         lazy.TabGrouping.onWindowOpened(subject);
         lazy.UICustomizations.onWindowOpened(subject);
         lazy.TreeTabsUI.onWindowOpened(subject);
+        lazy.TreeTabsWorkspaces.onWindowOpened(subject);
         break;
     }
   },
