@@ -1958,23 +1958,31 @@ var BrowserAddonUI = {
       let emWindow;
       let browserWindow;
 
-      const receivePong = function (aSubject) {
-        const browserWin = aSubject.browsingContext.topChromeWindow;
-        if (!emWindow || browserWin == window /* favor the current window */) {
-          if (
-            selectTabByViewId &&
-            aSubject.gViewController.currentViewId !== aView
-          ) {
-            return;
-          }
+      const disableSwitchMode = Services.prefs.getIntPref(
+        "browser.tabs.disableSwitchToTab",
+        0
+      );
+      const skipExistingReuse = disableSwitchMode >= 1;
 
-          emWindow = aSubject;
-          browserWindow = browserWin;
-        }
-      };
-      Services.obs.addObserver(receivePong, "EM-pong");
-      Services.obs.notifyObservers(null, "EM-ping");
-      Services.obs.removeObserver(receivePong, "EM-pong");
+      if (!skipExistingReuse) {
+        const receivePong = function (aSubject) {
+          const browserWin = aSubject.browsingContext.topChromeWindow;
+          if (!emWindow || browserWin == window /* favor the current window */) {
+            if (
+              selectTabByViewId &&
+              aSubject.gViewController.currentViewId !== aView
+            ) {
+              return;
+            }
+
+            emWindow = aSubject;
+            browserWindow = browserWin;
+          }
+        };
+        Services.obs.addObserver(receivePong, "EM-pong");
+        Services.obs.notifyObservers(null, "EM-ping");
+        Services.obs.removeObserver(receivePong, "EM-pong");
+      }
 
       if (emWindow) {
         if (aView && !selectTabByViewId) {

@@ -443,13 +443,23 @@ export const LiveBookmarksUI = {
         return;
       }
       const win = doc.defaultView;
-      win.openWebLinkIn(
-        url.href,
-        lazy.BrowserUtils.whereToOpenLink(event, false, true),
-        {
-          allowInheritPrincipal: false,
-        }
-      );
+      const where = lazy.BrowserUtils.whereToOpenLink(event, false, true);
+      const openAsFirstChild =
+        event?.button === 1 &&
+        (where == "tab" || where == "tabshifted") &&
+        Services.prefs.getBoolPref(
+          "browser.tabs.verticalTabs.tree.middleClickOpenAsFirstChild",
+          false
+        );
+      win.openWebLinkIn(url.href, where, {
+        allowInheritPrincipal: false,
+        ...(openAsFirstChild
+          ? {
+              treePlacement: "first-child",
+              treeAnchorTab: win.gBrowser?.selectedTab || null,
+            }
+          : {}),
+      });
     };
     item.addEventListener("command", open);
     item.addEventListener("click", event => {

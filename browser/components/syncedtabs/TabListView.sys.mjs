@@ -11,6 +11,26 @@ ChromeUtils.defineESModuleGetters(lazy, {
 
 import { getChromeWindow } from "resource:///modules/syncedtabs/util.sys.mjs";
 
+export const SEPARATOR_SYNC_ORIGIN = "https://separator.waterfox.invalid";
+
+export function isSeparatorSyncUrl(url) {
+  return (
+    typeof url == "string" &&
+    (url === SEPARATOR_SYNC_ORIGIN ||
+      url.startsWith(SEPARATOR_SYNC_ORIGIN + "/"))
+  );
+}
+
+function extractSeparatorIdFromSyncUrl(url) {
+  if (!isSeparatorSyncUrl(url)) {
+    return null;
+  }
+  const hashIdx = url.indexOf("#");
+  return hashIdx >= 0 && hashIdx + 1 < url.length
+    ? url.slice(hashIdx + 1)
+    : null;
+}
+
 function getContextMenu(window) {
   return getChromeWindow(window).document.getElementById(
     "SyncedTabsSidebarContext"
@@ -249,7 +269,7 @@ TabListView.prototype = {
    * @param {Element} itemNode - Element to update.
    */
   _updateTab(item, itemNode, index) {
-    itemNode.setAttribute("title", `${item.title}\n${item.url}`);
+    const isSeparator = isSeparatorSyncUrl(item.url);
     itemNode.setAttribute("id", "tab-" + item.client + "-" + index);
     if (item.selected) {
       itemNode.classList.add("selected");
@@ -260,12 +280,34 @@ TabListView.prototype = {
       itemNode.focus();
     }
     itemNode.dataset.url = item.url;
+    let icon = itemNode.querySelector(".item-icon-container");
 
+    if (isSeparator) {
+      itemNode.classList.add("tab-separator");
+      itemNode.dataset.separator = "true";
+      itemNode.removeAttribute("title");
+      itemNode.setAttribute("role", "separator");
+      itemNode.querySelector(".item-title").textContent = "───";
+      if (icon) {
+        icon.style.display = "none";
+        icon.style.backgroundImage = "";
+      }
+      return;
+    }
+
+    itemNode.classList.remove("tab-separator");
+    delete itemNode.dataset.separator;
+    itemNode.removeAttribute("role");
+    itemNode.setAttribute("title", `${item.title}\n${item.url}`);
     itemNode.querySelector(".item-title").textContent = item.title;
 
-    if (item.icon) {
-      let icon = itemNode.querySelector(".item-icon-container");
-      icon.style.backgroundImage = "url(" + item.icon + ")";
+    if (icon) {
+      icon.style.display = "";
+      if (item.icon) {
+        icon.style.backgroundImage = "url(" + item.icon + ")";
+      } else {
+        icon.style.backgroundImage = "";
+      }
     }
   },
 
@@ -284,7 +326,7 @@ TabListView.prototype = {
 
     if (itemNode.classList.contains("tab")) {
       let url = itemNode.dataset.url;
-      if (url) {
+      if (url && !isSeparatorSyncUrl(url)) {
         this.onOpenSelected(url, event);
       }
     }
@@ -323,9 +365,12 @@ TabListView.prototype = {
       this.props.onMoveSelectionUp();
     } else if (event.keyCode == this._window.KeyEvent.DOM_VK_RETURN) {
       let selectedNode = this.container.querySelector(".item.selected");
-      if (selectedNode.dataset.url) {
+      if (
+        selectedNode?.dataset.url &&
+        !isSeparatorSyncUrl(selectedNode.dataset.url)
+      ) {
         this.onOpenSelected(selectedNode.dataset.url, event);
-      } else if (selectedNode) {
+      } else if (selectedNode && !selectedNode.dataset.separator) {
         this.props.onToggleBranch(selectedNode.dataset.id);
       }
     }
@@ -348,7 +393,18 @@ TabListView.prototype = {
 
   onOpenSelected(url, event) {
     let where = lazy.BrowserUtils.whereToOpenLink(event);
-    this.props.onOpenTab(url, where, {});
+    const openAsFirstChild =
+      event?.button === 1 &&
+      (where == "tab" || where == "tabshifted") &&
+      Services.prefs.getBoolPref(
+        "browser.tabs.verticalTabs.tree.middleClickOpenAsFirstChild",
+        false
+      );
+    this.props.onOpenTab(
+      url,
+      where,
+      openAsFirstChild ? { treePlacement: "first-child" } : {}
+    );
   },
 
   onOpenSelectedFromContextMenu(event) {
@@ -396,7 +452,11 @@ TabListView.prototype = {
 
   _getSelectedTabNode() {
     let item = this.container.querySelector(".item.selected");
-    if (this._isTab(item) && item.dataset.url) {
+    if (
+      this._isTab(item) &&
+      item.dataset.url &&
+      !isSeparatorSyncUrl(item.dataset.url)
+    ) {
       return item;
     }
     return null;
@@ -544,7 +604,8 @@ TabListView.prototype = {
 
   adjustContextMenu(menu) {
     let item = this.container.querySelector(".item.selected");
-    let showTabOptions = this._isTab(item);
+    let showTabOptions =
+      this._isTab(item) && !isSeparatorSyncUrl(item?.dataset?.url);
 
     let el = menu.firstElementChild;
 
@@ -647,6 +708,35 @@ TabListView.prototype = {
   _openAllClientTabs(clientNode, where) {
     const tabs = clientNode.querySelector(".item-tabs-list").children;
     const urls = [...tabs].map(tab => tab.dataset.url);
-    this.props.onOpenTabs(urls, where);
+    if (!urls.some(isSeparatorSyncUrl)) {
+      this.props.onOpenTabs(urls, where);
+      return;
+    }
+    const chromeWin = getChromeWindow(this._window);
+    const gBrowser = chromeWin?.gBrowser;
+    if (where != "window" && typeof gBrowser?.addTabSeparator === "function") {
+      let batch = [];
+      const flushBatch = () => {
+        if (batch.length) {
+          this.props.onOpenTabs(batch, where);
+          batch = [];
+        }
+      };
+      for (const url of urls) {
+        if (isSeparatorSyncUrl(url)) {
+          flushBatch();
+          const sepId = extractSeparatorIdFromSyncUrl(url);
+          gBrowser.addTabSeparator(sepId ? { sepId } : {});
+        } else if (url) {
+          batch.push(url);
+        }
+      }
+      flushBatch();
+      return;
+    }
+    const nonSeparatorUrls = urls.filter(url => url && !isSeparatorSyncUrl(url));
+    if (nonSeparatorUrls.length) {
+      this.props.onOpenTabs(nonSeparatorUrls, where);
+    }
   },
 };

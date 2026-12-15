@@ -5,32 +5,505 @@
 /* Default per level indent. The UI overrides this inline from the
    browser.tabs.verticalTabs.tree.indentPx pref when it updates the tabs. */
 #vertical-tabs[tree-tabs-enabled] {
+  flex-direction: column;
+  position: relative;
   --tree-indent-unit: 16px;
   --tree-twisty-size: var(--icon-size-xsmall);
   --tree-twisty-gap: var(--space-small);
+  --tree-sticky-backdrop-image: image(var(--toolbox-background-color, Canvas));
+
+  /* Perceptually uniform 4-phase periodic Oklch strata (~90 deg hue steps at
+     equal lightness and ultra-low chroma) so consecutive levels alternate
+     cool/warm without visual noise or depth cap:
+       phase 0 (level 1, 5, 9...):  Slate-Cyan
+       phase 1 (level 2, 6, 10...): Amber-Ochre
+       phase 2 (level 3, 7, 11...): Iris-Violet
+       phase 3 (level 4, 8, 12...): Sage-Teal */
+  --tree-phase-0-tint: light-dark(oklch(0.56 0.095 236 / 0.055), oklch(0.74 0.085 236 / 0.068));
+  --tree-phase-1-tint: light-dark(oklch(0.58 0.095 74 / 0.055), oklch(0.77 0.085 74 / 0.068));
+  --tree-phase-2-tint: light-dark(oklch(0.54 0.100 302 / 0.055), oklch(0.73 0.090 302 / 0.068));
+  --tree-phase-3-tint: light-dark(oklch(0.56 0.090 162 / 0.055), oklch(0.75 0.082 162 / 0.068));
+
+  --tree-phase-0-edge: light-dark(oklch(0.54 0.115 236 / 0.44), oklch(0.75 0.105 236 / 0.46));
+  --tree-phase-1-edge: light-dark(oklch(0.57 0.115 74 / 0.46), oklch(0.78 0.105 74 / 0.48));
+  --tree-phase-2-edge: light-dark(oklch(0.53 0.120 302 / 0.44), oklch(0.74 0.110 302 / 0.46));
+  --tree-phase-3-edge: light-dark(oklch(0.55 0.110 162 / 0.44), oklch(0.76 0.100 162 / 0.46));
+
+  --tree-phase-0-rail: light-dark(oklch(0.54 0.105 236 / 0.24), oklch(0.75 0.095 236 / 0.24));
+  --tree-phase-1-rail: light-dark(oklch(0.57 0.105 74 / 0.26), oklch(0.78 0.095 74 / 0.26));
+  --tree-phase-2-rail: light-dark(oklch(0.53 0.110 302 / 0.24), oklch(0.74 0.100 302 / 0.24));
+  --tree-phase-3-rail: light-dark(oklch(0.55 0.100 162 / 0.24), oklch(0.76 0.090 162 / 0.24));
+
+  --tree-phase-0-rail-active: light-dark(oklch(0.50 0.145 236 / 0.86), oklch(0.79 0.130 236 / 0.88));
+  --tree-phase-1-rail-active: light-dark(oklch(0.54 0.145 74 / 0.88), oklch(0.82 0.130 74 / 0.90));
+  --tree-phase-2-rail-active: light-dark(oklch(0.49 0.150 302 / 0.86), oklch(0.78 0.135 302 / 0.88));
+  --tree-phase-3-rail-active: light-dark(oklch(0.51 0.135 162 / 0.86), oklch(0.80 0.120 162 / 0.88));
+
+  --tree-root-rail: color-mix(in srgb, currentColor 14%, transparent);
+  --tree-root-rail-active: color-mix(in srgb, var(--focus-outline-color, AccentColor) 78%, currentColor);
+
+  &:-moz-window-inactive {
+    --tree-sticky-backdrop-image: image(
+      var(--toolbox-background-color-inactive, var(--toolbox-background-color, Canvas))
+    );
+  }
+
+  @media not -moz-pref("sidebar.revamp") {
+    --tree-sticky-backdrop-image:
+      image(var(--sidebar-background-color)),
+      image(var(--toolbox-background-color, Canvas));
+  }
+
+  @media -moz-pref("browser.nova.enabled") {
+    --tree-sticky-backdrop-image:
+      image(var(--toolbar-background-color)),
+      image(var(--toolbox-background-color, Canvas));
+
+    &:-moz-window-inactive {
+      --tree-sticky-backdrop-image:
+        image(var(--toolbar-background-color)),
+        image(
+          var(--toolbox-background-color-inactive, var(--toolbox-background-color, Canvas))
+        );
+    }
+  }
+}
+
+#vertical-tabs[tree-tabs-enabled] #waterfox-tree-workspaces {
+  display: flex;
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px;
+  border-block-end: 1px solid var(--border-color-deemphasized);
+  gap: 2px;
+}
+
+#waterfox-tree-workspaces[hidden] {
+  display: none !important;
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace-list {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace,
+#waterfox-tree-workspaces .waterfox-tree-workspace-add {
+  appearance: none;
+  flex: 0 0 auto;
+  min-width: 24px;
+  min-height: 24px;
+  max-width: 140px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: var(--border-radius-small);
+  background-color: transparent;
+  color: inherit;
+  position: relative;
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace > .toolbarbutton-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace[data-tab-count]:not([data-tab-count="0"])::after {
+  content: attr(data-tab-count);
+  flex: 0 0 auto;
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  padding-inline: 4px;
+  border-radius: 999px;
+  background-color: color-mix(in srgb, currentColor 11%, transparent);
+  opacity: 0.78;
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace:not([aria-pressed="true"]):hover,
+#waterfox-tree-workspaces .waterfox-tree-workspace-add:hover {
+  background-color: var(--toolbarbutton-hover-background);
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace:not([aria-pressed="true"]):hover:active,
+#waterfox-tree-workspaces .waterfox-tree-workspace-add:hover:active {
+  background-color: var(--toolbarbutton-active-background);
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  list-style-image: url("chrome://global/skin/icons/plus.svg");
+  -moz-context-properties: fill;
+  fill: currentColor;
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace-add > .toolbarbutton-icon {
+  width: 16px;
+  height: 16px;
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace-add > .toolbarbutton-text {
+  display: none;
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace[aria-pressed="true"] {
+  background-color: var(
+    --tab-selected-bgcolor,
+    color-mix(in srgb, currentColor 14%, transparent)
+  );
+  color: var(--tab-selected-textcolor, inherit);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--focus-outline-color, AccentColor);
+}
+
+@media (forced-colors) {
+  #waterfox-tree-workspaces .waterfox-tree-workspace[aria-pressed="true"] {
+    outline: 1px solid SelectedItem;
+    outline-offset: -1px;
+  }
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace[data-mirrored] {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--focus-outline-color, AccentColor) 48%, transparent);
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace[data-mirrored][aria-pressed="true"] {
+  box-shadow:
+    inset 0 -2px 0 var(--focus-outline-color, AccentColor),
+    inset 0 0 0 1px color-mix(in srgb, var(--focus-outline-color, AccentColor) 55%, transparent);
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace[data-muted] {
+  opacity: 0.88;
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace[data-offline] {
+  background-color: color-mix(in srgb, #d97706 14%, transparent);
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace[data-agents-banned] {
+  outline: 1px dashed color-mix(in srgb, #dc2626 62%, transparent);
+  outline-offset: -1px;
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace[data-offline][data-agents-banned] {
+  background-color: color-mix(in srgb, #dc2626 12%, transparent);
+}
+
+#waterfox-tree-workspaces :is(.waterfox-tree-workspace, .waterfox-tree-workspace-add)[data-drop-target="true"] {
+  outline: 2px solid var(--focus-outline-color, AccentColor);
+  outline-offset: -2px;
+  background-color: color-mix(
+    in srgb,
+    var(--focus-outline-color, AccentColor) 14%,
+    transparent
+  );
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace[data-reorder-position="before"] {
+  box-shadow: inset 2px 0 0 var(--focus-outline-color, AccentColor);
+}
+
+#waterfox-tree-workspaces .waterfox-tree-workspace[data-reorder-position="after"] {
+  box-shadow: inset -2px 0 0 var(--focus-outline-color, AccentColor);
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs {
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+#vertical-tabs[tree-tabs-enabled] tab-group[data-workspace-hidden] {
+  display: none;
 }
 
 /* Collapsed vertical tabs have no room for indentation or twisties. */
 #vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs:not([expanded]) {
-  --tree-indent-unit: 0;
+  --tree-indent-unit: 0px;
 }
 
 /* Hierarchy */
-#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-level] {
-  margin-inline-start: calc(var(--tree-indent-unit) * var(--tree-level, 0)) !important;
+#vertical-tabs[tree-tabs-enabled] :is(.tabbrowser-tab, tab-split-view-wrapper)[data-tree-level] {
+  --tree-row-indent: calc(var(--tree-indent-unit) * var(--tree-level, 0));
+  --tree-guide-width: 0px;
 }
 
-#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[expanded] tab-group:not([collapsed]) > .tabbrowser-tab[data-tree-level] {
-  margin-inline-start: calc(var(--space-medium) + var(--tree-indent-unit) * var(--tree-level, 0)) !important;
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-level] {
+  margin-inline-start: var(--tree-row-indent) !important;
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[expanded] tab-group:not([collapsed]) > :is(.tabbrowser-tab, tab-split-view-wrapper)[data-tree-level] {
+  --tree-row-indent: calc(
+    var(--space-medium) +
+    var(--group-depth, 0) * var(--tree-indent-unit) +
+    var(--tree-indent-unit) * var(--tree-level, 0)
+  );
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[expanded] tab-group[collapsed] > :is(.tabbrowser-tab, tab-split-view-wrapper)[data-tree-level] {
+  --tree-row-indent: var(--space-medium);
 }
 
 #vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[expanded] tab-group[collapsed] > .tabbrowser-tab[data-tree-level] {
-  margin-inline-start: var(--space-medium) !important;
   border-inline-start: none;
+  --tree-guide-width: 0px;
 }
 
 #vertical-tabs[tree-tabs-enabled] :is(.tabbrowser-tab, tab-split-view-wrapper)[data-tree-hidden] {
   display: none;
+}
+
+#vertical-tabs[tree-tabs-enabled] :is(.tabbrowser-tab, tab-split-view-wrapper, tab-group)[data-tree-focus-hidden] {
+  display: none !important;
+}
+
+#waterfox-tree-focus-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 4px 6px 2px;
+  padding: 5px 8px;
+  border-radius: var(--border-radius-small, 6px);
+  background-color: color-mix(
+    in oklch,
+    var(--focus-outline-color, AccentColor) 14%,
+    var(--lwt-accent-color, Canvas)
+  );
+  border: 1px solid color-mix(in oklch, var(--focus-outline-color, AccentColor) 42%, transparent);
+  font-size: 11px;
+  line-height: 1.3;
+  color: inherit;
+}
+
+#waterfox-tree-focus-banner[hidden] {
+  display: none;
+}
+
+.waterfox-tree-focus-banner-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.waterfox-tree-focus-banner-exit {
+  appearance: none;
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.waterfox-tree-focus-banner-exit:hover {
+  background: color-mix(in srgb, currentColor 18%, transparent);
+}
+
+/* Per-tab persistent color accents (independent of native tab groups). */
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-tab-color="red"],
+#context_tabColorMenuPopup menuitem[data-tree-tab-color="red"] {
+  --tree-tab-accent: oklch(64% 0.21 25);
+}
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-tab-color="orange"],
+#context_tabColorMenuPopup menuitem[data-tree-tab-color="orange"] {
+  --tree-tab-accent: oklch(72% 0.18 55);
+}
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-tab-color="yellow"],
+#context_tabColorMenuPopup menuitem[data-tree-tab-color="yellow"] {
+  --tree-tab-accent: oklch(79% 0.16 95);
+}
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-tab-color="green"],
+#context_tabColorMenuPopup menuitem[data-tree-tab-color="green"] {
+  --tree-tab-accent: oklch(68% 0.17 148);
+}
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-tab-color="cyan"],
+#context_tabColorMenuPopup menuitem[data-tree-tab-color="cyan"] {
+  --tree-tab-accent: oklch(71% 0.14 205);
+}
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-tab-color="blue"],
+#context_tabColorMenuPopup menuitem[data-tree-tab-color="blue"] {
+  --tree-tab-accent: oklch(64% 0.19 258);
+}
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-tab-color="purple"],
+#context_tabColorMenuPopup menuitem[data-tree-tab-color="purple"] {
+  --tree-tab-accent: oklch(64% 0.20 302);
+}
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-tab-color="pink"],
+#context_tabColorMenuPopup menuitem[data-tree-tab-color="pink"] {
+  --tree-tab-accent: oklch(68% 0.20 350);
+}
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-tab-color="gray"],
+#context_tabColorMenuPopup menuitem[data-tree-tab-color="gray"] {
+  --tree-tab-accent: oklch(64% 0.02 250);
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"] .tabbrowser-tab[data-tree-tab-color]:not([pinned]) > .tab-stack > .tab-background {
+  box-shadow: inset 3px 0 0 0 var(--tree-tab-accent);
+  background-color: color-mix(in oklch, var(--tree-tab-accent) 13%, transparent);
+
+  &:dir(rtl) {
+    box-shadow: inset -3px 0 0 0 var(--tree-tab-accent);
+  }
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"] .tabbrowser-tab[data-tree-tab-color]:not([pinned]):hover > .tab-stack > .tab-background {
+  background-color: color-mix(in oklch, var(--tree-tab-accent) 20%, var(--tab-background-color-hover));
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"] .tabbrowser-tab[data-tree-tab-color]:is([selected], [multiselected]):not([pinned]) > .tab-stack > .tab-background {
+  box-shadow: inset 3.5px 0 0 0 var(--tree-tab-accent);
+
+  &:dir(rtl) {
+    box-shadow: inset -3.5px 0 0 0 var(--tree-tab-accent);
+  }
+}
+
+#context_tabColorMenuPopup menuitem[data-tree-tab-color]:not([data-tree-tab-color=""])::after {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  margin-inline-start: 10px;
+  background-color: var(--tree-tab-accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 24%, transparent);
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"] :is(.tabbrowser-tab, tab-split-view-wrapper)[data-tree-sticky]:not([dragtarget]) {
+  position: sticky !important;
+  top: var(--tree-sticky-top);
+  bottom: var(--tree-sticky-bottom);
+  z-index: 5 !important;
+  overflow: visible !important;
+}
+
+/* Full-strip opaque backdrop masks scrolled content across both the row body
+   and any leading tree/group indentation gutter, while painting behind the tab
+   pill, group line, and disclosure control. */
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"] :is(.tabbrowser-tab, tab-split-view-wrapper)[data-tree-sticky]:not([dragtarget])::before {
+  content: "";
+  position: absolute;
+  inset-block: -0.5px;
+  inset-inline-start: calc(-1 * (var(--tree-row-indent, 0px) + var(--tree-guide-width, 0px)));
+  inset-inline-end: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: var(--lwt-accent-color, Canvas);
+  background-image: var(--tree-sticky-backdrop-image);
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"] .tabbrowser-tab[data-tree-sticky][data-tree-level]:not([data-tree-level="0"], [dragtarget]) > .tab-stack {
+  box-shadow: -1px 0 0 0 var(--border-color-deemphasized);
+
+  &:dir(rtl) {
+    box-shadow: 1px 0 0 0 var(--border-color-deemphasized);
+  }
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"][expanded] tab-group[collapsed] > .tabbrowser-tab[data-tree-sticky][data-tree-level] > .tab-stack,
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"] tab-split-view-wrapper .tabbrowser-tab[data-tree-sticky][data-tree-level] > .tab-stack {
+  box-shadow: none;
+}
+
+/* Only the boundary row of a stuck stack facing scrolled content draws a
+   full-strip edge divider, avoiding dark bands between stacked sticky tabs. */
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"] :is(.tabbrowser-tab, tab-split-view-wrapper)[data-tree-stuck-edge="top"]:not([dragtarget])::before {
+  border-block-end: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  box-shadow: 0 5px 10px -6px color-mix(in srgb, black 28%, transparent);
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"] :is(.tabbrowser-tab, tab-split-view-wrapper)[data-tree-stuck-edge="bottom"]:not([dragtarget])::before {
+  border-block-start: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  box-shadow: 0 -5px 10px -6px color-mix(in srgb, black 28%, transparent);
+}
+
+/* User-chosen sticky tabs get a distinct elevated edge outline, stronger
+   contrast when actively stuck against scrolled rows, and a masked pin glyph
+   placed before the close button so close targets stay aligned. */
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"] .tabbrowser-tab[data-tree-user-sticky]:not(:hover, [selected], [multiselected], [dragover-groupTarget], .tablist-keyboard-focus) > .tab-stack > .tab-background {
+  outline: 1.5px solid color-mix(in oklch, var(--focus-outline-color, AccentColor) 48%, transparent) !important;
+  outline-offset: -1.5px !important;
+  background-color: color-mix(in oklch, var(--focus-outline-color, AccentColor) 13%, var(--lwt-accent-color, Canvas));
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"] .tabbrowser-tab[data-tree-user-sticky][data-tree-stuck]:not(:hover, [selected], [multiselected], [dragover-groupTarget], .tablist-keyboard-focus) > .tab-stack > .tab-background {
+  outline-color: color-mix(in oklch, var(--focus-outline-color, AccentColor) 66%, transparent) !important;
+  background-color: color-mix(in oklch, var(--focus-outline-color, AccentColor) 17%, var(--lwt-accent-color, Canvas));
+  box-shadow: 0 2px 6px -2px color-mix(in srgb, black 24%, transparent);
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"] .tabbrowser-tab[data-tree-tab-color][data-tree-user-sticky][data-tree-stuck]:not([pinned]) > .tab-stack > .tab-background {
+  box-shadow: inset 3px 0 0 0 var(--tree-tab-accent), 0 2px 6px -2px color-mix(in srgb, black 24%, transparent);
+
+  &:dir(rtl) {
+    box-shadow: inset -3px 0 0 0 var(--tree-tab-accent), 0 2px 6px -2px color-mix(in srgb, black 24%, transparent);
+  }
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"] .tabbrowser-tab[data-tree-user-sticky]:hover:not([selected], [multiselected], [dragover-groupTarget], .tablist-keyboard-focus) > .tab-stack > .tab-background {
+  outline: 1.5px solid color-mix(in oklch, var(--focus-outline-color, AccentColor) 68%, transparent) !important;
+  outline-offset: -1.5px !important;
+  background-color: color-mix(
+    in oklch,
+    var(--focus-outline-color, AccentColor) 18%,
+    var(--tab-background-color-hover)
+  ) !important;
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"][expanded] .tabbrowser-tab:is([data-tree-user-sticky], [data-tree-collapsed]) .tab-close-button {
+  order: 3;
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"][expanded] .tabbrowser-tab[data-tree-user-sticky] .tab-content::after {
+  content: "";
+  order: 2;
+  display: inline-block;
+  inline-size: 11px;
+  block-size: 11px;
+  margin-inline: var(--space-xxsmall);
+  flex-shrink: 0;
+  background-color: currentColor;
+  mask: url("chrome://browser/skin/pin-12.svg") center / contain no-repeat;
+  opacity: 0.58;
+  pointer-events: none;
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[orient="vertical"][expanded] .tabbrowser-tab[data-tree-user-sticky]:is(:hover, [selected]) .tab-content::after {
+  opacity: 0.78;
+}
+
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-group-inherited] .tab-background::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-inline-start: 2px solid light-dark(var(--tab-group-color), var(--tab-group-color-invert));
+  border-radius: inherit;
+  background-color: color-mix(in srgb, light-dark(var(--tab-group-color), var(--tab-group-color-invert)) 8%, transparent);
+  pointer-events: none;
 }
 
 /* Disclosure control */
@@ -123,15 +596,340 @@
   --tree-twisty-rotation: 90deg;
 }
 
-/* Hierarchy guide */
+/* Periodic 4-Phase Topographic Ancestry & Multi-Column Gutter Spine Rails */
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-phase="0"],
+#vertical-tabs[tree-tabs-enabled] tab-split-view-wrapper[data-tree-phase="0"] {
+  --tree-stratum-tint: var(--tree-phase-0-tint);
+  --tree-stratum-edge: var(--tree-phase-0-edge);
+  --tree-stratum-active: var(--tree-phase-0-rail-active);
+}
+
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-phase="1"],
+#vertical-tabs[tree-tabs-enabled] tab-split-view-wrapper[data-tree-phase="1"] {
+  --tree-stratum-tint: var(--tree-phase-1-tint);
+  --tree-stratum-edge: var(--tree-phase-1-edge);
+  --tree-stratum-active: var(--tree-phase-1-rail-active);
+}
+
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-phase="2"],
+#vertical-tabs[tree-tabs-enabled] tab-split-view-wrapper[data-tree-phase="2"] {
+  --tree-stratum-tint: var(--tree-phase-2-tint);
+  --tree-stratum-edge: var(--tree-phase-2-edge);
+  --tree-stratum-active: var(--tree-phase-2-rail-active);
+}
+
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-phase="3"],
+#vertical-tabs[tree-tabs-enabled] tab-split-view-wrapper[data-tree-phase="3"] {
+  --tree-stratum-tint: var(--tree-phase-3-tint);
+  --tree-stratum-edge: var(--tree-phase-3-edge);
+  --tree-stratum-active: var(--tree-phase-3-rail-active);
+}
+
 #vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-level]:not([data-tree-level="0"]) {
-  border-inline-start: 1px solid var(--border-color-deemphasized);
+  border-inline-start: 1.5px solid var(--tree-stratum-edge, var(--border-color-deemphasized));
+  --tree-guide-width: 1.5px;
+}
+
+/* Preorder-terminating ancestor continuation rails across the left indent gutter.
+   Each column c (0 .. clampedLevel - 1) sits directly under ancestor A_c's own
+   left spine in A_c's periodic phase color and terminates cleanly at A_c's last
+   visible descendant without overhanging subsequent sibling branches. */
+#vertical-tabs[tree-tabs-enabled]
+  #tabbrowser-tabs[orient="vertical"][expanded]
+  :is(.tabbrowser-tab, tab-split-view-wrapper)[data-tree-level]:not([data-tree-level="0"]) {
+  position: relative;
+  overflow: visible;
+}
+
+#vertical-tabs[tree-tabs-enabled]
+  #tabbrowser-tabs[orient="vertical"][expanded]
+  :is(.tabbrowser-tab, tab-split-view-wrapper)[data-tree-level]:not([data-tree-level="0"], [data-tree-drop-position], [dragtarget])::after {
+  content: "";
+  position: absolute;
+  inset-block: -1px;
+  inset-inline-start: calc(
+    -1 * (var(--tree-indent-unit) * var(--tree-level, 0) + var(--tree-guide-width, 0px))
+  );
+  inline-size: calc(var(--tree-indent-unit) * var(--tree-level, 0));
+  background: var(--tree-rails-background, none);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Whisper-minimal periodic surface tint across expanded nested strata, plus
+   alternating sibling-branch parity micro-step so adjacent cousin subtrees
+   remain distinct without visual clutter. */
+#vertical-tabs[tree-tabs-enabled]
+  #tabbrowser-tabs[orient="vertical"][expanded]
+  .tabbrowser-tab[data-tree-phase]:not([selected], [multiselected], [dragover-groupTarget], [data-tree-user-sticky])
+  > .tab-stack
+  > .tab-background {
+  background-image: linear-gradient(
+    to right,
+    color-mix(in oklab, var(--tree-stratum-tint) 100%, transparent),
+    color-mix(in oklab, var(--tree-stratum-tint) 42%, transparent) 78%,
+    transparent
+  );
+}
+
+#vertical-tabs[tree-tabs-enabled]
+  #tabbrowser-tabs[orient="vertical"][expanded]
+  .tabbrowser-tab[data-tree-phase][data-tree-branch-parity="odd"]:not([selected], [multiselected], [dragover-groupTarget])
+  > .tab-stack
+  > .tab-background {
+  box-shadow: inset 0 1px 0 color-mix(in srgb, currentColor 4%, transparent);
+}
+
+/* Clamped-depth indicator when a narrow sidebar clamps pixel indentation:
+   double left spine keeps deeper strata distinguishable even at max indent. */
+#vertical-tabs[tree-tabs-enabled]
+  #tabbrowser-tabs[orient="vertical"][expanded]
+  .tabbrowser-tab[data-tree-clamped-depth]
+  > .tab-stack
+  > .tab-background {
+  box-shadow: inset 2px 0 0 var(--tree-stratum-edge, var(--border-color-deemphasized));
+}
+
+/* Active & Hovered Umbilical Lineage Illumination:
+   Direct parent P lights up with a crisp phase-matched left accent bar and
+   warmed background tint; higher ancestors show a subtle secondary spine. */
+#vertical-tabs[tree-tabs-enabled]
+  #tabbrowser-tabs[orient="vertical"][expanded]
+  .tabbrowser-tab[data-tree-lineage="parent"] {
+  border-inline-start-color: var(
+    --tree-stratum-active,
+    var(--focus-outline-color, AccentColor)
+  );
+}
+
+#vertical-tabs[tree-tabs-enabled]
+  #tabbrowser-tabs[orient="vertical"][expanded]
+  .tabbrowser-tab[data-tree-lineage="parent"]
+  > .tab-stack
+  > .tab-background {
+  box-shadow: inset 2.5px 0 0 var(
+    --tree-stratum-active,
+    var(--focus-outline-color, AccentColor)
+  ) !important;
+  background-color: color-mix(
+    in oklab,
+    var(--tree-stratum-active, var(--focus-outline-color, AccentColor)) 11%,
+    transparent
+  );
+}
+
+#vertical-tabs[tree-tabs-enabled]
+  #tabbrowser-tabs[orient="vertical"][expanded]
+  .tabbrowser-tab[data-tree-lineage="ancestor"]
+  > .tab-stack
+  > .tab-background {
+  box-shadow: inset 1.5px 0 0 color-mix(
+    in oklab,
+    var(--tree-stratum-active, var(--focus-outline-color, AccentColor)) 58%,
+    transparent
+  );
+}
+
+@keyframes waterfox-tree-ancestor-pulse {
+  0% {
+    outline: 2px solid var(--focus-outline-color, AccentColor);
+    outline-offset: -2px;
+  }
+  100% {
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+  }
+}
+
+#vertical-tabs[tree-tabs-enabled]
+  .tabbrowser-tab[data-tree-lineage-pulse="true"]
+  > .tab-stack
+  > .tab-background {
+  animation: waterfox-tree-ancestor-pulse 880ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Tab-attached <tab-group> square inherits its parent tab's periodic phase spine */
+#vertical-tabs[tree-tabs-enabled]
+  #tabbrowser-tabs[orient="vertical"][expanded]
+  tab-group[data-group-tree-phase="0"] > .tab-group-label-container {
+  border-inline-start: 1.5px solid var(--tree-phase-0-edge);
+  padding-inline-start: 4px;
+}
+#vertical-tabs[tree-tabs-enabled]
+  #tabbrowser-tabs[orient="vertical"][expanded]
+  tab-group[data-group-tree-phase="1"] > .tab-group-label-container {
+  border-inline-start: 1.5px solid var(--tree-phase-1-edge);
+  padding-inline-start: 4px;
+}
+#vertical-tabs[tree-tabs-enabled]
+  #tabbrowser-tabs[orient="vertical"][expanded]
+  tab-group[data-group-tree-phase="2"] > .tab-group-label-container {
+  border-inline-start: 1.5px solid var(--tree-phase-2-edge);
+  padding-inline-start: 4px;
+}
+#vertical-tabs[tree-tabs-enabled]
+  #tabbrowser-tabs[orient="vertical"][expanded]
+  tab-group[data-group-tree-phase="3"] > .tab-group-label-container {
+  border-inline-start: 1.5px solid var(--tree-phase-3-edge);
+  padding-inline-start: 4px;
+}
+
+/* Off-screen Parent Whisper Pill: floats unobtrusively at the top edge of the
+   vertical tab strip ONLY when hovering/focusing a nested tab whose direct
+   parent is scrolled out of view. Clicking jumps straight to that parent. */
+#waterfox-tree-parent-whisper {
+  position: absolute;
+  inset-block-start: 30px;
+  inset-inline: 6px;
+  z-index: 9;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-inline-size: calc(100% - 12px);
+  block-size: 22px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  background-color: color-mix(
+    in srgb,
+    var(--toolbox-background-color, Canvas) 96%,
+    currentColor 4%
+  );
+  color: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+  box-shadow: 0 3px 10px -4px rgba(0, 0, 0, 0.35);
+}
+
+#waterfox-tree-parent-whisper[hidden] {
+  display: none !important;
+}
+
+#waterfox-tree-parent-whisper:hover {
+  border-color: var(--focus-outline-color, AccentColor);
+}
+
+#waterfox-tree-parent-whisper .waterfox-tree-parent-whisper-dot {
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+  background-color: var(--focus-outline-color, AccentColor);
+}
+
+#waterfox-tree-parent-whisper[data-tree-phase="0"] .waterfox-tree-parent-whisper-dot {
+  background-color: var(--tree-phase-0-rail-active);
+}
+#waterfox-tree-parent-whisper[data-tree-phase="1"] .waterfox-tree-parent-whisper-dot {
+  background-color: var(--tree-phase-1-rail-active);
+}
+#waterfox-tree-parent-whisper[data-tree-phase="2"] .waterfox-tree-parent-whisper-dot {
+  background-color: var(--tree-phase-2-rail-active);
+}
+#waterfox-tree-parent-whisper[data-tree-phase="3"] .waterfox-tree-parent-whisper-dot {
+  background-color: var(--tree-phase-3-rail-active);
+}
+
+#waterfox-tree-parent-whisper .waterfox-tree-parent-whisper-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-inline-size: 0;
+  opacity: 0.92;
 }
 
 /* Drop target */
-#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-drop-target="child"] {
-  outline: 2px solid var(--focus-outline-color);
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-drop-target="child"] > .tab-stack > .tab-background {
+  outline: 2px solid var(--focus-outline-color, AccentColor) !important;
+  outline-offset: -2px !important;
+}
+
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-drop-target="child"][data-tree-drop-slot-muted] > .tab-stack > .tab-background {
+  outline: 1px solid color-mix(in srgb, var(--focus-outline-color, AccentColor) 55%, transparent) !important;
+  outline-offset: -1px !important;
+  background-color: color-mix(in srgb, var(--focus-outline-color, AccentColor) 8%, transparent) !important;
+}
+
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tree-drop-target="swap"] > .tab-stack > .tab-background {
+  outline: 2px dashed var(--focus-outline-color, AccentColor) !important;
+  outline-offset: -2px !important;
+  background-color: color-mix(in srgb, var(--focus-outline-color, AccentColor) 12%, transparent) !important;
+}
+
+#vertical-tabs[tree-tabs-enabled] .tab-group-label-container[data-tree-drop-target="group"] {
+  border-radius: var(--tab-border-radius, 4px);
+  background-color: color-mix(
+    in srgb,
+    var(--tab-group-line-color, var(--dragover-tab-group-color, var(--focus-outline-color, AccentColor))) 16%,
+    transparent
+  );
+  outline: 2px solid var(--tab-group-line-color, var(--dragover-tab-group-color, var(--focus-outline-color, AccentColor)));
   outline-offset: -2px;
+}
+
+#vertical-tabs[tree-tabs-enabled] :is(.tabbrowser-tab, tab-split-view-wrapper)[data-tree-drop-position] {
+  position: relative !important;
+  overflow: visible !important;
+}
+
+#vertical-tabs[tree-tabs-enabled] :is(.tabbrowser-tab, tab-split-view-wrapper)[data-tree-drop-position]::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc((var(--tree-drop-level, 0) - var(--tree-level, 0)) * var(--tree-indent-unit) + var(--tab-inner-inline-margin, 4px));
+  inset-inline-end: var(--tab-inner-inline-margin, 4px);
+  height: 2.5px;
+  background-color: var(--focus-outline-color, AccentColor);
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 6;
+}
+
+#vertical-tabs[tree-tabs-enabled] :is(.tabbrowser-tab, tab-split-view-wrapper)[data-tree-drop-position][data-tree-drop-in-group="true"]::after {
+  background-color: var(--tab-group-line-color, var(--dragover-tab-group-color, var(--focus-outline-color, AccentColor)));
+}
+
+#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[expanded] tab-group:not([collapsed]) > :is(.tabbrowser-tab, tab-split-view-wrapper)[data-tree-drop-position]:not([data-tree-drop-in-group="true"])::after {
+  inset-inline-start: calc(
+    (var(--tree-drop-level, 0) - var(--tree-level, 0)) * var(--tree-indent-unit) -
+    var(--space-medium, 8px) -
+    var(--group-depth, 0) * var(--tree-indent-unit) +
+    var(--tab-inner-inline-margin, 4px)
+  );
+}
+
+#vertical-tabs[tree-tabs-enabled] :is(.tabbrowser-tab, tab-split-view-wrapper)[data-tree-drop-position="before"]::after {
+  top: -1px;
+}
+
+#vertical-tabs[tree-tabs-enabled] :is(.tabbrowser-tab, tab-split-view-wrapper)[data-tree-drop-position="after"]::after {
+  bottom: -1px;
+}
+
+#vertical-tabs[tree-tabs-enabled] .tab-group-label-container[data-tree-drop-position] {
+  position: relative !important;
+  overflow: visible !important;
+}
+
+/* Use ::before on group headers so ::after stays reserved for tabs.css vertical group lines. */
+#vertical-tabs[tree-tabs-enabled] .tab-group-label-container[data-tree-drop-position]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc(var(--tree-drop-level, 0) * var(--tree-indent-unit) + var(--tab-inner-inline-margin, 4px));
+  inset-inline-end: var(--tab-inner-inline-margin, 4px);
+  height: 2.5px;
+  background-color: var(--focus-outline-color, AccentColor);
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 6;
+}
+
+#vertical-tabs[tree-tabs-enabled] .tab-group-label-container[data-tree-drop-position="before"]::before {
+  top: -2px;
+}
+
+#vertical-tabs[tree-tabs-enabled] .tab-group-label-container[data-tree-drop-position="after"]::before {
+  bottom: -2px;
 }
 
 #vertical-tabs[tree-tabs-enabled] #tabbrowser-arrowscrollbox[overflowing] > #tabbrowser-arrowscrollbox-periphery > #tabs-newtab-button {
@@ -182,18 +980,12 @@
 /* A split view pair reads as one tree row: the wrapper is indented by its
    first pane's level and the panes stay flush inside it. */
 #vertical-tabs[tree-tabs-enabled] tab-split-view-wrapper[data-tree-level] {
-  margin-inline-start: calc(var(--tree-indent-unit) * var(--tree-level, 0));
-}
-
-#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[expanded] tab-group:not([collapsed]) > tab-split-view-wrapper[data-tree-level] {
-  margin-inline-start: calc(var(--space-medium) + var(--tree-indent-unit) * var(--tree-level, 0));
-}
-
-#vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs[expanded] tab-group[collapsed] > tab-split-view-wrapper[data-tree-level] {
-  margin-inline-start: var(--space-medium);
+  margin-inline-start: var(--tree-row-indent) !important;
 }
 
 #vertical-tabs[tree-tabs-enabled] #tabbrowser-tabs tab-split-view-wrapper .tabbrowser-tab[data-tree-level] {
+  --tree-row-indent: 0px;
+  --tree-guide-width: 0px;
   margin-inline-start: 0 !important;
   border-inline-start: none;
 }
@@ -208,18 +1000,28 @@
   display: flex !important;
 }
 
-/* Descendant counter on collapsed parents */
+/* Descendant counter pill on collapsed parents, ordered after the title and
+   before sticky pin / close controls so favicons stay aligned with leaves. */
 #vertical-tabs[tree-tabs-enabled]
   #tabbrowser-tabs[expanded]
   .tabbrowser-tab[data-tree-collapsed]
   .tab-content[data-tree-counter]:not([data-tree-counter="0"])::before {
-  content: "(" attr(data-tree-counter) ")";
-  margin-inline-end: var(--space-xsmall);
+  content: attr(data-tree-counter);
+  order: 1;
+  box-sizing: border-box;
+  min-inline-size: 16px;
+  padding-inline: 5px;
+  margin-inline: var(--space-xsmall) var(--space-xxsmall);
+  border-radius: 999px;
+  background-color: color-mix(in srgb, currentColor 12%, transparent);
   align-self: center;
   flex: none;
   color: currentColor;
-  opacity: var(--opacity-deemphasized);
-  font-size: var(--font-size-small);
+  opacity: 0.82;
+  font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 
 #vertical-tabs[tree-tabs-enabled]
@@ -229,3 +1031,28 @@
   .tab-content[data-tree-counter]:not([data-tree-counter="0"])::before {
   content: none;
 }
+
+/* Prevent oversized tab context menus from spilling outside the viewport. */
+#tabContextMenu {
+  max-height: calc(100vh - 24px);
+}
+
+/* Bookmark-style vertical tab separator row respecting tree indentation */
+#vertical-tabs[tree-tabs-enabled] .tabbrowser-tab[data-tab-separator="true"] {
+  min-height: 10px !important;
+  max-height: 12px !important;
+  height: 12px !important;
+  padding-block: 2px !important;
+  padding-inline: 8px !important;
+  margin-inline-start: var(--tree-row-indent, var(--tree-indent, 0px)) !important;
+  background-image: none !important;
+
+  &::before {
+    display: none !important;
+  }
+
+  .tab-tree-disclosure {
+    display: none !important;
+  }
+}
+

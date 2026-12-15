@@ -278,9 +278,9 @@ add_task(async function test_tree_projection_reuses_metrics_and_descendants() {
     is(measurements, 1, "A full projection measures the sidebar once");
     for (const tab of gBrowser.tabs) {
       is(
-        descendantReads.get(tab),
-        1,
-        "Audio, counter and tooltip share one descendant traversal per row"
+        descendantReads.get(tab) || 0,
+        0,
+        "Full projection computes audio, counter and tooltip in one linear pass without per-row descendant traversals"
       );
     }
     controller._updateTab(child, 16, 0);

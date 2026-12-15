@@ -342,11 +342,16 @@ add_task(async function test_close_commands_own_or_borrow_one_snapshot() {
             snapshot.entries.find(entry => entry.tab == child).collapsed,
             "Collapse state was captured before mutation"
           );
-          if (command != "request") {
-            is(
-              service.getParent(grandchild),
-              null,
-              "Commands remove the model before browser tabs"
+          is(
+            service.getParent(grandchild),
+            child,
+            "The live relationship survives until native removal commits"
+          );
+          for (const tab of requested) {
+            Assert.deepEqual(
+              service.getTabsClosingWith(tab, { isUserTriggered: true }),
+              [tab],
+              "The native batch already contains the other members"
             );
           }
           Assert.deepEqual(
@@ -368,7 +373,7 @@ add_task(async function test_close_commands_own_or_borrow_one_snapshot() {
             "tree-tabs-close-requested"
           );
         } else {
-          controller._closeTrees([root], {
+          await controller._closeTrees([root], {
             descendantsOnly: command == "descendants",
           });
         }

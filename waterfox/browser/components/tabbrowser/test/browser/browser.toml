@@ -47,11 +47,25 @@ tags = "vertical-tabs"
 
 ["browser_tab_group_cross_window_order.js"]
 
+["browser_tab_isolation.js"]
+
+["browser_tab_isolation_extensions.js"]
+
+["browser_linked_tabs.js"]
+
+["browser_linked_tab_extensions.js"]
+
+["browser_linked_tab_privacy.js"]
+
 ["browser_tree_tabs_auto_collapse.js"]
 
 ["browser_tree_tabs_basic.js"]
 
 ["browser_tree_tabs_bookmarks.js"]
+
+["browser_tree_tabs_branch_metadata.js"]
+
+["browser_tree_tabs_closed_set_perf.js"]
 
 ["browser_tree_tabs_collapse.js"]
 
@@ -67,6 +81,12 @@ tags = "vertical-tabs"
 
 ["browser_tree_tabs_group_placement_regressions.js"]
 
+["browser_group_properties.js"]
+
+["browser_group_policy_opening.js"]
+
+["browser_tab_group_policy.js"]
+
 ["browser_tree_tabs_group_undo_cleanup.js"]
 
 ["browser_tree_tabs_groups.js"]
@@ -79,6 +99,8 @@ tags = "vertical-tabs"
 
 ["browser_tree_tabs_lazy_urls.js"]
 
+["browser_background_tab_deferral.js"]
+
 ["browser_tree_tabs_moves.js"]
 
 ["browser_tree_tabs_mute.js"]
@@ -87,7 +109,11 @@ tags = "vertical-tabs"
 
 ["browser_tree_tabs_open_visibility.js"]
 
+["browser_tree_tabs_placement_flags.js"]
+
 ["browser_tree_tabs_rendering.js"]
+
+["browser_tree_tabs_render_perf.js"]
 
 ["browser_tree_tabs_restore.js"]
 
@@ -96,4 +122,16 @@ tags = "vertical-tabs"
 ["browser_tree_tabs_restore_work.js"]
 
 ["browser_tree_tabs_split_view.js"]
+
+["browser_tree_tabs_sticky.js"]
+
+["browser_tree_tabs_group_inherited.js"]
+
+["browser_tree_tabs_workspaces.js"]
+
+["browser_tree_tabs_workspaces_close.js"]
+
+["browser_tree_tabs_workspaces_hierarchy.js"]
+
+["browser_tree_tabs_workspaces_move_cost.js"]
 

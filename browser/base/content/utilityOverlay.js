@@ -424,16 +424,22 @@ async function openPreferences(paneID, extraArgs) {
     let shouldReplaceFragment = friendlyCategoryName
       ? "whenComparingAndReplace"
       : "whenComparing";
-    newLoad = !win.switchToTabHavingURI(
-      "about:settings" + preferencesURLSuffix,
-      false,
-      {
-        ignoreFragment: shouldReplaceFragment,
-        replaceQueryString: true,
-        triggeringPrincipal:
-          Services.scriptSecurityManager.getSystemPrincipal(),
-      }
+    const disableSwitchMode = Services.prefs.getIntPref(
+      "browser.tabs.disableSwitchToTab",
+      0
     );
+    if (disableSwitchMode === 0) {
+      newLoad = !win.switchToTabHavingURI(
+        "about:settings" + preferencesURLSuffix,
+        false,
+        {
+          ignoreFragment: shouldReplaceFragment,
+          replaceQueryString: true,
+          triggeringPrincipal:
+            Services.scriptSecurityManager.getSystemPrincipal(),
+        }
+      );
+    }
     if (newLoad) {
       newLoad = !win.switchToTabHavingURI(
         "about:preferences" + preferencesURLSuffix,
@@ -491,7 +497,20 @@ function openSwitchingDevicesPage() {
   openTrustedLinkIn(parsedUrl.href, "tab");
 }
 
+function formatWaterfoxVersionLabel() {
+  const upstream = AppConstants.WATERFOX_UPSTREAM_VERSION;
+  const custom = AppConstants.MOZ_APP_VERSION_DISPLAY;
+  return upstream && upstream !== custom
+    ? `Waterfox ${upstream} · Custom ${custom}`
+    : `Waterfox ${custom}`;
+}
+
 function buildHelpMenu() {
+  let versionItem = document.getElementById("waterfox-version-menuitem");
+  if (versionItem) {
+    versionItem.setAttribute("label", formatWaterfoxVersionLabel());
+  }
+
   document.getElementById("feedbackPage").disabled =
     !Services.policies.isAllowed("feedbackCommands");
 

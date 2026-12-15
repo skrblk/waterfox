@@ -496,12 +496,25 @@ function handleArticle(event) {
     if (where === "current") {
       where = "tab";
     }
+    const openAsFirstChild =
+      event?.button === 1 &&
+      (where == "tab" || where == "tabshifted") &&
+      Services.prefs.getBoolPref(
+        "browser.tabs.verticalTabs.tree.middleClickOpenAsFirstChild",
+        false
+      );
     browserWindow.openWebLinkIn(url, where, {
       triggeringPrincipal: Services.scriptSecurityManager.createNullPrincipal(
         {}
       ),
       allowInheritPrincipal: false,
       referrerInfo,
+      ...(openAsFirstChild
+        ? {
+            treePlacement: "first-child",
+            treeAnchorTab: browserWindow.gBrowser?.selectedTab || null,
+          }
+        : {}),
     });
   }
   if (!isPrivate) {

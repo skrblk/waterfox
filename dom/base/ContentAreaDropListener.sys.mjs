@@ -19,6 +19,32 @@ ContentAreaDropListener.prototype = {
     links.push({ url, name, type });
   },
 
+  _addFileLinkFromItem(links, dt, i, types) {
+    let files = dt.files;
+    if (files && i < files.length && files[i]?.mozFullPath) {
+      this._addLink(
+        links,
+        PathUtils.toFileURI(files[i].mozFullPath),
+        files[i].name,
+        "application/x-moz-file"
+      );
+      return true;
+    }
+    if (types?.contains("application/x-moz-file")) {
+      let file = dt.mozGetDataAt("application/x-moz-file", i);
+      if (file instanceof Ci.nsIFile) {
+        this._addLink(
+          links,
+          Services.io.newFileURI(file).spec,
+          file.leafName,
+          "application/x-moz-file"
+        );
+        return true;
+      }
+    }
+    return false;
+  },
+
   _addLinksFromItem(links, dt, i) {
     let types = dt.mozTypesAt(i);
     let type, data;
@@ -27,6 +53,7 @@ ContentAreaDropListener.prototype = {
     if (types.contains(type)) {
       data = dt.mozGetDataAt(type, i);
       if (data) {
+        let added = false;
         let urls = data.split("\n");
         for (let url of urls) {
           // lines beginning with # are comments
@@ -34,9 +61,15 @@ ContentAreaDropListener.prototype = {
             continue;
           }
           url = url.replace(/^\s+|\s+$/g, "");
+          if (!url) {
+            continue;
+          }
           this._addLink(links, url, url, type);
+          added = true;
         }
-        return;
+        if (added) {
+          return;
+        }
       }
     }
 
@@ -46,7 +79,10 @@ ContentAreaDropListener.prototype = {
       if (data) {
         let lines = data.split("\n");
         for (let i = 0, length = lines.length; i < length; i += 2) {
-          this._addLink(links, lines[i], lines[i + 1], type);
+          let url = (lines[i] || "").trim();
+          if (url) {
+            this._addLink(links, url, lines[i + 1] || url, type);
+          }
         }
         return;
       }
@@ -97,6 +133,10 @@ ContentAreaDropListener.prototype = {
             }
           }
 
+          if (!hasURI && this._addFileLinkFromItem(links, dt, i, types)) {
+            return;
+          }
+
           if (!hasURI && numNonLinks > 0) {
             // The whole text is used as a search query. Collapse embedded
             // newlines (and surrounding whitespace) to single spaces, otherwise
@@ -112,15 +152,7 @@ ContentAreaDropListener.prototype = {
     // For shortcuts, we want to check for the file type last, so that the
     // url pointed to in one of the url types is found first before the file
     // type, which points to the actual file.
-    let files = dt.files;
-    if (files && i < files.length) {
-      this._addLink(
-        links,
-        PathUtils.toFileURI(files[i].mozFullPath),
-        files[i].name,
-        "application/x-moz-file"
-      );
-    }
+    this._addFileLinkFromItem(links, dt, i, types);
   },
 
   _getDropLinks(dt) {
@@ -251,6 +283,10 @@ ContentAreaDropListener.prototype = {
     let types = dataTransfer.types;
     if (
       !dataTransfer.files.length &&
+      !types.includes("Files") &&
+      !types.includes("application/x-moz-file") &&
+      !types.includes("application/vnd.portal.files") &&
+      !types.includes("application/vnd.portal.filetransfer") &&
       !types.includes("text/x-moz-url") &&
       !types.includes("text/uri-list") &&
       !types.includes("text/x-moz-text-internal") &&

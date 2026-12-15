@@ -681,3 +681,668 @@ add_task(async function test_rtl_branch_drag_keeps_preorder() {
     await BrowserTestUtils.disableRtlLocale();
   }
 });
+
+add_task(
+  async function test_shift_multiselect_drag_onto_tab_attaches_all_as_children() {
+    await withTreeDragFixture(async add => {
+      const before = add("multi-before");
+      const target = add("multi-target");
+      const first = add("multi-first");
+      const firstChild = add("multi-first-child", first);
+      const second = add("multi-second");
+      const third = add("multi-third");
+      const after = add("multi-after");
+
+      await selectTabByClick(first);
+      EventUtils.synthesizeMouseAtCenter(third, { shiftKey: true }, window);
+      Assert.deepEqual(
+        gBrowser.selectedTabs,
+        [first, firstChild, second, third],
+        "Shift-clicking selects the contiguous tab range including nested rows"
+      );
+
+      await dragTreeTab(second, target, {
+        edge: "center",
+        checkDrag() {
+          is(
+            target.dataset.treeDropTarget,
+            "child",
+            "Dragging a Shift-selected tab range onto a row previews child attachment"
+          );
+        },
+      });
+
+      Assert.deepEqual(
+        gBrowser.TreeTabsService.getChildren(target),
+        [first, second, third],
+        "All Shift-selected root branches attach as children in strip order"
+      );
+      is(
+        getTreeParent(firstChild),
+        first,
+        "Internal subtree structure within the Shift-selected range stays intact"
+      );
+      assertTreeDragOrder(
+        [before, target, first, firstChild, second, third, after],
+        "The attached selection moves cleanly beneath the target parent"
+      );
+    });
+  }
+);
+
+add_task(
+  async function test_discontiguous_multiselect_attach_and_isolation_guard() {
+    const { TabIsolation } = ChromeUtils.importESModule(
+      "resource:///modules/TabIsolation.sys.mjs"
+    );
+    await withTreeDragFixture(async add => {
+      const target = add("ctrl-target");
+      const first = add("ctrl-first");
+      const gap = add("ctrl-gap");
+      const second = add("ctrl-second");
+
+      await selectTabByClick(second);
+      gBrowser.addToMultiSelectedTabs(first);
+      Assert.deepEqual(
+        gBrowser.selectedTabs,
+        [first, second],
+        "Discontiguous tabs are multiselected"
+      );
+
+      await dragTreeTab(second, target, {
+        edge: "center",
+        checkDrag() {
+          is(
+            target.dataset.treeDropTarget,
+            "child",
+            "Discontiguous multiselection also previews child attachment"
+          );
+        },
+      });
+
+      Assert.deepEqual(
+        gBrowser.TreeTabsService.getChildren(target),
+        [first, second],
+        "Discontiguous selected tabs attach in strip order"
+      );
+      is(getTreeParent(gap), null, "Unselected intervening tab stays a root");
+      assertTreeDragOrder(
+        [target, first, second, gap],
+        "Only selected tabs move under the target parent"
+      );
+
+      let isolatedTarget = add("iso-target");
+      await BrowserTestUtils.browserLoaded(isolatedTarget.linkedBrowser);
+      const isolatedMap = await TabIsolation.isolateTabs([isolatedTarget]);
+      isolatedTarget = isolatedMap.get(isolatedTarget);
+      ok(isolatedTarget, "Target tab is isolated");
+
+      const ordinaryA = add("iso-ordinary-a");
+      const ordinaryB = add("iso-ordinary-b");
+      await selectTabByClick(ordinaryA);
+      EventUtils.synthesizeMouseAtCenter(ordinaryB, { shiftKey: true }, window);
+
+      await dragTreeTab(ordinaryA, isolatedTarget, {
+        edge: "center",
+        checkDrag() {
+          isnot(
+            isolatedTarget.dataset.treeDropTarget,
+            "child",
+            "Ordinary multiselected tabs do not preview attachment onto an isolated parent"
+          );
+        },
+      });
+      is(
+        getTreeParent(ordinaryA),
+        null,
+        "Incompatible isolation context blocks multiselect attachment (first)"
+      );
+      is(
+        getTreeParent(ordinaryB),
+        null,
+        "Incompatible isolation context blocks multiselect attachment (second)"
+      );
+      if (isolatedTarget.isConnected) {
+        await BrowserTestUtils.removeTab(isolatedTarget);
+      }
+    });
+  }
+);
+
+add_task(
+  async function test_noncontiguous_group_label_drop_moves_to_header_while_menu_keeps_in_place() {
+    await withNativeGroupDragFixture(async add => {
+      const first = add("scattered-dnd-first");
+      const gap = add("scattered-dnd-gap");
+      const second = add("scattered-dnd-second");
+      const menuAdded = add("scattered-menu-added");
+      const moving = add("scattered-dnd-moving");
+      const movingChild = add("scattered-dnd-moving-child", moving);
+      const group = gBrowser.addTabGroup([first, second], {
+        noncontiguous: true,
+        insertBefore: first,
+        label: "Scattered DnD",
+      });
+
+      gBrowser.moveTabToExistingGroup(menuAdded, group);
+      is(
+        menuAdded.group,
+        group,
+        "Menu-driven addition joins the scattered group"
+      );
+      assertTreeDragOrder(
+        [first, gap, second, menuAdded, moving, movingChild],
+        "Adding via Move Tab to Group keeps the tab in its existing strip slot"
+      );
+
+      await dragTreeTab(moving, group.labelElement, { edge: "center" });
+      is(
+        moving.group,
+        group,
+        "Dropping onto a scattered group header adds the dragged root to the group"
+      );
+      is(
+        movingChild.group,
+        group,
+        "Dragged subtree descendants also join the scattered group"
+      );
+      is(
+        getTreeParent(movingChild),
+        moving,
+        "Dragged subtree keeps its internal parent-child hierarchy"
+      );
+      is(gap.group, null, "Interleaved nonmember remains ungrouped");
+      assertTreeDragOrder(
+        [moving, movingChild, first, gap, second, menuAdded],
+        "Dragging onto a scattered group header moves the dragged branch to the header while keeping existing scattered members in place"
+      );
+    });
+  }
+);
+
+add_task(
+  async function test_drop_parent_onto_descendant_swaps_and_promotes_children() {
+    await withTreeDragFixture(async add => {
+      const before = add("swap-before");
+      const parent = add("swap-parent");
+      const firstChild = add("swap-first-child", parent);
+      const secondChild = add("swap-second-child", parent);
+      const grandchild = add("swap-grandchild", secondChild);
+      const after = add("swap-after");
+
+      // Direct child swap with sibling preservation: drag parent onto secondChild.
+      await dragTreeTab(parent, secondChild, {
+        edge: "center",
+        checkDrag(data) {
+          is(
+            data.dropElement,
+            secondChild,
+            "Native drag targets the descendant row"
+          );
+          is(
+            secondChild.dataset.treeDropTarget,
+            "swap",
+            "Hovering a parent over its descendant previews swap mode"
+          );
+        },
+      });
+
+      is(getTreeParent(firstChild), null, "First child is promoted to root");
+      is(
+        getTreeParent(secondChild),
+        null,
+        "Target descendant is promoted to root"
+      );
+      is(
+        getTreeParent(grandchild),
+        secondChild,
+        "Descendant keeps its own child"
+      );
+      is(
+        getTreeParent(parent),
+        secondChild,
+        "Former parent becomes a child of the target descendant"
+      );
+      Assert.deepEqual(
+        gBrowser.TreeTabsService.getChildren(secondChild),
+        [grandchild, parent],
+        "Former parent appends beneath the target descendant's existing children"
+      );
+      assertTreeDragOrder(
+        [before, firstChild, secondChild, grandchild, parent, after],
+        "Strip order stays in preorder after parent-to-descendant swap"
+      );
+
+      // Deeper descendant swap: secondChild -> grandchild -> (none), now drag secondChild onto grandchild.
+      await dragTreeTab(secondChild, grandchild, {
+        edge: "center",
+        checkDrag() {
+          is(
+            grandchild.dataset.treeDropTarget,
+            "swap",
+            "Dragging onto a child previews swap"
+          );
+        },
+      });
+      is(getTreeParent(grandchild), null, "Grandchild promotes to root");
+      is(getTreeParent(parent), null, "Former sibling promotes alongside it");
+      is(
+        getTreeParent(secondChild),
+        grandchild,
+        "Former parent attaches under grandchild"
+      );
+
+      // Disabling the pref turns parent-onto-descendant drop into a safe no-op.
+      Services.prefs.setBoolPref(
+        "browser.tabs.verticalTabs.tree.moveSoloTabOnDropParentToDescendant",
+        false
+      );
+      try {
+        await dragTreeTab(grandchild, secondChild, {
+          edge: "center",
+          checkDrag() {
+            isnot(
+              secondChild.dataset.treeDropTarget,
+              "swap",
+              "Swap preview is disabled when the pref is false"
+            );
+          },
+        });
+        is(
+          getTreeParent(grandchild),
+          null,
+          "Parent stays root when swap pref is disabled"
+        );
+        is(
+          getTreeParent(secondChild),
+          grandchild,
+          "Child stays attached when swap pref is disabled"
+        );
+      } finally {
+        Services.prefs.clearUserPref(
+          "browser.tabs.verticalTabs.tree.moveSoloTabOnDropParentToDescendant"
+        );
+      }
+    });
+  }
+);
+
+add_task(
+  async function test_drop_slot_indicator_insert_at_top_stationary_and_maxdepth_preview() {
+    await withTreeDragFixture(async add => {
+      const parent = add("slot-parent");
+      const first = add("slot-first", parent);
+      const second = add("slot-second", parent);
+      const moving = add("slot-moving");
+
+      // 1. Edge-gap drop shows indented drop-slot indicator and clears on drop.
+      await dragTreeTab(moving, first, {
+        edge: "before",
+        checkDrag() {
+          is(
+            parent.dataset.treeDropPosition,
+            "after",
+            "Edge gap sets data-tree-drop-position on the anchor row"
+          );
+          is(
+            parent.style.getPropertyValue("--tree-drop-level"),
+            "1",
+            "Drop-slot line is indented to the exact target depth"
+          );
+        },
+      });
+      ok(
+        !parent.hasAttribute("data-tree-drop-position"),
+        "Drop-slot indicator clears after drop"
+      );
+      Assert.deepEqual(
+        gBrowser.TreeTabsService.getChildren(parent),
+        [moving, first, second],
+        "Moving tab landed as first child in the previewed slot"
+      );
+
+      // 2. insertDroppedTabsAt = 0 inserts dropped tab as first child.
+      const newcomer = add("slot-newcomer");
+      Services.prefs.setIntPref(
+        "browser.tabs.verticalTabs.tree.insertDroppedTabsAt",
+        0
+      );
+      try {
+        await dragTreeTab(newcomer, parent, { edge: "center" });
+        Assert.deepEqual(
+          gBrowser.TreeTabsService.getChildren(parent),
+          [newcomer, moving, first, second],
+          "insertDroppedTabsAt = 0 attaches as first child"
+        );
+      } finally {
+        Services.prefs.clearUserPref(
+          "browser.tabs.verticalTabs.tree.insertDroppedTabsAt"
+        );
+      }
+
+      // 3. Stationary strip mode keeps non-dragged rows unshifted during drag.
+      Services.prefs.setBoolPref(
+        "browser.tabs.verticalTabs.tree.drag.stationaryStrip",
+        true
+      );
+      try {
+        await dragTreeTab(second, first, {
+          edge: "before",
+          checkDrag() {
+            is(
+              new DOMMatrixReadOnly(window.getComputedStyle(first).transform)
+                .m42,
+              0,
+              "Stationary strip mode keeps target rows unshifted during drag"
+            );
+          },
+        });
+        Assert.deepEqual(
+          gBrowser.TreeTabsService.getChildren(parent),
+          [newcomer, moving, second, first],
+          "Stationary strip drag still commits the exact reordered slot"
+        );
+      } finally {
+        Services.prefs.clearUserPref(
+          "browser.tabs.verticalTabs.tree.drag.stationaryStrip"
+        );
+      }
+
+      // 4. Preview respects maxDepth (including moving subtree height).
+      const deepParent = add("depth-parent");
+      const deepChild = add("depth-child", deepParent);
+      const branchRoot = add("branch-root");
+      const branchLeaf = add("branch-leaf", branchRoot);
+      Services.prefs.setIntPref("browser.tabs.verticalTabs.tree.maxDepth", 2);
+      try {
+        await dragTreeTab(branchRoot, deepChild, {
+          edge: "center",
+          checkDrag() {
+            isnot(
+              deepChild.dataset.treeDropTarget,
+              "child",
+              "Preview does not outline a parent that would exceed maxDepth"
+            );
+          },
+        });
+        isnot(
+          getTreeParent(branchRoot),
+          deepChild,
+          "Attachment exceeding maxDepth is rejected consistently"
+        );
+        is(
+          getTreeParent(branchLeaf),
+          branchRoot,
+          "Rejected branch keeps its child"
+        );
+      } finally {
+        Services.prefs.clearUserPref("browser.tabs.verticalTabs.tree.maxDepth");
+      }
+
+      // 5. maxVisualIndentLevel caps visual indentation without blocking logical nesting.
+      Services.prefs.setIntPref(
+        "browser.tabs.verticalTabs.tree.maxVisualIndentLevel",
+        1
+      );
+      try {
+        ok(
+          gBrowser.TreeTabsService.attachTab(branchRoot, deepChild),
+          "Logical nesting deeper than maxVisualIndentLevel is still allowed"
+        );
+        await waitForTreeUpdate();
+        is(
+          gBrowser.TreeTabsService.getLevel(branchLeaf),
+          3,
+          "Logical depth reaches level 3"
+        );
+        is(
+          branchLeaf.style.getPropertyValue("--tree-level"),
+          "1",
+          "Visual indentation is capped at maxVisualIndentLevel"
+        );
+      } finally {
+        Services.prefs.clearUserPref(
+          "browser.tabs.verticalTabs.tree.maxVisualIndentLevel"
+        );
+      }
+    });
+  }
+);
+
+add_task(
+  async function test_cross_window_multiselect_forest_and_target_parent_drop() {
+    await enableTreeTabs();
+    Services.prefs.setIntPref(PREF_TREE_AUTO_ATTACH, 0);
+    const otherWin = await BrowserTestUtils.openNewBrowserWindow();
+    const reduceMotion = gReduceMotionOverride;
+    gReduceMotionOverride = true;
+    const otherReduceMotion = otherWin.gReduceMotionOverride;
+    otherWin.gReduceMotionOverride = true;
+    try {
+      await waitForTreeCondition(
+        () => otherWin.gBrowser.TreeTabsService.isActive(otherWin),
+        "Waiting for tree tabs in second window"
+      );
+      const destTarget = BrowserTestUtils.addTab(
+        otherWin.gBrowser,
+        "about:blank?cw-dest-parent",
+        { skipAnimation: true }
+      );
+      otherWin.gBrowser.TreeTabsService.detachTab(destTarget);
+
+      // Build a forest in source window: A (sticky) -> A1 -> A2, and B -> B1.
+      const tabA = BrowserTestUtils.addTab(gBrowser, "about:blank?cw-a", {
+        skipAnimation: true,
+      });
+      const tabA1 = BrowserTestUtils.addTab(gBrowser, "about:blank?cw-a1", {
+        skipAnimation: true,
+      });
+      const tabA2 = BrowserTestUtils.addTab(gBrowser, "about:blank?cw-a2", {
+        skipAnimation: true,
+      });
+      const tabB = BrowserTestUtils.addTab(gBrowser, "about:blank?cw-b", {
+        skipAnimation: true,
+      });
+      const tabB1 = BrowserTestUtils.addTab(gBrowser, "about:blank?cw-b1", {
+        skipAnimation: true,
+      });
+      gBrowser.TreeTabsService.detachTab(tabA);
+      gBrowser.TreeTabsService.attachTab(tabA1, tabA);
+      gBrowser.TreeTabsService.attachTab(tabA2, tabA1);
+      gBrowser.TreeTabsService.setSticky(tabA, true);
+      gBrowser.TreeTabsService.detachTab(tabB);
+      gBrowser.TreeTabsService.attachTab(tabB1, tabB);
+
+      // Select overlapping ancestor+descendant (A, A1) plus separate root (B).
+      gBrowser.selectedTab = tabA;
+      gBrowser.addToMultiSelectedTabs(tabA);
+      gBrowser.addToMultiSelectedTabs(tabA1);
+      gBrowser.addToMultiSelectedTabs(tabB);
+      await waitForTreeUpdate();
+
+      const destRect = destTarget.getBoundingClientRect();
+      const dropEvent = {
+        clientX: destRect.left + destRect.width / 2,
+        clientY: destRect.top + destRect.height / 2,
+      };
+      EventUtils.startDragSession(window, "move");
+      let [result, dt] = EventUtils.synthesizeDragOver(
+        tabA,
+        destTarget,
+        null,
+        "move",
+        window,
+        otherWin,
+        dropEvent
+      );
+      is(
+        EventUtils.synthesizeDropAfterDragOver(
+          result,
+          dt,
+          destTarget,
+          otherWin,
+          dropEvent
+        ),
+        "move",
+        "Cross-window multiselect forest drop accepted"
+      );
+
+      const findInOther = url =>
+        Array.from(otherWin.gBrowser.tabs).find(
+          t => t.linkedBrowser?.currentURI?.spec == url
+        );
+      await waitForTreeCondition(
+        () =>
+          findInOther("about:blank?cw-a") &&
+          findInOther("about:blank?cw-a1") &&
+          findInOther("about:blank?cw-a2") &&
+          findInOther("about:blank?cw-b") &&
+          findInOther("about:blank?cw-b1"),
+        "All forest tabs adopted into destination window"
+      );
+      const newA = findInOther("about:blank?cw-a");
+      const newA1 = findInOther("about:blank?cw-a1");
+      const newA2 = findInOther("about:blank?cw-a2");
+      const newB = findInOther("about:blank?cw-b");
+      const newB1 = findInOther("about:blank?cw-b1");
+      const otherSvc = otherWin.gBrowser.TreeTabsService;
+
+      is(
+        otherSvc.getParent(newA),
+        destTarget,
+        "First adopted forest root attaches directly under destination target"
+      );
+      is(
+        otherSvc.getParent(newB),
+        destTarget,
+        "Second adopted forest root attaches directly under destination target"
+      );
+      is(
+        otherSvc.getParent(newA1),
+        newA,
+        "Adopted subtree A -> A1 preserved across windows"
+      );
+      is(
+        otherSvc.getParent(newA2),
+        newA1,
+        "Adopted subtree A1 -> A2 preserved across windows"
+      );
+      is(
+        otherSvc.getParent(newB1),
+        newB,
+        "Adopted subtree B -> B1 preserved across windows"
+      );
+      ok(
+        otherSvc.isSticky(newA),
+        "Sticky state survives cross-window tree drag"
+      );
+    } finally {
+      gReduceMotionOverride = reduceMotion;
+      otherWin.gReduceMotionOverride = otherReduceMotion;
+      await BrowserTestUtils.closeWindow(otherWin);
+    }
+  }
+);
+
+add_task(
+  async function test_external_file_and_link_drop_preview_and_slot_insertion() {
+    await withTreeDragFixture(async add => {
+      const parent = add("ext-parent");
+      const child = add("ext-child", parent);
+
+      const tmpFile = Services.dirsvc.get("TmpD", Ci.nsIFile);
+      tmpFile.append("waterfox-tree-external-drop.txt");
+      tmpFile.createUnique(Ci.nsIFile.NORMAL_FILE_TYPE, 0o600);
+      registerCleanupFunction(() => {
+        if (tmpFile.exists()) {
+          tmpFile.remove(false);
+        }
+      });
+      const expectedFileSpec = Services.io.newFileURI(tmpFile).spec;
+
+      const parentRect = parent.getBoundingClientRect();
+      const childRect = child.getBoundingClientRect();
+
+      // 1. Wayland file-manager dragover ("Files" type before files list is populated, copyMove effectAllowed)
+      //    over the center of a tab shows the child drop-target outline.
+      const hoverDt = new DataTransfer();
+      hoverDt.mozSetDataAt("application/x-moz-file", tmpFile, 0);
+      hoverDt.effectAllowed = "copyMove";
+      const centerEvent = new DragEvent("dragover", {
+        bubbles: true,
+        cancelable: true,
+        clientX: Math.round(parentRect.left + 12),
+        clientY: Math.round(parentRect.top + parentRect.height / 2),
+        dataTransfer: hoverDt,
+      });
+      gBrowser.tabContainer.dispatchEvent(centerEvent);
+      ok(centerEvent.defaultPrevented, "External file dragover is accepted");
+      is(
+        hoverDt.dropEffect,
+        "copy",
+        "copyMove file-manager drag negotiates a compatible copy dropEffect"
+      );
+      is(
+        parent.dataset.treeDropTarget,
+        "child",
+        "Hovering a tab body during an external file drag outlines the target tab"
+      );
+
+      // 2. Edge-gap dragover between parent and child shows the indented drop-slot highlight.
+      const slotEvent = new DragEvent("dragover", {
+        bubbles: true,
+        cancelable: true,
+        clientX: Math.round(childRect.left + 12),
+        clientY: Math.round(childRect.top + 2),
+        dataTransfer: hoverDt,
+      });
+      gBrowser.tabContainer.dispatchEvent(slotEvent);
+      is(
+        parent.dataset.treeDropPosition,
+        "after",
+        "External file dragover on an edge gap highlights the exact insertion slot"
+      );
+      is(
+        parent.style.getPropertyValue("--tree-drop-level"),
+        "1",
+        "External file drop-slot indicator is indented to the target tree depth"
+      );
+
+      // 3. Dropping the local file at that slot opens file:// directly at the previewed tree position.
+      const dropEvent = new DragEvent("drop", {
+        bubbles: true,
+        cancelable: true,
+        clientX: Math.round(childRect.left + 12),
+        clientY: Math.round(childRect.top + 2),
+        dataTransfer: hoverDt,
+      });
+      gBrowser.tabContainer.dispatchEvent(dropEvent);
+
+      await waitForTreeCondition(
+        () =>
+          Array.from(gBrowser.tabs).some(
+            t => t.linkedBrowser?.currentURI?.spec == expectedFileSpec
+          ),
+        "Dropped local file opened in a new tab"
+      );
+      const droppedTab = Array.from(gBrowser.tabs).find(
+        t => t.linkedBrowser?.currentURI?.spec == expectedFileSpec
+      );
+      is(
+        gBrowser.TreeTabsService.getParent(droppedTab),
+        parent,
+        "File dropped into a child slot attaches under the previewed parent"
+      );
+      Assert.deepEqual(
+        gBrowser.TreeTabsService.getChildren(parent),
+        [droppedTab, child],
+        "Dropped file tab is placed at the exact previewed child slot"
+      );
+      ok(
+        !parent.hasAttribute("data-tree-drop-position") &&
+          !parent.hasAttribute("data-tree-drop-target"),
+        "External drop clears all tree drop indicators"
+      );
+    });
+  }
+);

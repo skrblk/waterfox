@@ -589,6 +589,7 @@ document.addEventListener(
           break;
         case "moveTabOptionsMenu":
           gProfiles.populateMoveTabMenu(event.target);
+          gBrowser.TabFeatures.populateWindowMenu(window, event.target);
           break;
       }
     });

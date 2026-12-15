@@ -28,6 +28,9 @@ const TREE_TEST_PREFS = [
   "browser.tabs.verticalTabs.tree.autoGroup.pinnedOpener",
   "browser.tabs.verticalTabs.tree.bookmarks.restoreTree",
   "browser.tabs.verticalTabs.tree.bookmarks.autoGroup",
+  "browser.tabs.verticalTabs.tree.groupTab.temporaryByDefault",
+  "browser.tabs.verticalTabs.tree.groupTab.lifetimeOnParentClose",
+  "browser.tabs.verticalTabs.tree.groupTab.defaultLifetime",
 ];
 const WAIT_FOR_CONDITION_INTERVAL_MS = 200;
 const WAIT_FOR_CONDITION_MAX_TRIES = 50;
@@ -208,6 +211,23 @@ async function openTabContextMenu(tab) {
   EventUtils.synthesizeMouseAtCenter(tab, { type: "contextmenu", button: 2 });
   await shown;
   return menu;
+}
+
+async function activateTabContextItem(menu, item) {
+  const hidden = BrowserTestUtils.waitForPopupEvent(menu, "hidden");
+  const popup = item.closest("menupopup");
+  if (popup && popup != menu) {
+    const parentMenu = popup.parentElement;
+    if (parentMenu && popup.state != "open") {
+      const subShown = BrowserTestUtils.waitForPopupEvent(popup, "shown");
+      parentMenu.openMenu(true);
+      await subShown;
+    }
+    popup.activateItem(item);
+  } else {
+    menu.activateItem(item);
+  }
+  await hidden;
 }
 
 async function closeTabContextMenu() {

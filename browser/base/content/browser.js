@@ -1709,6 +1709,11 @@ function OpenBrowserWindow(options) {
   let timerId = Glean.browserTimings.newWindow.start();
   options ??= {};
   options.openerWindow ??= window;
+  if (!options.args && options.userContextId == null) {
+    options.userContextId = gBrowser.TabIsolation.resolveContext({
+      selectedTab: gBrowser.selectedTab,
+    });
+  }
 
   let win = BrowserWindowTracker.openWindow(options);
 
@@ -3670,12 +3675,25 @@ function CanCloseWindow() {
       continue;
     }
 
+    const tab = gBrowser.getTabForBrowser(browser);
+    if (
+      tab &&
+      gBrowser.LinkedTabs.getEntries(tab).some(
+        entry =>
+          entry.documentGlobal != window &&
+          !entry.documentGlobal.closed &&
+          !entry.closing
+      )
+    ) {
+      continue;
+    }
+
     let { permitUnload } = browser.permitUnload();
     if (!permitUnload) {
       return false;
     }
   }
-  return true;
+  return gBrowser.LinkedTabs.beforeWindowClose(window);
 }
 
 function WindowIsClosing(event) {

@@ -4,15 +4,54 @@
 
 const PREF_ENABLED = "browser.tabs.verticalTabs.tree.enabled";
 const PREF_AUTO_ATTACH = "browser.tabs.verticalTabs.tree.autoAttach";
+const PREF_AUTO_ATTACH_OPENED_WITH_OWNER =
+  "browser.tabs.verticalTabs.tree.autoAttach.openedWithOwner";
+const PREF_AUTO_ATTACH_NEW_TAB_COMMAND =
+  "browser.tabs.verticalTabs.tree.autoAttach.newTabCommand";
+const PREF_AUTO_ATTACH_CONTEXT_NEW_TAB =
+  "browser.tabs.verticalTabs.tree.autoAttach.contextNewTab";
+const PREF_AUTO_ATTACH_DUPLICATED =
+  "browser.tabs.verticalTabs.tree.autoAttach.duplicated";
+const PREF_AUTO_ATTACH_SAME_SITE_ORPHAN =
+  "browser.tabs.verticalTabs.tree.autoAttach.sameSiteOrphan";
+const PREF_AUTO_ATTACH_OPENED_FROM_EXTERNAL =
+  "browser.tabs.verticalTabs.tree.autoAttach.openedFromExternal";
+const PREF_AUTO_ATTACH_OTHER =
+  "browser.tabs.verticalTabs.tree.autoAttach.other";
 const PREF_AUTO_EXPAND_ON_ATTACH =
   "browser.tabs.verticalTabs.tree.autoExpand.onAttach";
 const PREF_CLOSE_PARENT_BEHAVIOR =
   "browser.tabs.verticalTabs.tree.closeParentBehavior";
+const PREF_CLOSE_PARENT_BEHAVIOR_COLLAPSED =
+  "browser.tabs.verticalTabs.tree.closeParentBehavior.collapsed";
 const PREF_MAX_DEPTH = "browser.tabs.verticalTabs.tree.maxDepth";
 const PREF_SUCCESSOR_CONTROL =
   "browser.tabs.verticalTabs.tree.successorControl";
 const PREF_AUTO_GROUP_PINNED_OPENER =
   "browser.tabs.verticalTabs.tree.autoGroup.pinnedOpener";
+
+const TAB_COLORS = Object.freeze([
+  "red",
+  "orange",
+  "yellow",
+  "green",
+  "cyan",
+  "blue",
+  "purple",
+  "pink",
+  "gray",
+]);
+
+function normalizeTabColor(color) {
+  if (color == null || color === "") {
+    return null;
+  }
+  const normalized = String(color).trim().toLowerCase();
+  if (!normalized || normalized === "none" || normalized === "clear") {
+    return null;
+  }
+  return TAB_COLORS.includes(normalized) ? normalized : undefined;
+}
 
 function getBoolPref(name, fallback) {
   try {
@@ -46,12 +85,32 @@ function clampIndex(index, length) {
 const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
+  TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
   TreeTabsGroups: "resource:///modules/TreeTabsGroups.sys.mjs",
   TreeTabsStore: "resource:///modules/TreeTabsStore.sys.mjs",
+  TreeTabsUI: "resource:///modules/TreeTabsUI.sys.mjs",
 });
+
+function withFinalTreeRender(window, callback) {
+  if (typeof window?.document?.getElementById == "function") {
+    let treeTabsUI;
+    try {
+      treeTabsUI = lazy.TreeTabsUI;
+    } catch {}
+    if (treeTabsUI) {
+      return treeTabsUI.withFinalTreeRender(window, callback);
+    }
+  }
+  return callback();
+}
 
 export const TreeTabsService = {
   _windowStates: new Map(),
+  _explicitCloseTabs: new WeakSet(),
+  _focusedBranches: new WeakMap(),
+  _enabledCache: undefined,
+  _enabledPrefsRef: null,
+  _enabledObserverInstalled: false,
 
   get enabled() {
     return this._isEnabled();
@@ -73,6 +132,7 @@ export const TreeTabsService = {
     if (!window) {
       return;
     }
+    this._focusedBranches.delete(window);
     this._windowStates.delete(window);
   },
 
@@ -131,6 +191,165 @@ export const TreeTabsService = {
     }
     const node = this._getNode(tab);
     return Boolean(node?.collapsed);
+  },
+
+  isSticky(tab) {
+    return this._isEnabled() && Boolean(this._getNode(tab)?.sticky);
+  },
+
+  getStickyTabs(window) {
+    if (!this._isEnabled()) {
+      return [];
+    }
+    const state = this._getWindowState(window);
+    if (!state) {
+      return [];
+    }
+    const sticky = [];
+    for (const [tab, node] of state.nodes) {
+      if (node?.sticky && tab && !tab.closing) {
+        sticky.push(tab);
+      }
+    }
+    return sticky;
+  },
+
+  setSticky(tab, sticky) {
+    if (!this._isEnabled() || !tab) {
+      return;
+    }
+    const node = this._getNode(tab, { create: true });
+    sticky = !!sticky;
+    if (!node || node.sticky == sticky) {
+      return;
+    }
+    node.sticky = sticky;
+    this._notify("tree-tabs-sticky-changed", { tab, sticky });
+  },
+
+  getTabColors() {
+    return TAB_COLORS;
+  },
+
+  getTabColor(tab) {
+    if (!this._isEnabled() || !tab) {
+      return null;
+    }
+    return this._getNode(tab)?.color || null;
+  },
+
+  setTabColor(tab, color) {
+    if (!this._isEnabled() || !tab) {
+      return false;
+    }
+    const normalized = normalizeTabColor(color);
+    if (normalized === undefined) {
+      return false;
+    }
+    const node = this._getNode(tab, { create: true });
+    if (!node) {
+      return false;
+    }
+    if (node.color === normalized) {
+      return true;
+    }
+    node.color = normalized;
+    this._notify("tree-tabs-color-changed", { tab, color: normalized });
+    return true;
+  },
+
+  getFocusedBranchRoot(window) {
+    if (!this._isEnabled() || !window) {
+      return null;
+    }
+    const root = this._focusedBranches.get(window) || null;
+    if (!root) {
+      return null;
+    }
+    const state = this._getWindowState(window);
+    if (
+      !state ||
+      !state.nodes.has(root) ||
+      root.closing ||
+      root.pinned ||
+      root.isConnected === false ||
+      root.hidden ||
+      root.hasAttribute?.("data-workspace-hidden")
+    ) {
+      this._focusedBranches.delete(window);
+      this._notify("tree-tabs-focus-branch-changed", { window, root: null });
+      return null;
+    }
+    return root;
+  },
+
+  focusBranch(tab) {
+    if (!this._isEnabled() || !tab || tab.closing || tab.pinned) {
+      return null;
+    }
+    const { state, window } = this._getStateForTab(tab, { create: true });
+    if (!state || !window) {
+      return null;
+    }
+    this._ensureNode(state, tab);
+    withFinalTreeRender(window, () => {
+      for (const ancestor of this._getAncestorsFromState(state, tab).reverse()) {
+        if (this.isCollapsed(ancestor)) {
+          this.expandSubtree(ancestor);
+        }
+      }
+      if (this.isCollapsed(tab)) {
+        this.expandSubtree(tab);
+      }
+    });
+    const previous = this._focusedBranches.get(window) || null;
+    this._focusedBranches.set(window, tab);
+    if (previous !== tab) {
+      this._notify("tree-tabs-focus-branch-changed", { window, root: tab });
+    }
+    return tab;
+  },
+
+  exitBranchFocus(window) {
+    if (!window || !this._focusedBranches.has(window)) {
+      return false;
+    }
+    this._focusedBranches.delete(window);
+    this._notify("tree-tabs-focus-branch-changed", { window, root: null });
+    return true;
+  },
+
+  isTabInFocusedBranch(tab) {
+    if (!this._isEnabled() || !tab) {
+      return true;
+    }
+    const { state, window } = this._getStateForTab(tab);
+    const focusRoot = this.getFocusedBranchRoot(window);
+    if (!focusRoot || !state) {
+      return true;
+    }
+    if (tab.pinned || tab === focusRoot) {
+      return true;
+    }
+    // Descendant check (walk up from tab).
+    let cursor = state.nodes.get(tab)?.parent || null;
+    let guard = state.nodes.size + 1;
+    while (cursor && guard-- > 0) {
+      if (cursor === focusRoot) {
+        return true;
+      }
+      cursor = state.nodes.get(cursor)?.parent || null;
+    }
+    // Ancestor spine check (walk up from focusRoot so lineage context stays visible).
+    cursor = state.nodes.get(focusRoot)?.parent || null;
+    guard = state.nodes.size + 1;
+    while (cursor && guard-- > 0) {
+      if (cursor === tab) {
+        return true;
+      }
+      cursor = state.nodes.get(cursor)?.parent || null;
+    }
+    return false;
   },
 
   isSubtreeCollapsed(tab) {
@@ -215,7 +434,7 @@ export const TreeTabsService = {
     if (parentWindow && parentWindow !== window) {
       return false;
     }
-    if ((child.group || null) !== (parent.group || null)) {
+    if (!lazy.TabIsolation.canShareTree(child, parent)) {
       return false;
     }
     if (this._isAncestor(state, child, parent)) {
@@ -227,6 +446,7 @@ export const TreeTabsService = {
     const childNode = this._ensureNode(state, child);
     const parentNode = this._ensureNode(state, parent);
     const previousParent = childNode.parent;
+    const affectedSiblings = this._getAdjacentSiblings(state, child);
 
     if (previousParent) {
       const previousParentNode = state.nodes.get(previousParent);
@@ -241,9 +461,11 @@ export const TreeTabsService = {
 
     const insertIndex = this._resolveInsertIndex(parentNode.children, options);
     parentNode.children.splice(insertIndex, 0, child);
+    affectedSiblings.push(...this._getAdjacentSiblings(state, child));
 
     if (
       !options.suppressAutoExpand &&
+      !window?.gBrowser?.tabContainer?.isQuietTabStrip &&
       getBoolPref(PREF_AUTO_EXPAND_ON_ATTACH, true)
     ) {
       this.expandSubtree(parent);
@@ -253,8 +475,108 @@ export const TreeTabsService = {
       tab: child,
       parent,
       previousParent,
+      affectedSiblings,
     });
 
+    return true;
+  },
+
+  canAttachTab(
+    child,
+    parent,
+    { ignoreSubtreeHeight = false, allowCrossWindow = false } = {}
+  ) {
+    if (!this._isEnabled() || !child || !parent || child === parent) {
+      return false;
+    }
+    if (parent.pinned || child.pinned) {
+      return false;
+    }
+    const { state, window } = this._getStateForTab(child);
+    if (!state) {
+      return false;
+    }
+    const parentWindow = this._getWindowForTab(parent);
+    if (!allowCrossWindow && parentWindow && parentWindow !== window) {
+      return false;
+    }
+    if (!lazy.TabIsolation.canShareTree(child, parent)) {
+      return false;
+    }
+    if (!allowCrossWindow && this._isAncestor(state, child, parent)) {
+      return false;
+    }
+    const maxDepth = getIntPref(PREF_MAX_DEPTH, -1);
+    if (maxDepth >= 0) {
+      const { state: parentState } = this._getStateForTab(parent);
+      const parentLevel = parentState
+        ? this._getLevelFromState(parentState, parent)
+        : 0;
+      const childHeight = ignoreSubtreeHeight
+        ? 0
+        : this._getSubtreeHeight(state, child);
+      if (parentLevel + 1 + childHeight > maxDepth) {
+        return false;
+      }
+    }
+    return true;
+  },
+
+  canSwapParentToDescendant(parentTab, targetDescendant) {
+    if (
+      !this._isEnabled() ||
+      !parentTab ||
+      !targetDescendant ||
+      parentTab === targetDescendant ||
+      parentTab.pinned ||
+      targetDescendant.pinned
+    ) {
+      return false;
+    }
+    const { state, window } = this._getStateForTab(parentTab);
+    if (!state || this._getWindowForTab(targetDescendant) !== window) {
+      return false;
+    }
+    if (!lazy.TabIsolation.canShareTree(parentTab, targetDescendant)) {
+      return false;
+    }
+    if (!this._isAncestor(state, parentTab, targetDescendant)) {
+      return false;
+    }
+    const maxDepth = getIntPref(PREF_MAX_DEPTH, -1);
+    if (maxDepth >= 0) {
+      // Promoting parentTab's children reduces targetDescendant's level by 1,
+      // so attaching solo parentTab under it places parentTab at targetDescendant's
+      // current level.
+      const targetLevel = this._getLevelFromState(state, targetDescendant);
+      if (targetLevel > maxDepth) {
+        return false;
+      }
+    }
+    return true;
+  },
+
+  moveSoloParentUnderDescendant(parentTab, targetDescendant, options = {}) {
+    if (!this.canSwapParentToDescendant(parentTab, targetDescendant)) {
+      return false;
+    }
+    const { state, window } = this._getStateForTab(parentTab);
+    const parentNode = state?.nodes.get(parentTab);
+    if (!parentNode) {
+      return false;
+    }
+    this._promoteAllChildren(state, parentTab);
+    parentNode.parent = null;
+    parentNode.collapsed = false;
+    const attached = this.attachTab(parentTab, targetDescendant, options);
+    if (!attached) {
+      if (!state.roots.includes(parentTab)) {
+        this._addRoot(state, parentTab, state.roots.length);
+      }
+      this._notifyStructureChanged(window);
+      return false;
+    }
+    this._notifyStructureChanged(window);
     return true;
   },
 
@@ -268,6 +590,7 @@ export const TreeTabsService = {
     }
     const node = this._ensureNode(state, tab);
     const previousParent = node.parent;
+    const affectedSiblings = this._getAdjacentSiblings(state, tab);
 
     if (previousParent) {
       const parentNode = state.nodes.get(previousParent);
@@ -289,9 +612,11 @@ export const TreeTabsService = {
     }
 
     if (previousParent) {
+      affectedSiblings.push(...this._getAdjacentSiblings(state, tab));
       this._notify("tree-tabs-detached", {
         tab,
         previousParent,
+        affectedSiblings,
       });
     }
   },
@@ -325,8 +650,23 @@ export const TreeTabsService = {
     if (!state || !tab) {
       return;
     }
-    this._moveWithinContainer(state, tab, newIndex);
-    this._notifyStructureChanged(window);
+    const node = state.nodes.get(tab);
+    const parent = node?.parent || null;
+    const affectedSiblings = this._moveWithinContainer(state, tab, newIndex);
+    const ancestors = [];
+    let cursor = parent;
+    while (cursor) {
+      ancestors.push(cursor);
+      cursor = state.nodes.get(cursor)?.parent || null;
+    }
+    this._notify("tree-tabs-structure-changed", {
+      window,
+      leafOnly: true,
+      tab,
+      previousParent: parent,
+      ancestors,
+      affectedSiblings,
+    });
   },
 
   collapseSubtree(tab) {
@@ -344,7 +684,7 @@ export const TreeTabsService = {
     });
   },
 
-  expandSubtree(tab) {
+  expandSubtree(tab, options = {}) {
     if (!this._isEnabled()) {
       return;
     }
@@ -353,9 +693,15 @@ export const TreeTabsService = {
       return;
     }
     node.collapsed = false;
+    const window = this._getWindowForTab(tab);
+    const quiet = Boolean(
+      options?.quiet || window?.gBrowser?.tabContainer?.isQuietTabStrip
+    );
     this._notify("tree-tabs-subtree-collapsed-changed", {
       tab,
       collapsed: false,
+      ...(options?.bulk ? { bulk: true } : {}),
+      ...(quiet ? { quiet: true } : {}),
     });
   },
 
@@ -368,6 +714,221 @@ export const TreeTabsService = {
     } else {
       this.collapseSubtree(tab);
     }
+  },
+
+  // Apply a per-trigger positional placement mode:
+  // 0 root (end), 1 first child, 2 last child, 3 next sibling, 4 last sibling,
+  // 5 independent root right after the anchor's tree.
+  _applyTriggerPlacement(state, tab, anchor, mode, window, attachOptions = {}) {
+    if (mode === 0 || !anchor || anchor.pinned) {
+      this.detachTab(tab);
+      return;
+    }
+    if (mode === 1) {
+      const attached = this.attachTab(tab, anchor, {
+        ...attachOptions,
+        index: 0,
+      });
+      if (attached === false) {
+        this.detachTab(tab);
+        const rootAncestor = this._getRootAncestor?.(state, anchor) || anchor;
+        const rootIndex = state?.roots?.indexOf(rootAncestor) ?? -1;
+        if (rootIndex !== -1 && typeof this.moveTabSubtree === "function") {
+          const currentIndex = state.roots.indexOf(tab);
+          let targetIndex = rootIndex + 1;
+          if (currentIndex !== -1 && currentIndex < targetIndex) {
+            targetIndex -= 1;
+          }
+          this.moveTabSubtree(tab, targetIndex);
+        }
+      }
+      return;
+    }
+    if (mode === 2) {
+      this.attachTab(tab, anchor, attachOptions);
+      return;
+    }
+    if (mode === 3) {
+      this._placeNextSibling(state, tab, anchor, window, attachOptions);
+      return;
+    }
+    if (mode === 4) {
+      const parent = state.nodes.get(anchor)?.parent || null;
+      if (parent) {
+        this.attachTab(tab, parent, attachOptions);
+      } else {
+        this.detachTab(tab);
+      }
+      return;
+    }
+    if (mode === 5) {
+      this.detachTab(tab);
+      const rootAncestor = this._getRootAncestor(state, anchor);
+      const rootIndex = state.roots.indexOf(rootAncestor);
+      if (rootIndex !== -1) {
+        const currentIndex = state.roots.indexOf(tab);
+        let targetIndex = rootIndex + 1;
+        if (currentIndex !== -1 && currentIndex < targetIndex) {
+          targetIndex -= 1;
+        }
+        this.moveTabSubtree(tab, targetIndex);
+      }
+      return;
+    }
+    this.detachTab(tab);
+  },
+
+  _resolveTriggerPolicy(info, window) {
+    const opener = info.opener || info.openerTab || null;
+    const current = info.currentTab || window?.gBrowser?.selectedTab || null;
+
+    if (info.treePlacement === "root-end") {
+      return { mode: 0, anchor: null };
+    }
+    if (info.treePlacement === "first-child") {
+      const anchor = info.anchor || opener || current;
+      if (anchor && !anchor.pinned) {
+        return { mode: 1, anchor };
+      }
+      return { mode: 0, anchor: null };
+    }
+    if (info.treePlacement === "child") {
+      const anchor = info.anchor || opener || current;
+      if (anchor && !anchor.pinned) {
+        return { mode: 2, anchor };
+      }
+      return { mode: 0, anchor: null };
+    }
+    if (info.treePlacement === "next-sibling") {
+      const anchor = info.anchor || info.nextSiblingOf || opener || current;
+      if (anchor && !anchor.pinned) {
+        return { mode: 3, anchor };
+      }
+      return { mode: 0, anchor: null };
+    }
+
+    if (info.duplicate && opener) {
+      const mode = getIntPref(PREF_AUTO_ATTACH_DUPLICATED, -1);
+      return mode >= 0
+        ? { mode, anchor: opener }
+        : { mode: 3, anchor: opener };
+    }
+    if (info.nextSiblingOf) {
+      const mode = getIntPref(PREF_AUTO_ATTACH_CONTEXT_NEW_TAB, -1);
+      return mode >= 0
+        ? { mode, anchor: info.nextSiblingOf }
+        : { mode: 3, anchor: info.nextSiblingOf };
+    }
+    if (info.fromExternal) {
+      const mode = getIntPref(PREF_AUTO_ATTACH_OPENED_FROM_EXTERNAL, -1);
+      if (mode >= 0) {
+        return { mode, anchor: current };
+      }
+      return null;
+    }
+    if (opener && !opener.pinned) {
+      const mode = getIntPref(PREF_AUTO_ATTACH_OPENED_WITH_OWNER, -1);
+      if (mode >= 0) {
+        return { mode, anchor: opener };
+      }
+      return null;
+    }
+    const isNewTabCommand =
+      !opener &&
+      !info.fromExternal &&
+      !info.bulk &&
+      (!info.url ||
+        info.url === "about:newtab" ||
+        info.url === "about:home" ||
+        info.url === "about:blank");
+    if (isNewTabCommand) {
+      const mode = getIntPref(PREF_AUTO_ATTACH_NEW_TAB_COMMAND, -1);
+      if (mode >= 0) {
+        return { mode, anchor: current };
+      }
+      return null;
+    }
+    if (!opener) {
+      const sameSiteBase = this._getSameSiteBase(info, window);
+      if (sameSiteBase) {
+        const mode = getIntPref(PREF_AUTO_ATTACH_SAME_SITE_ORPHAN, -1);
+        if (mode >= 0) {
+          return { mode, anchor: sameSiteBase };
+        }
+        return null;
+      }
+      if (!info.bulk) {
+        const mode = getIntPref(PREF_AUTO_ATTACH_OTHER, -1);
+        if (mode >= 0) {
+          return { mode, anchor: current };
+        }
+      }
+    }
+    return null;
+  },
+
+  getTriggerStripAnchor(opener, currentTab, info = {}) {
+    const window = this._getWindowForTab(opener || currentTab);
+    if (!this.isActive(window)) {
+      return null;
+    }
+    const resolved = this._resolveTriggerPolicy(
+      { ...info, opener, currentTab },
+      window
+    );
+    if (!resolved) {
+      return undefined;
+    }
+    const { mode, anchor } = resolved;
+    if (mode === 0 || !anchor || anchor.pinned) {
+      return null;
+    }
+    const { state } = this._getStateForTab(anchor);
+    if (mode === 1 || mode === 2) {
+      const exceedsDepth = Boolean(
+        state && this._wouldExceedMaxDepth?.(state, anchor, info.tab || null)
+      );
+      const cannotShare = Boolean(
+        typeof lazy !== "undefined" &&
+          lazy.TabIsolation?.canShareTree &&
+          (info.tab
+            ? !lazy.TabIsolation.canShareTree(info.tab, anchor)
+            : info.userContextId !== undefined &&
+              anchor.userContextId !== undefined &&
+              Number(info.userContextId || 0) !==
+                Number(anchor.userContextId || 0) &&
+              !lazy.TabIsolation.canShareTree(
+                {
+                  userContextId: Number(info.userContextId || 0),
+                  getAttribute: () => null,
+                },
+                anchor
+              ))
+      );
+      if (exceedsDepth || cannotShare) {
+        const rootAncestor =
+          (state && this._getRootAncestor?.(state, anchor)) || anchor;
+        return this.getSubtreeEndAnchor(rootAncestor);
+      }
+    }
+    if (mode === 1) {
+      return anchor;
+    }
+    if (mode === 2 || mode === 3) {
+      return this.getSubtreeEndAnchor(anchor);
+    }
+    if (mode === 4) {
+      const parent = this.getParent(anchor);
+      return parent ? this.getSubtreeEndAnchor(parent) : null;
+    }
+    if (mode === 5) {
+      const { state } = this._getStateForTab(anchor);
+      const rootAncestor = state
+        ? this._getRootAncestor(state, anchor)
+        : anchor;
+      return this.getSubtreeEndAnchor(rootAncestor);
+    }
+    return null;
   },
 
   onTabOpened(tab, info = {}) {
@@ -384,13 +945,27 @@ export const TreeTabsService = {
       return;
     }
 
-    if (info.duplicate && info.opener) {
-      this._placeNextSibling(state, tab, info.opener, window);
-      return;
-    }
+    const quietAttach = Boolean(
+      info.quiet ||
+        info.suppressAutoExpand ||
+        window?.gBrowser?.tabContainer?.isQuietTabStrip
+    );
+    const quietAttachOpts = quietAttach ? { suppressAutoExpand: true } : {};
 
-    if (info.nextSiblingOf) {
-      this._placeNextSibling(state, tab, info.nextSiblingOf, window);
+    const effectiveInfo = {
+      ...info,
+      opener: info.opener || info.openerTab || tab.openerTab,
+    };
+    const triggerPolicy = this._resolveTriggerPolicy(effectiveInfo, window);
+    if (triggerPolicy) {
+      this._applyTriggerPlacement(
+        state,
+        tab,
+        triggerPolicy.anchor,
+        triggerPolicy.mode,
+        window,
+        quietAttachOpts
+      );
       return;
     }
 
@@ -404,15 +979,19 @@ export const TreeTabsService = {
     if (autoAttach === 1) {
       const opener = info.opener || info.openerTab || tab.openerTab;
       if (opener && !opener.pinned) {
-        let options = {};
+        let options = { ...quietAttachOpts };
         if (info.insertAfter) {
-          options = { insertAfter: info.insertAfter };
+          options.insertAfter = info.insertAfter;
         } else {
           // Preserve strip position, so a duplicate stays directly after its
           // opener.
           const anchor = this._getChildAnchorByPosition(state, opener, tab);
           if (anchor !== undefined) {
-            options = anchor ? { insertAfter: anchor } : { index: 0 };
+            if (anchor) {
+              options.insertAfter = anchor;
+            } else {
+              options.index = 0;
+            }
           }
         }
         this.attachTab(tab, opener, options);
@@ -427,7 +1006,7 @@ export const TreeTabsService = {
           openerGuid
         );
         if (existingGroup) {
-          this.attachTab(tab, existingGroup);
+          this.attachTab(tab, existingGroup, quietAttachOpts);
           return;
         }
         const relatedTabs = Array.from(window.gBrowser.tabs).filter(
@@ -442,7 +1021,7 @@ export const TreeTabsService = {
           lazy.TreeTabsGroups.groupTabs(window, [...relatedTabs, tab], {
             automaticTitle: true,
             openerGuid,
-            temporary: true,
+            origin: "auto",
           });
           return;
         }
@@ -451,7 +1030,7 @@ export const TreeTabsService = {
       if (sameSiteBase) {
         // An openerless tab on the same site as the current tab reads as
         // opened from it, so it becomes its last child.
-        this.attachTab(tab, sameSiteBase);
+        this.attachTab(tab, sameSiteBase, quietAttachOpts);
         return;
       }
       this.detachTab(tab);
@@ -464,7 +1043,10 @@ export const TreeTabsService = {
       if (current) {
         const parent = this.getParent(current);
         if (parent) {
-          this.attachTab(tab, parent, { insertAfter: current });
+          this.attachTab(tab, parent, {
+            ...quietAttachOpts,
+            insertAfter: current,
+          });
         } else {
           const { state: currentState } = this._getStateForTab(current, {
             create: true,
@@ -492,11 +1074,18 @@ export const TreeTabsService = {
     if (!this.isActive(this._getWindowForTab(opener || currentTab))) {
       return null;
     }
+    const triggerAnchor = this.getTriggerStripAnchor(opener, currentTab, info);
+    if (triggerAnchor !== undefined) {
+      return triggerAnchor;
+    }
     const autoAttach = getIntPref(PREF_AUTO_ATTACH, 1);
     let base = null;
+    let useLocalContiguous = false;
     if (autoAttach === 1) {
       base = opener && !opener.pinned ? opener : null;
-      if (!base && !opener) {
+      if (base) {
+        useLocalContiguous = true;
+      } else if (!opener) {
         base = this._getSameSiteBase(
           { ...info, currentTab },
           this._getWindowForTab(currentTab)
@@ -516,7 +1105,9 @@ export const TreeTabsService = {
     if (this._wouldExceedMaxDepth(state, base, null)) {
       return null;
     }
-    return this.getSubtreeEndAnchor(base);
+    return useLocalContiguous
+      ? this.getLocalSubtreeEndAnchor(base)
+      : this.getSubtreeEndAnchor(base);
   },
 
   // A tab opened from a pinned tab stays a root but is grouped at the top of
@@ -615,6 +1206,204 @@ export const TreeTabsService = {
     return anchor;
   },
 
+  // The last physical descendant in `base`'s local contiguous subtree run.
+  // Counts folded descendants, split-view panes, and grouped descendants,
+  // skips closing / natively-hidden / inactive-workspace tabs, and stops
+  // before the first unrelated tab so a previously separated descendant cannot
+  // pull newly opened children across an existing gap.
+  getLocalSubtreeEndAnchor(base) {
+    const window = this._getWindowForTab(base);
+    if (!base || !this.isActive(window)) {
+      return null;
+    }
+    const { state } = this._getStateForTab(base);
+    if (!state) {
+      return null;
+    }
+    const tabs = window?.gBrowser?.tabs;
+    const baseEnd = base.splitview?.tabs?.at(-1) || base;
+    if (!tabs || !Number.isInteger(baseEnd._tPos)) {
+      return this.getSubtreeEndAnchor(base);
+    }
+    const descendants = this._getDescendantsFromState(state, base);
+    if (!descendants.length) {
+      return base;
+    }
+    const descendantSet = new Set(descendants);
+    let anchor = base;
+    for (let i = baseEnd._tPos + 1; i < tabs.length; i += 1) {
+      const candidate = tabs[i];
+      if (
+        !candidate ||
+        candidate.closing ||
+        candidate.hidden ||
+        candidate.hasAttribute?.("data-workspace-hidden")
+      ) {
+        continue;
+      }
+      const logical = candidate.splitview?.tabs?.[0] || candidate;
+      if (!descendantSet.has(logical)) {
+        break;
+      }
+      const endTab = candidate.splitview?.tabs?.at(-1) || candidate;
+      anchor = logical;
+      if (Number.isInteger(endTab._tPos) && endTab._tPos > i) {
+        i = endTab._tPos;
+      }
+    }
+    return anchor;
+  },
+
+  // True when at least one live descendant of `base` sits physically outside
+  // `base`'s contiguous local run (either before `base` or past an unrelated
+  // visible tab in the same workspace).
+  hasSeparatedDescendants(base) {
+    const window = this._getWindowForTab(base);
+    if (!base || !this.isActive(window)) {
+      return false;
+    }
+    const { state } = this._getStateForTab(base);
+    const tabs = window?.gBrowser?.tabs;
+    if (!state || !tabs || !Number.isInteger(base._tPos)) {
+      return false;
+    }
+    const liveDescendants = this._getDescendantsFromState(state, base).filter(
+      desc =>
+        desc &&
+        !desc.closing &&
+        !desc.hidden &&
+        !desc.hasAttribute?.("data-workspace-hidden") &&
+        Number.isInteger(desc._tPos)
+    );
+    if (!liveDescendants.length) {
+      return false;
+    }
+    const descendantSet = new Set(liveDescendants);
+    const seen = new Set();
+    const baseEnd = base.splitview?.tabs?.at(-1) || base;
+    for (let i = baseEnd._tPos + 1; i < tabs.length; i += 1) {
+      const candidate = tabs[i];
+      if (
+        !candidate ||
+        candidate.closing ||
+        candidate.hidden ||
+        candidate.hasAttribute?.("data-workspace-hidden")
+      ) {
+        continue;
+      }
+      const logical = candidate.splitview?.tabs?.[0] || candidate;
+      if (!descendantSet.has(logical)) {
+        break;
+      }
+      seen.add(logical);
+      const endTab = candidate.splitview?.tabs?.at(-1) || candidate;
+      if (Number.isInteger(endTab._tPos) && endTab._tPos > i) {
+        i = endTab._tPos;
+      }
+    }
+    return seen.size < liveDescendants.length;
+  },
+
+  // Gather any physically separated descendants of `base` directly back under
+  // `base` in tree pre-order without waking unloaded tabs or destroying group
+  // membership (blocking contiguous groups unwrap in place).
+  reuniteSubtree(base) {
+    const window = this._getWindowForTab(base);
+    const gBrowser = window?.gBrowser;
+    if (!base || !gBrowser || !this.isActive(window)) {
+      return { moved: 0, reunited: false };
+    }
+    const { state } = this._getStateForTab(base);
+    if (!state) {
+      return { moved: 0, reunited: false };
+    }
+    const descendants = this._getDescendantsFromState(state, base).filter(
+      desc =>
+        desc &&
+        !desc.closing &&
+        !desc.pinned &&
+        !desc.hidden &&
+        !desc.hasAttribute?.("data-workspace-hidden")
+    );
+    if (!descendants.length || !this.hasSeparatedDescendants(base)) {
+      return { moved: 0, reunited: false };
+    }
+    const baseGroup =
+      base.group && !base.group.noncontiguous ? base.group : null;
+    const elements = [];
+    const seenEl = new Set();
+    for (const desc of descendants) {
+      const descGroup =
+        desc.group && !desc.group.noncontiguous ? desc.group : null;
+      if (descGroup && descGroup !== baseGroup) {
+        descGroup.noncontiguous = true;
+      }
+      const el = desc.splitview || desc;
+      if (!seenEl.has(el)) {
+        seenEl.add(el);
+        elements.push(el);
+      }
+    }
+    const anchor = base.splitview || base;
+    let useOuterGroupAnchor = false;
+    if (baseGroup) {
+      const anchorEnd = base.splitview?.tabs?.at(-1) || base;
+      const nextAfterAnchor =
+        Number.isInteger(anchorEnd._tPos)
+          ? gBrowser.tabs[anchorEnd._tPos + 1]
+          : null;
+      const anyForeignDescendant = descendants.some(
+        desc => desc.group !== baseGroup
+      );
+      if (anyForeignDescendant) {
+        if (nextAfterAnchor?.group === baseGroup) {
+          baseGroup.noncontiguous = true;
+        } else if (!baseGroup.noncontiguous) {
+          useOuterGroupAnchor = true;
+        }
+      }
+    }
+    const movedBefore = descendants.map(desc => desc._tPos);
+    const runMove = () => {
+      if (typeof gBrowser.moveTabsAfter != "function") {
+        return;
+      }
+      if (useOuterGroupAnchor && baseGroup) {
+        const sameGroupElements = elements.filter(
+          el => (el.tabs?.[0] || el).group === baseGroup
+        );
+        const outsideGroupElements = elements.filter(
+          el => (el.tabs?.[0] || el).group !== baseGroup
+        );
+        if (sameGroupElements.length) {
+          gBrowser.moveTabsAfter(sameGroupElements, anchor);
+        }
+        if (outsideGroupElements.length) {
+          gBrowser.moveTabsAfter(outsideGroupElements, baseGroup);
+        }
+      } else {
+        gBrowser.moveTabsAfter(elements, anchor);
+      }
+    };
+    const dnd = window.TreeTabsDnD;
+    if (dnd?.withSuppressedMoveFixup) {
+      dnd.withSuppressedMoveFixup(runMove);
+    } else {
+      runMove();
+    }
+    this.syncTabOrder(window);
+    let moved = 0;
+    for (let i = 0; i < descendants.length; i += 1) {
+      if (descendants[i]._tPos !== movedBefore[i]) {
+        moved += 1;
+      }
+    }
+    if (moved > 0) {
+      this._notifyStructureChanged(window);
+    }
+    return { moved, reunited: moved > 0 };
+  },
+
   // Tree-aware pick for the tab to select when the active tab goes away:
   // the first surviving child, then the next sibling, then the visually
   // previous tab, so selection stays inside the tree while it has members.
@@ -639,6 +1428,7 @@ export const TreeTabsService = {
       candidate !== tab &&
       !candidate.closing &&
       !candidate.hidden &&
+      !candidate.hasAttribute?.("data-tab-separator") &&
       !excludeTabs.has(candidate);
 
     if (tab.pinned) {
@@ -689,6 +1479,9 @@ export const TreeTabsService = {
   },
 
   getTabsClosingWith(tab, info = {}) {
+    if (tab?._closingNativeGroup || this._explicitCloseTabs.has(tab)) {
+      return [tab];
+    }
     if (!this._isEnabled()) {
       return [tab].filter(Boolean);
     }
@@ -721,9 +1514,13 @@ export const TreeTabsService = {
     }
 
     let behavior;
-    if (info.adopted) {
-      // The tab moved to another window; its children stay behind, so
-      // promote them instead of applying the close behaviour.
+    if (
+      info.adopted ||
+      tab._closingNativeGroup ||
+      this._explicitCloseTabs.has(tab)
+    ) {
+      // Adoption and explicit close sets preserve surviving children instead
+      // of applying another close or replacement-group policy.
       behavior = 1;
     } else {
       behavior = this._getEffectiveCloseBehavior(
@@ -732,10 +1529,22 @@ export const TreeTabsService = {
         info.isUserTriggered !== false
       );
     }
+    const wasFocusedRoot = this._focusedBranches.get(window) === tab;
+    const promotedFocusCandidate =
+      wasFocusedRoot &&
+      behavior === 0 &&
+      node.children.length > 0 &&
+      !(node.parent && this._isLastChild(state, tab))
+        ? node.children.find(child => !child.closing && !child.pinned) || null
+        : null;
     if (behavior === 2) {
       const descendants = this._getDescendantsFromState(state, tab);
       this._detachChildrenToRoots(state, tab);
       this._removeNode(state, tab);
+      if (wasFocusedRoot) {
+        this._focusedBranches.delete(window);
+        this._notify("tree-tabs-focus-branch-changed", { window, root: null });
+      }
       this._notifyStructureChanged(window);
       if (descendants.length) {
         this._notify("tree-tabs-close-requested", {
@@ -748,7 +1557,13 @@ export const TreeTabsService = {
     }
 
     if (behavior === 4) {
-      const children = node.children.filter(child => !child.closing);
+      // Native multi-close marks its whole set before removing the first
+      // member. A later member still has a live node at this point.
+      const children = node.children.filter(
+        child =>
+          !child.closing &&
+          !(tab._closedInMultiselection && child._closedInMultiselection)
+      );
       const replacedParentCount =
         lazy.TreeTabsGroups.getReplacedParentCount(tab);
       if (children.length > 1 && replacedParentCount < 1) {
@@ -765,9 +1580,17 @@ export const TreeTabsService = {
           insertAfter: siblings[siblingIndex - 1] || null,
           siblingIndex,
           replacedParentCount: replacedParentCount + 1,
+          transferBranchFocus: wasFocusedRoot,
         };
         this._promoteAllChildren(state, tab);
         this._removeNode(state, tab);
+        if (wasFocusedRoot) {
+          this._focusedBranches.delete(window);
+          this._notify("tree-tabs-focus-branch-changed", {
+            window,
+            root: null,
+          });
+        }
         this._notifyStructureChanged(window);
         this._notify("tree-tabs-group-replace-requested", payload);
         return [];
@@ -775,7 +1598,30 @@ export const TreeTabsService = {
       behavior = node.parent ? 1 : 0;
     }
 
-    if (node.children.length) {
+    const hadChildren = node.children.length > 0;
+    const previousParent = node.parent || null;
+    let ancestors = null;
+    let affectedSiblings = null;
+    if (!hadChildren) {
+      ancestors = [];
+      let cursor = previousParent;
+      while (cursor) {
+        ancestors.push(cursor);
+        cursor = state.nodes.get(cursor)?.parent || null;
+      }
+      const siblings = previousParent
+        ? state.nodes.get(previousParent)?.children
+        : state.roots;
+      const siblingIndex = siblings ? siblings.indexOf(tab) : -1;
+      affectedSiblings = [
+        siblingIndex > 0 ? siblings[siblingIndex - 1] : null,
+        siblingIndex >= 0 && siblingIndex + 1 < siblings.length
+          ? siblings[siblingIndex + 1]
+          : null,
+      ].filter(Boolean);
+    }
+
+    if (hadChildren) {
       switch (behavior) {
         case 0:
           // A parent closed as the last child leaves no following sibling to
@@ -799,7 +1645,30 @@ export const TreeTabsService = {
     }
 
     this._removeNode(state, tab);
-    this._notifyStructureChanged(window);
+    if (wasFocusedRoot) {
+      if (promotedFocusCandidate && state.nodes.has(promotedFocusCandidate)) {
+        this._focusedBranches.set(window, promotedFocusCandidate);
+        this._notify("tree-tabs-focus-branch-changed", {
+          window,
+          root: promotedFocusCandidate,
+        });
+      } else {
+        this._focusedBranches.delete(window);
+        this._notify("tree-tabs-focus-branch-changed", { window, root: null });
+      }
+    }
+    if (!hadChildren) {
+      this._notify("tree-tabs-structure-changed", {
+        window,
+        leafOnly: true,
+        tab,
+        previousParent,
+        ancestors,
+        affectedSiblings,
+      });
+    } else {
+      this._notifyStructureChanged(window);
+    }
     return [];
   },
 
@@ -834,6 +1703,31 @@ export const TreeTabsService = {
     }
     const { state } = this._getStateForTab(tab);
     return state && tab ? this._snapshotSubtree(state, tab) : null;
+  },
+
+  syncTabOrder(window) {
+    const state = this._getWindowState(window);
+    if (!this._isEnabled() || !state) {
+      return false;
+    }
+    let changed = false;
+    for (const siblings of [
+      state.roots,
+      ...Array.from(state.nodes.values(), node => node.children),
+    ]) {
+      if (
+        siblings.some(
+          (tab, index) => index && siblings[index - 1]._tPos > tab._tPos
+        )
+      ) {
+        siblings.sort((left, right) => left._tPos - right._tPos);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this._notifyStructureChanged(window);
+    }
+    return changed;
   },
 
   onTabDetached(tab) {
@@ -940,6 +1834,10 @@ export const TreeTabsService = {
       if (!tab || tab.documentGlobal != window) {
         continue;
       }
+      this.setSticky(tab, node.sticky);
+      if (node.color) {
+        this.setTabColor(tab, node.color);
+      }
       if (node.collapsed) {
         this.collapseSubtree(tab);
       } else {
@@ -981,6 +1879,21 @@ export const TreeTabsService = {
     return true;
   },
 
+  // Keep the intended targets scoped to one synchronous native close batch.
+  withExplicitClose(tabs, callback) {
+    const added = tabs.filter(tab => !this._explicitCloseTabs.has(tab));
+    for (const tab of added) {
+      this._explicitCloseTabs.add(tab);
+    }
+    try {
+      return callback();
+    } finally {
+      for (const tab of added) {
+        this._explicitCloseTabs.delete(tab);
+      }
+    }
+  },
+
   closeTree(tab) {
     if (!this._isEnabled()) {
       return [];
@@ -1015,7 +1928,7 @@ export const TreeTabsService = {
     return descendants;
   },
 
-  collapseAll(window) {
+  collapseAll(window, { activeWorkspaceOnly = false } = {}) {
     if (!this._isEnabled()) {
       return;
     }
@@ -1023,18 +1936,24 @@ export const TreeTabsService = {
     if (!state) {
       return;
     }
-    for (const node of state.nodes.values()) {
-      if (node.children.length && !node.collapsed) {
-        node.collapsed = true;
-        this._notify("tree-tabs-subtree-collapsed-changed", {
-          tab: node.tab,
-          collapsed: true,
-        });
+    withFinalTreeRender(window, () => {
+      for (const node of state.nodes.values()) {
+        if (activeWorkspaceOnly && node.tab.hidden) {
+          continue;
+        }
+        if (node.children.length && !node.collapsed) {
+          node.collapsed = true;
+          this._notify("tree-tabs-subtree-collapsed-changed", {
+            tab: node.tab,
+            collapsed: true,
+            bulk: true,
+          });
+        }
       }
-    }
+    });
   },
 
-  expandAll(window) {
+  expandAll(window, { activeWorkspaceOnly = false } = {}) {
     if (!this._isEnabled()) {
       return;
     }
@@ -1042,19 +1961,96 @@ export const TreeTabsService = {
     if (!state) {
       return;
     }
-    for (const node of state.nodes.values()) {
-      if (node.collapsed) {
-        node.collapsed = false;
-        this._notify("tree-tabs-subtree-collapsed-changed", {
-          tab: node.tab,
-          collapsed: false,
-        });
+    withFinalTreeRender(window, () => {
+      for (const node of state.nodes.values()) {
+        if (activeWorkspaceOnly && node.tab.hidden) {
+          continue;
+        }
+        if (node.collapsed) {
+          node.collapsed = false;
+          this._notify("tree-tabs-subtree-collapsed-changed", {
+            tab: node.tab,
+            collapsed: false,
+            bulk: true,
+          });
+        }
       }
+    });
+  },
+
+  collapseOtherBranches(tab, { activeWorkspaceOnly = true } = {}) {
+    if (!this._isEnabled() || !tab) {
+      return 0;
     }
+    const { state, window } = this._getStateForTab(tab);
+    if (!state || !window) {
+      return 0;
+    }
+    const keep = new Set([
+      tab,
+      ...this._getAncestorsFromState(state, tab),
+      ...this._getDescendantsFromState(state, tab),
+    ]);
+    let collapsedCount = 0;
+    withFinalTreeRender(window, () => {
+      for (const node of state.nodes.values()) {
+        if (keep.has(node.tab)) {
+          continue;
+        }
+        if (
+          activeWorkspaceOnly &&
+          (node.tab.hidden || node.tab.hasAttribute?.("data-workspace-hidden"))
+        ) {
+          continue;
+        }
+        if (node.children.length && !node.collapsed) {
+          node.collapsed = true;
+          collapsedCount += 1;
+          this._notify("tree-tabs-subtree-collapsed-changed", {
+            tab: node.tab,
+            collapsed: true,
+            bulk: true,
+          });
+        }
+      }
+    });
+    return collapsedCount;
   },
 
   _isEnabled() {
-    return getBoolPref(PREF_ENABLED, false);
+    const prefs = typeof Services !== "undefined" ? Services.prefs : null;
+    if (!prefs) {
+      return false;
+    }
+    if (this._enabledPrefsRef === prefs && this._enabledCache !== undefined) {
+      return this._enabledCache;
+    }
+    const value = getBoolPref(PREF_ENABLED, false);
+    // Only cache when backed by a real XPCOM pref branch (QueryInterface +
+    // addObserver) so Node test stubs with no-op addObserver never go stale.
+    if (
+      typeof prefs.QueryInterface === "function" &&
+      typeof prefs.addObserver === "function"
+    ) {
+      if (this._enabledPrefsRef !== prefs) {
+        this._enabledPrefsRef = prefs;
+        this._enabledObserverInstalled = false;
+      }
+      if (!this._enabledObserverInstalled) {
+        try {
+          prefs.addObserver(PREF_ENABLED, () => {
+            this._enabledCache = getBoolPref(PREF_ENABLED, false);
+          });
+          this._enabledObserverInstalled = true;
+          this._enabledCache = value;
+        } catch {
+          this._enabledCache = undefined;
+        }
+      } else {
+        this._enabledCache = value;
+      }
+    }
+    return value;
   },
 
   _getEffectiveCloseBehavior(node, window, userTriggered = true) {
@@ -1063,10 +2059,13 @@ export const TreeTabsService = {
     }
     let behavior = getIntPref(PREF_CLOSE_PARENT_BEHAVIOR, 0);
     if (userTriggered && node.children.length && node.collapsed) {
-      // A collapsed subtree reads as one item on the strip, so a close the
-      // user asked for there takes all of it. Programmatic closes see only
-      // the one tab and use the configured behaviour instead.
-      behavior = 2;
+      const collapsedOverride = getIntPref(
+        PREF_CLOSE_PARENT_BEHAVIOR_COLLAPSED,
+        -1
+      );
+      // A collapsed subtree reads as one item on the strip by default (-1 ->
+      // close whole subtree), unless overridden by closeParentBehavior.collapsed.
+      behavior = collapsedOverride >= 0 ? collapsedOverride : 2;
     }
     return behavior;
   },
@@ -1140,6 +2139,8 @@ export const TreeTabsService = {
         parent: null,
         children: [],
         collapsed: false,
+        sticky: false,
+        color: null,
       };
       state.nodes.set(tab, node);
       if (!state.roots.includes(tab)) {
@@ -1334,27 +2335,46 @@ export const TreeTabsService = {
     return orderedSiblings.indexOf(tab);
   },
 
+  _getAdjacentSiblings(state, tab) {
+    const parent = state.nodes.get(tab)?.parent;
+    const siblings = parent ? state.nodes.get(parent)?.children : state.roots;
+    const index = siblings?.indexOf(tab) ?? -1;
+    return index < 0
+      ? []
+      : [siblings[index - 1], siblings[index + 1]].filter(Boolean);
+  },
+
   _moveWithinContainer(state, tab, newIndex) {
     const node = state.nodes.get(tab);
     if (!node) {
-      return;
+      return [];
     }
     const container = node.parent
       ? state.nodes.get(node.parent)?.children
       : state.roots;
     if (!container) {
-      return;
+      return [];
     }
     const currentIndex = container.indexOf(tab);
     if (currentIndex === -1) {
-      return;
+      return [];
     }
     const targetIndex = clampIndex(newIndex, container.length - 1);
     if (targetIndex === currentIndex) {
-      return;
+      return [];
     }
+    const affectedSiblings = [
+      container[currentIndex - 1],
+      container[currentIndex + 1],
+    ];
     container.splice(currentIndex, 1);
     container.splice(clampIndex(targetIndex, container.length), 0, tab);
+    const movedIndex = container.indexOf(tab);
+    affectedSiblings.push(
+      container[movedIndex - 1],
+      container[movedIndex + 1]
+    );
+    return [...new Set(affectedSiblings.filter(Boolean))];
   },
 
   _promoteAllChildren(state, tab) {
@@ -1412,10 +2432,10 @@ export const TreeTabsService = {
 
   // Duplicated tabs and "New Tab to the Right" become the next sibling of
   // their base tab: same parent, right after it.
-  _placeNextSibling(state, tab, source, window) {
+  _placeNextSibling(state, tab, source, window, attachOptions = {}) {
     const parent = state.nodes.get(source)?.parent || null;
     if (parent) {
-      this.attachTab(tab, parent, { insertAfter: source });
+      this.attachTab(tab, parent, { ...attachOptions, insertAfter: source });
       return;
     }
     this.detachTab(tab);
@@ -1499,6 +2519,8 @@ export const TreeTabsService = {
         parent: node.parent,
         children: node.children.slice(),
         collapsed: node.collapsed,
+        sticky: node.sticky,
+        color: node.color || null,
       });
       for (const child of node.children) {
         stack.push(child);

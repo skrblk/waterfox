@@ -131,10 +131,24 @@ export const HistoryTreeMenu = {
       }
       const nodeId = graph.ids[index];
       if (event.button === 1 || event.ctrlKey || event.metaKey) {
-        lazy.SessionStore.duplicateTab(win, win.gBrowser.selectedTab, 0, true, {
-          historyNodeId: nodeId,
-          inBackground: !event.shiftKey,
-        });
+        const openAsFirstChild =
+          event.button === 1 &&
+          Services.prefs.getBoolPref(
+            "browser.tabs.verticalTabs.tree.middleClickOpenAsFirstChild",
+            false
+          );
+        if (openAsFirstChild && win.gBrowser?.duplicateTab) {
+          win.gBrowser.duplicateTab(win.gBrowser.selectedTab, true, {
+            historyNodeId: nodeId,
+            inBackground: !event.shiftKey,
+            treePlacement: "first-child",
+          });
+        } else {
+          lazy.SessionStore.duplicateTab(win, win.gBrowser.selectedTab, 0, true, {
+            historyNodeId: nodeId,
+            inBackground: !event.shiftKey,
+          });
+        }
       } else if (index !== current) {
         try {
           browser.browsingContext.sessionHistory.gotoTreeNode(nodeId, true);

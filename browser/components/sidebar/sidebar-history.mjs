@@ -279,7 +279,9 @@ export class SidebarHistory extends SidebarPage {
   }
 
   handleNavigateToLink(e) {
-    navigateToLink(e, e.originalTarget.url, { forceNewTab: false });
+    navigateToLink(e, e.originalTarget.url, {
+      forceNewTab: lazy.PlacesUIUtils.loadHistoryInTabs,
+    });
     Glean.sidebar.link.history.add(1);
     this.treeView.resetSelection();
     this.treeView.selectRowInList(e.currentTarget, e.originalTarget.guid);

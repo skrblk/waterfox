@@ -18,6 +18,16 @@ const { TreeTabsStore } = ChromeUtils.importESModule(
 
 const LEGACY_PREFIX = "extension:sidebar@waterfox.net:";
 const NATIVE_PREFIX = "treeTabs:";
+const originalStoreTestAttach = TreeTabsService.attachTab;
+let blockedRestoreAttachments = new WeakSet();
+
+function setRestoreAttachmentBlocked(tab, blocked = true) {
+  if (blocked) {
+    blockedRestoreAttachments.add(tab);
+  } else {
+    blockedRestoreAttachments.delete(tab);
+  }
+}
 
 function createMockSessionStore() {
   const tabValues = new Map();
@@ -86,6 +96,13 @@ function clearTreeStoreState() {
 
 function setupStore({ enabled = true } = {}) {
   clearTreeStoreState();
+  blockedRestoreAttachments = new WeakSet();
+  TreeTabsService.attachTab = function (child, parent, ...args) {
+    return blockedRestoreAttachments.has(child) ||
+      blockedRestoreAttachments.has(parent)
+      ? false
+      : originalStoreTestAttach.call(this, child, parent, ...args);
+  };
   resetTreeTestPrefs();
   Services.prefs.setBoolPref(TREE_PREF_ENABLED, enabled);
 
@@ -128,6 +145,60 @@ function resetWrites(mockStore) {
   mockStore._writes.tab.length = 0;
   mockStore._writes.window.length = 0;
 }
+
+add_task(function test_sticky_legacy_and_native_restore() {
+  const mockStore = setupStore();
+  const window = createMockWindow();
+  const parent = createMockTab(window);
+  const child = createMockTab(window);
+  TreeTabsService.init(window);
+  TreeTabsService.attachTab(child, parent);
+  TreeTabsService.setSticky(child, true);
+  TreeTabsStore.saveTabState(child);
+  TreeTabsStore.saveWindowStructure(window);
+  Assert.ok(
+    getTabJSON(mockStore, child, "special-tab-states").includes("sticky"),
+    "Tab metadata includes the 6.6 sticky state"
+  );
+  Assert.ok(
+    getWindowJSON(mockStore, window, "tree-structure")[1].sticky,
+    "Window snapshots persist sticky state"
+  );
+
+  TreeTabsService.setSticky(child, false);
+  TreeTabsStore.onTabRestored(child);
+  Assert.ok(
+    TreeTabsService.isSticky(child),
+    "Native tab restoration restores sticky state"
+  );
+  Assert.equal(
+    TreeTabsService.getParent(child),
+    parent,
+    "Sticky restoration retains the existing parent"
+  );
+
+  const legacy = createMockTab(window);
+  putTabJSON(mockStore, legacy, "special-tab-states", ["sticky"], {
+    legacy: true,
+  });
+  TreeTabsStore.onTabRestored(legacy);
+  Assert.ok(
+    TreeTabsService.isSticky(legacy),
+    "6.6 metadata restores manual sticky anchors"
+  );
+
+  TreeTabsStore.onTreeEvent("tree-tabs-sticky-changed", {
+    tab: legacy,
+    sticky: false,
+  });
+  TreeTabsService.setSticky(legacy, false);
+  TreeTabsStore.onTabRestored(legacy);
+  Assert.ok(
+    !TreeTabsService.isSticky(legacy),
+    "A manual change wins over stale lazy-restore metadata"
+  );
+  clearTreeStoreState();
+});
 
 function waitForTimers(ms = 250) {
   return new Promise(resolve => do_timeout(ms, resolve));
@@ -188,6 +259,7 @@ function assertSavesBlocked(mockStore, window, savedData) {
 }
 
 registerCleanupFunction(() => {
+  TreeTabsService.attachTab = originalStoreTestAttach;
   TreeTabsMigration._setSessionStoreForTests(null);
   clearTreeStoreState();
   resetTreeTestPrefs();
@@ -429,6 +501,146 @@ add_task(
   }
 );
 
+add_task(function test_batch_save_bounds_sibling_enumeration() {
+  const measurements = [];
+  for (const shape of ["roots", "children"]) {
+    for (const count of [32, 128]) {
+      const mockStore = setupStore();
+      const window = createMockWindow();
+      const parent =
+        shape == "children"
+          ? createStoredTab(mockStore, window, "batch-parent")
+          : null;
+      const tabs = Array.from({ length: count }, (_, index) =>
+        createStoredTab(mockStore, window, `batch-${index}`)
+      );
+      TreeTabsService.init(window);
+      if (parent) {
+        for (const tab of tabs) {
+          TreeTabsService.attachTab(tab, parent);
+        }
+      }
+      const originals = new Map();
+      let copiedEntries = 0;
+      for (const name of ["getRootTabs", "getChildren"]) {
+        originals.set(name, TreeTabsService[name]);
+        TreeTabsService[name] = function (...args) {
+          const result = originals.get(name).apply(this, args);
+          copiedEntries += result.length;
+          return result;
+        };
+      }
+      try {
+        TreeTabsStore.onTreeEvent("tree-tabs-structure-changed", { window });
+        const pending = TreeTabsStore._pendingSaves.get(window);
+        clearTimeout(pending.timerId);
+        TreeTabsStore._flushWindowSave(window);
+        for (let index = 0; index < count; index += 1) {
+          Assert.equal(
+            getTabJSON(mockStore, tabs[index], "insert-before")?.uniqueId ?? null,
+            index + 1 < count ? `batch-${index + 1}` : null,
+            "Each saved tab points to the following sibling"
+          );
+          Assert.equal(
+            getTabJSON(mockStore, tabs[index], "insert-after")?.uniqueId ?? null,
+            index ? `batch-${index - 1}` : null,
+            "Each saved tab points to the preceding sibling"
+          );
+        }
+        info(`batch sibling copies: ${shape}, ${count} tabs, ${copiedEntries} entries`);
+        measurements.push({ count, copiedEntries });
+      } finally {
+        for (const [name, original] of originals) {
+          TreeTabsService[name] = original;
+        }
+      }
+    }
+  }
+  for (const { count, copiedEntries } of measurements) {
+    Assert.lessOrEqual(
+      copiedEntries,
+      4 * (count + 1),
+      "Saving sibling hints must not recopy each full sibling list for every member"
+    );
+  }
+});
+
+add_task(function test_batch_save_incremental_sibling_enumeration() {
+  const mockStore = setupStore();
+  const window = createMockWindow();
+  const tabs = Array.from({ length: 64 }, (_, index) =>
+    createStoredTab(mockStore, window, `incremental-${index}`)
+  );
+  TreeTabsService.init(window);
+  const original = TreeTabsService.getRootTabs;
+  let copiedEntries = 0;
+  TreeTabsService.getRootTabs = function (...args) {
+    const result = original.apply(this, args);
+    copiedEntries += result.length;
+    return result;
+  };
+  try {
+    resetWrites(mockStore);
+    for (const tab of tabs.slice(0, 32)) {
+      TreeTabsStore.onTreeEvent("tree-tabs-sticky-changed", { tab, sticky: true });
+    }
+    const pending = TreeTabsStore._pendingSaves.get(window);
+    Assert.ok(!pending.fullWindowSave, "Sticky events keep the save incremental");
+    clearTimeout(pending.timerId);
+    TreeTabsStore._flushWindowSave(window);
+    for (let index = 0; index < 32; index += 1) {
+      Assert.equal(
+        getTabJSON(mockStore, tabs[index], "insert-before").uniqueId,
+        `incremental-${index + 1}`
+      );
+      Assert.equal(
+        getTabJSON(mockStore, tabs[index], "insert-after")?.uniqueId ?? null,
+        index ? `incremental-${index - 1}` : null
+      );
+    }
+    Assert.ok(
+      !mockStore._writes.tab.some(write => write.tab === tabs[32]),
+      "Reading an unsaved neighbor does not rewrite it"
+    );
+    info(`incremental sibling copies: 32 of 64 tabs, ${copiedEntries} entries`);
+    Assert.lessOrEqual(copiedEntries, 128, "Incremental batches reuse sibling lists");
+  } finally {
+    TreeTabsService.getRootTabs = original;
+  }
+});
+
+add_task(function test_batch_save_discards_neighbor_cache_between_flushes() {
+  const mockStore = setupStore();
+  const window = createMockWindow();
+  const parent = createStoredTab(mockStore, window, "batch-parent");
+  const first = createStoredTab(mockStore, window, "batch-first");
+  const second = createStoredTab(mockStore, window, "batch-second");
+  const third = createStoredTab(mockStore, window, "batch-third");
+  TreeTabsService.init(window);
+  for (const tab of [first, second, third]) {
+    TreeTabsService.attachTab(tab, parent);
+  }
+  function flush() {
+    TreeTabsStore.onTreeEvent("tree-tabs-structure-changed", { window });
+    const pending = TreeTabsStore._pendingSaves.get(window);
+    clearTimeout(pending.timerId);
+    TreeTabsStore._flushWindowSave(window);
+  }
+  flush();
+  TreeTabsService.attachTab(third, parent, { insertBefore: first });
+  flush();
+  Assert.equal(getTabJSON(mockStore, third, "insert-after"), null);
+  Assert.equal(getTabJSON(mockStore, third, "insert-before").uniqueId, "batch-first");
+  Assert.equal(getTabJSON(mockStore, first, "insert-after").uniqueId, "batch-third");
+  Assert.equal(getTabJSON(mockStore, first, "insert-before").uniqueId, "batch-second");
+  Assert.equal(getTabJSON(mockStore, second, "insert-before"), null);
+  TreeTabsService.detachTab(first);
+  TreeTabsStore.saveTabState(first);
+  Assert.equal(getTabJSON(mockStore, first, "ancestors").length, 0);
+  Assert.equal(getTabJSON(mockStore, first, "insert-before"), null);
+  Assert.equal(getTabJSON(mockStore, first, "insert-after").uniqueId, "batch-parent");
+});
+
 add_task(function test_load_tab_state_parses_native_json_values() {
   const mockStore = setupStore();
   const window = createMockWindow();
@@ -531,6 +743,101 @@ add_task(
     );
   }
 );
+
+add_task(function test_bundled_sidebar_tree_parent_offsets() {
+  const mockStore = setupStore();
+  const window = createMockWindow();
+  const labels = ["pin", "a", "b", "c", "d", "e", "f", "g"];
+  const relative = [-1, -1, 0, -1, 0, 1, 0, -1];
+  const absolute = [-1, -1, 1, -1, 3, 4, 3, -1];
+  const structure = labels.map((id, i) => ({
+    id,
+    parent: relative[i],
+    collapsed: id === "d",
+  }));
+  const tabs = labels.map(id =>
+    createStoredTab(mockStore, window, id, { legacy: true, lazy: id !== "pin" })
+  );
+  tabs[0].pinned = true;
+  putWindowJSON(mockStore, window, "tree-structure", structure, {
+    legacy: true,
+  });
+  const saved = getStoredData(mockStore);
+  const loaded = TreeTabsStore.loadWindowStructure(window);
+  Assert.deepEqual(
+    loaded,
+    structure.map((entry, i) => ({ ...entry, parent: absolute[i] })),
+    "Each root starts a new index space in the bundled sidebar snapshot"
+  );
+  Assert.deepEqual(
+    getStoredData(mockStore),
+    saved,
+    "Reading leaves both namespaces intact"
+  );
+  Assert.equal(
+    TreeTabsMigration.readWindowKey(window, "tree-structure"),
+    JSON.stringify(structure),
+    "Raw reads still return the legacy bytes"
+  );
+
+  const partial = TreeTabsStore._resolveStructureTabs(
+    [tabs[4], tabs[5], tabs[2], tabs[1]],
+    loaded
+  );
+  Assert.equal(partial[partial[4].entry.parent].tab, null);
+  Assert.equal(partial[partial[5].entry.parent].tab, tabs[4]);
+  TreeTabsStore.onWindowRestoring(window);
+  TreeTabsStore.onWindowRestored(window);
+  for (const [i, tab] of tabs.entries()) {
+    Assert.equal(
+      TreeTabsService.getParent(tab),
+      tabs[absolute[i]] ?? null,
+      "Restored parent for " + labels[i]
+    );
+  }
+  Assert.ok(!TreeTabsStore.isRestorePending(window));
+  Assert.ok(TreeTabsStore._manualRestoreCompleted.has(window));
+});
+
+add_task(function test_bundled_sidebar_offsets_need_provenance_and_shape() {
+  const mockStore = setupStore();
+  const relative = [-1, 0, -1, 0, 1].map((parent, i) => ({
+    id: "tab-" + i,
+    parent,
+    collapsed: false,
+  }));
+  const window = createMockWindow();
+  putWindowJSON(mockStore, window, "tree-structure", relative, { legacy: true });
+  const native = relative.map(entry => ({ ...entry, collapsed: true }));
+  putWindowJSON(mockStore, window, "tree-structure", native);
+  Assert.deepEqual(
+    TreeTabsStore.loadWindowStructure(window),
+    native,
+    "The native key wins even if its numbers look like sidebar offsets"
+  );
+
+  for (const last of [
+    { parent: 1, collapsed: true },
+    { ...relative[4], id: "" },
+    { ...relative[4], id: relative[0].id },
+    { ...relative[4], parent: -2 },
+    { ...relative[4], parent: 2 },
+    { ...relative[4], parent: 1.5 },
+    { ...relative[4], parent: null },
+    { ...relative[4], collapsed: 0 },
+    null,
+  ]) {
+    const other = createMockWindow();
+    const mixed = [...relative.slice(0, -1), last];
+    putWindowJSON(mockStore, other, "tree-structure", mixed, { legacy: true });
+    Assert.deepEqual(
+      TreeTabsStore.loadWindowStructure(other),
+      mixed,
+      "An unrecognized snapshot is never translated in part"
+    );
+  }
+});
+
 
 add_task(function test_tab_restore_reattaches_from_session_data() {
   setupStore();
@@ -1066,7 +1373,7 @@ add_task(function test_window_restore_guards_incomplete_extra_metadata() {
       putTabJSON(mockStore, extraParent, "ancestors", []);
       putTreeLink(mockStore, metadataParent, extraChild, referenceKey);
       const savedData = getStoredData(mockStore);
-      extraChild.group = {};
+      setRestoreAttachmentBlocked(extraChild);
 
       TreeTabsStore.onWindowRestoring(window);
       TreeTabsStore.onWindowRestored(window);
@@ -1080,7 +1387,7 @@ add_task(function test_window_restore_guards_incomplete_extra_metadata() {
       TreeTabsStore.clearRestoreGuard(window);
       assertSavesBlocked(mockStore, window, savedData);
 
-      extraChild.group = metadataParent.group;
+      setRestoreAttachmentBlocked(extraChild, false);
       Assert.ok(
         TreeTabsStore.tryManualRestore(window),
         "A manual retry merges extra metadata before completing restoration"
@@ -1143,7 +1450,7 @@ add_task(function test_idless_window_snapshot_fallback_completion() {
         { legacy: true }
       );
       if (recovery == "partial") {
-        otherChild.group = {};
+        setRestoreAttachmentBlocked(otherChild);
       }
       const savedData = getStoredData(mockStore);
 
@@ -1273,7 +1580,7 @@ add_task(function test_unmatched_window_tree_guards_incomplete_tab_fallback() {
       for (const index of [0, 2]) {
         putTreeLink(mockStore, tabs[index], tabs[index + 1], referenceKey);
       }
-      tabs[2].group = {};
+      setRestoreAttachmentBlocked(tabs[2]);
     }
     const savedData = getStoredData(mockStore);
 
@@ -1304,7 +1611,7 @@ add_task(function test_empty_window_snapshot_saves_only_complete_metadata() {
     putWindowJSON(mockStore, window, "tree-structure", []);
     if (referenceKey) {
       putTreeLink(mockStore, parent, child, referenceKey);
-      child.group = {};
+      setRestoreAttachmentBlocked(child);
     }
     const savedData = getStoredData(mockStore);
 
@@ -1343,7 +1650,7 @@ add_task(function test_empty_window_snapshot_saves_only_complete_metadata() {
   }
 });
 
-add_task(function test_metadata_restore_retries_after_native_group_recovery() {
+add_task(function test_metadata_restore_preserves_cross_native_group_links() {
   for (const snapshot of ["absent", "empty", "unmatched", "idless"]) {
     for (const referenceKey of ["ancestors", "children"]) {
       for (const existingLink of [false, true]) {
@@ -1376,18 +1683,6 @@ add_task(function test_metadata_restore_retries_after_native_group_recovery() {
 
         TreeTabsStore.onWindowRestoring(window);
         TreeTabsStore.onWindowRestored(window);
-        Assert.ok(TreeTabsStore.isRestorePending(window));
-        TreeTabsStore.clearRestoreGuard(window);
-        assertSavesBlocked(mockStore, window, savedData);
-        Assert.ok(!TreeTabsStore.tryManualRestore(window));
-        TreeTabsStore.clearRestoreGuard(window);
-        assertSavesBlocked(mockStore, window, savedData);
-
-        child.group = parent.group;
-        Assert.ok(
-          TreeTabsStore.tryManualRestore(window),
-          "A retry applies and verifies metadata even without a matching snapshot"
-        );
         Assert.equal(TreeTabsService.getParent(child), parent);
         Assert.ok(TreeTabsService.isCollapsed(parent));
         Assert.ok(!TreeTabsStore.isRestorePending(window));
@@ -1404,7 +1699,7 @@ add_task(function test_metadata_restore_retries_after_native_group_recovery() {
             entry => entry.parent
           ),
           [null, 0],
-          "Saves resume only after the recovered relationship is verified"
+          "Saved parentage remains independent of native group membership"
         );
       }
     }
@@ -1423,7 +1718,7 @@ add_task(function test_metadata_retry_refreshes_lazy_ids_and_explicit_state() {
     });
     putTreeLink(mockStore, parent, child, "ancestors");
     TreeTabsService.collapseSubtree(parent);
-    child.group = {};
+    setRestoreAttachmentBlocked(child);
     TreeTabsStore.onWindowRestoring(window);
     TreeTabsStore.onWindowRestored(window);
     Assert.ok(TreeTabsStore.isRestorePending(window));
@@ -1433,7 +1728,7 @@ add_task(function test_metadata_retry_refreshes_lazy_ids_and_explicit_state() {
     if (explicitState) {
       putTabJSON(mockStore, parent, "special-tab-states", []);
     }
-    child.group = parent.group;
+    setRestoreAttachmentBlocked(child, false);
     Assert.ok(TreeTabsStore.tryManualRestore(window));
     Assert.equal(TreeTabsService.getParent(child), parent);
     Assert.equal(TreeTabsStore.getTabGuid(parent), "new-parent");
@@ -1461,7 +1756,8 @@ add_task(function test_metadata_retry_can_complete_as_an_explicit_root() {
   const child = createStoredTab(mockStore, window, "root-child");
   putTreeLink(mockStore, parent, child, "ancestors");
   Assert.ok(TreeTabsService.attachTab(child, parent));
-  child.group = {};
+  TreeTabsService.detachTab(child);
+  setRestoreAttachmentBlocked(child);
   TreeTabsStore.onWindowRestoring(window);
   TreeTabsStore.onWindowRestored(window);
   Assert.ok(TreeTabsStore.isRestorePending(window));
@@ -1538,8 +1834,8 @@ add_task(function test_restore_completion_checks_snapshot_links() {
   child.group = {};
   Assert.equal(TreeTabsService.getParent(child), parent);
   Assert.ok(
-    !isComplete(),
-    "An existing link across native groups is not a complete snapshot restore"
+    isComplete(),
+    "An existing link across native groups satisfies the snapshot"
   );
   child.group = parent.group;
   Assert.ok(
@@ -1563,10 +1859,16 @@ add_task(function test_window_restore_guards_blocked_snapshot_links() {
   }));
   putWindowJSON(mockStore, window, "tree-structure", structure);
   const savedData = getStoredData(mockStore);
-  tabs[3].group = {};
-
-  TreeTabsStore.onWindowRestoring(window);
-  TreeTabsStore.onWindowRestored(window);
+  const originalAttach = TreeTabsService.attachTab;
+  TreeTabsService.attachTab = function (tab, ...args) {
+    return tab == tabs[3] ? false : originalAttach.call(this, tab, ...args);
+  };
+  try {
+    TreeTabsStore.onWindowRestoring(window);
+    TreeTabsStore.onWindowRestored(window);
+  } finally {
+    TreeTabsService.attachTab = originalAttach;
+  }
   Assert.equal(TreeTabsService.getParent(tabs[1]), tabs[0]);
   Assert.equal(TreeTabsService.getParent(tabs[3]), null);
   Assert.ok(TreeTabsStore.isRestorePending(window));
@@ -1574,7 +1876,6 @@ add_task(function test_window_restore_guards_blocked_snapshot_links() {
   TreeTabsStore.clearRestoreGuard(window);
   assertSavesBlocked(mockStore, window, savedData);
 
-  tabs[3].group = tabs[2].group;
   Assert.ok(TreeTabsStore.tryManualRestore(window));
   Assert.equal(TreeTabsService.getParent(tabs[3]), tabs[2]);
   Assert.ok(!TreeTabsStore.isRestorePending(window));
@@ -1641,7 +1942,7 @@ add_task(function test_window_restore_registers_tabs_without_tree_metadata() {
   Assert.ok(tabs[1].hidden, "The store does not unhide extension-hidden tabs");
 });
 
-add_task(function test_partial_group_restore_preserves_all_saved_extdata() {
+add_task(function test_partial_tree_restore_preserves_all_saved_extdata() {
   const mockStore = setupStore();
   const window = createMockWindow();
   const tabs = Array.from({ length: 4 }, (_, index) =>
@@ -1662,7 +1963,7 @@ add_task(function test_partial_group_restore_preserves_all_saved_extdata() {
   }
   putWindowJSON(mockStore, window, "tree-structure", structure);
   const savedData = getStoredData(mockStore);
-  tabs[2].group = {};
+  setRestoreAttachmentBlocked(tabs[2]);
 
   Assert.ok(!TreeTabsStore.tryManualRestore(window), "Partial is not complete");
   Assert.equal(TreeTabsService.getParent(tabs[1]), tabs[0]);
@@ -1671,7 +1972,7 @@ add_task(function test_partial_group_restore_preserves_all_saved_extdata() {
   TreeTabsStore.clearRestoreGuard(window);
   assertSavesBlocked(mockStore, window, savedData);
 
-  tabs[3].group = tabs[2].group;
+  setRestoreAttachmentBlocked(tabs[2], false);
   Assert.ok(
     TreeTabsStore.tryManualRestore(window),
     "Retry restores both branches"
@@ -3672,74 +3973,399 @@ add_task(function test_partial_closed_set_restore_clears_consumed_set_id() {
   );
 });
 
-add_task(function test_on_window_restored_and_closed_set_preserve_catchup_save() {
+add_task(
+  function test_on_window_restored_and_closed_set_preserve_catchup_save() {
+    const mockStore = setupStore();
+    const window = createMockWindow();
+    window.addEventListener = () => {};
+    window.removeEventListener = () => {};
+    TreeTabsStore.initWindow(window);
+    try {
+      const parent = createStoredTab(mockStore, window, "catchup-parent");
+      const child = createStoredTab(mockStore, window, "catchup-child");
+      const extra = createStoredTab(mockStore, window, "catchup-extra");
+      putWindowJSON(mockStore, window, "tree-structure", [
+        { id: "catchup-parent", parent: null, collapsed: false },
+        { id: "catchup-child", parent: 0, collapsed: false },
+      ]);
+
+      TreeTabsStore.onWindowRestoring(window);
+      TreeTabsStore.ensureRestoreGuard(window);
+      Assert.ok(TreeTabsService.attachTab(extra, parent));
+      TreeTabsStore.onTreeEvent("tree-tabs-attached", {
+        window,
+        tab: extra,
+        parent,
+      });
+      Assert.ok(
+        TreeTabsStore._dirtyRestoreWindows.has(window),
+        "Live edit during guarded restore marks the window dirty"
+      );
+      TreeTabsStore.onWindowRestored(window);
+      const pendingAfterRestore = TreeTabsStore._pendingSaves.get(window);
+      Assert.ok(
+        pendingAfterRestore?.fullWindowSave,
+        "onWindowRestored preserves the catch-up save scheduled by tryManualRestore"
+      );
+      clearTimeout(pendingAfterRestore.timerId);
+      TreeTabsStore._flushWindowSave(window);
+      Assert.equal(
+        getWindowJSON(mockStore, window, "tree-structure").length,
+        3,
+        "The preserved catch-up save persists all three tabs"
+      );
+
+      TreeTabsService.detachTab(extra);
+      TreeTabsStore.onTreeEvent("tree-tabs-detached", {
+        window,
+        tab: extra,
+        previousParent: parent,
+      });
+      const queued = TreeTabsStore._pendingSaves.get(window);
+      Assert.ok(queued, "Detaching queues a save");
+      clearTimeout(queued.timerId);
+      TreeTabsStore._restoringClosedTreeSets.add(window);
+      TreeTabsStore._flushWindowSave(window);
+      Assert.ok(
+        TreeTabsStore._dirtyRestoreWindows.has(window),
+        "A pre-queued save blocked by a closed-tree restore marks the window dirty"
+      );
+      TreeTabsStore._restoringClosedTreeSets.delete(window);
+      TreeTabsStore._scheduleRestoreCatchUp(window);
+      const catchup = TreeTabsStore._pendingSaves.get(window);
+      Assert.ok(
+        catchup?.fullWindowSave,
+        "Closed-tree restore completion queues catch-up"
+      );
+      clearTimeout(catchup.timerId);
+      TreeTabsStore._flushWindowSave(window);
+      Assert.deepEqual(
+        getTabJSON(mockStore, extra, "ancestors"),
+        [],
+        "The catch-up save after closed-tree restore persists the detached state"
+      );
+    } finally {
+      TreeTabsStore.uninitWindow(window);
+    }
+  }
+);
+
+add_task(function test_subtree_moves_refresh_neighbor_metadata_incrementally() {
+  for (const asChildren of [false, true]) {
+    for (const [from, to] of [[1, 5], [5, 1], [0, 7], [7, 0]]) {
+      const mockStore = setupStore();
+      const window = createMockWindow();
+      const parent = asChildren ? createMockTab(window) : null;
+      const siblings = Array.from({ length: 8 }, () => createMockTab(window));
+      TreeTabsService.init(window);
+      for (const tab of siblings) {
+        if (parent) {
+          Assert.ok(TreeTabsService.attachTab(tab, parent));
+        }
+      }
+      const moved = siblings[from];
+      const descendant = createMockTab(window);
+      Assert.ok(TreeTabsService.attachTab(descendant, moved));
+      for (const tab of window.gBrowser.tabs) {
+        TreeTabsStore.saveTabState(tab);
+      }
+      resetWrites(mockStore);
+
+      Services.obs.addObserver(TreeTabsStore, "tree-tabs-structure-changed");
+      try {
+        TreeTabsService.moveTabSubtree(moved, to);
+        const pending = TreeTabsStore._pendingSaves.get(window);
+        Assert.ok(pending, "The move queues persistence through its observer");
+        Assert.ok(!pending.fullWindowSave, "The move keeps incremental saving");
+        clearTimeout(pending.timerId);
+        TreeTabsStore._flushWindowSave(window);
+      } finally {
+        Services.obs.removeObserver(TreeTabsStore, "tree-tabs-structure-changed");
+      }
+
+      const expected = siblings.slice();
+      expected.splice(from, 1);
+      expected.splice(to, 0, moved);
+      assertTabOrder(
+        parent
+          ? TreeTabsService.getChildren(parent)
+          : TreeTabsService.getRootTabs(window),
+        expected,
+        "The reordered subtree keeps the expected sibling order"
+      );
+      for (let index = 0; index < expected.length; index += 1) {
+        const tab = expected[index];
+        Assert.equal(
+          getTabJSON(mockStore, tab, "insert-before")?.uniqueId ?? null,
+          expected[index + 1]
+            ? TreeTabsStore.getTabGuid(expected[index + 1])
+            : null,
+          `Forward hint stays current for sibling ${index}`
+        );
+        Assert.equal(
+          getTabJSON(mockStore, tab, "insert-after")?.uniqueId ?? null,
+          expected[index - 1]
+            ? TreeTabsStore.getTabGuid(expected[index - 1])
+            : null,
+          `Backward hint stays current for sibling ${index}`
+        );
+      }
+      if (parent) {
+        Assert.deepEqual(
+          getTabJSON(mockStore, parent, "children").map(ref => ref.uniqueId),
+          expected.map(tab => TreeTabsStore.getTabGuid(tab)),
+          "The parent's child list agrees with the sibling hints"
+        );
+      }
+      const savedTabs = new Set(mockStore._writes.tab.map(write => write.tab));
+      Assert.ok(!savedTabs.has(descendant), "Unchanged descendants are not rewritten");
+      Assert.ok(
+        savedTabs.size <= (parent ? 6 : 5),
+        "Only the moved root, its old/new neighbors, and its parent are saved"
+      );
+      Assert.equal(mockStore._writes.window.length, 1, "One window snapshot is saved");
+    }
+  }
+});
+
+add_task(function test_reordered_neighbor_metadata_restores_into_another_window() {
   const mockStore = setupStore();
   const window = createMockWindow();
-  window.addEventListener = () => {};
-  window.removeEventListener = () => {};
-  TreeTabsStore.initWindow(window);
-  try {
-    const parent = createStoredTab(mockStore, window, "catchup-parent");
-    const child = createStoredTab(mockStore, window, "catchup-child");
-    const extra = createStoredTab(mockStore, window, "catchup-extra");
-    putWindowJSON(mockStore, window, "tree-structure", [
-      { id: "catchup-parent", parent: null, collapsed: false },
-      { id: "catchup-child", parent: 0, collapsed: false },
-    ]);
-
-    TreeTabsStore.onWindowRestoring(window);
-    TreeTabsStore.ensureRestoreGuard(window);
-    Assert.ok(TreeTabsService.attachTab(extra, parent));
-    TreeTabsStore.onTreeEvent("tree-tabs-attached", {
-      window,
-      tab: extra,
-      parent,
-    });
-    Assert.ok(
-      TreeTabsStore._dirtyRestoreWindows.has(window),
-      "Live edit during guarded restore marks the window dirty"
-    );
-    TreeTabsStore.onWindowRestored(window);
-    const pendingAfterRestore = TreeTabsStore._pendingSaves.get(window);
-    Assert.ok(
-      pendingAfterRestore?.fullWindowSave,
-      "onWindowRestored preserves the catch-up save scheduled by tryManualRestore"
-    );
-    clearTimeout(pendingAfterRestore.timerId);
-    TreeTabsStore._flushWindowSave(window);
-    Assert.equal(
-      getWindowJSON(mockStore, window, "tree-structure").length,
-      3,
-      "The preserved catch-up save persists all three tabs"
-    );
-
-    TreeTabsService.detachTab(extra);
-    TreeTabsStore.onTreeEvent("tree-tabs-detached", {
-      window,
-      tab: extra,
-      previousParent: parent,
-    });
-    const queued = TreeTabsStore._pendingSaves.get(window);
-    Assert.ok(queued, "Detaching queues a save");
-    clearTimeout(queued.timerId);
-    TreeTabsStore._restoringClosedTreeSets.add(window);
-    TreeTabsStore._flushWindowSave(window);
-    Assert.ok(
-      TreeTabsStore._dirtyRestoreWindows.has(window),
-      "A pre-queued save blocked by a closed-tree restore marks the window dirty"
-    );
-    TreeTabsStore._restoringClosedTreeSets.delete(window);
-    TreeTabsStore._scheduleRestoreCatchUp(window);
-    const catchup = TreeTabsStore._pendingSaves.get(window);
-    Assert.ok(catchup?.fullWindowSave, "Closed-tree restore completion queues catch-up");
-    clearTimeout(catchup.timerId);
-    TreeTabsStore._flushWindowSave(window);
-    Assert.deepEqual(
-      getTabJSON(mockStore, extra, "ancestors"),
-      [],
-      "The catch-up save after closed-tree restore persists the detached state"
-    );
-  } finally {
-    TreeTabsStore.uninitWindow(window);
+  const parent = createStoredTab(mockStore, window, "move-parent");
+  const children = ["a", "b", "c", "d", "e"].map(name =>
+    createStoredTab(mockStore, window, `move-${name}`)
+  );
+  for (const tab of children) {
+    Assert.ok(TreeTabsService.attachTab(tab, parent));
   }
+  for (const tab of window.gBrowser.tabs) {
+    TreeTabsStore.saveTabState(tab);
+  }
+  Services.obs.addObserver(TreeTabsStore, "tree-tabs-structure-changed");
+  try {
+    TreeTabsService.moveTabSubtree(children[1], 3);
+    const pending = TreeTabsStore._pendingSaves.get(window);
+    clearTimeout(pending.timerId);
+    TreeTabsStore._flushWindowSave(window);
+  } finally {
+    Services.obs.removeObserver(TreeTabsStore, "tree-tabs-structure-changed");
+  }
+
+  const destination = createMockWindow();
+  const restoredParent = createStoredTab(mockStore, destination, "move-parent");
+  const restoredSiblings = ["c", "d", "b", "e"].map(name =>
+    createStoredTab(mockStore, destination, `move-${name}`)
+  );
+  for (const tab of restoredSiblings) {
+    Assert.ok(TreeTabsService.attachTab(tab, restoredParent));
+  }
+  const restored = createMockTab(destination);
+  mockStore._tabValues.set(restored, new Map(mockStore._tabValues.get(children[0])));
+  TreeTabsStore.onTabRestoring(restored);
+  TreeTabsStore.onTabRestored(restored);
+
+  assertTabOrder(
+    TreeTabsService.getChildren(restoredParent),
+    [restored, ...restoredSiblings],
+    "Per-tab restoration preserves the unmoved neighbor's current position"
+  );
+});
+
+add_task(function test_noop_subtree_moves_do_not_rewrite_neighbors() {
+  for (const newIndex of [1, -10, 100, NaN]) {
+    const mockStore = setupStore();
+    const window = createMockWindow();
+    const tabs = Array.from({ length: 3 }, () => createMockTab(window));
+    TreeTabsService.init(window);
+    const tab = tabs[newIndex < 0 ? 0 : newIndex === 1 ? 1 : 2];
+    for (const member of tabs) {
+      TreeTabsStore.saveTabState(member);
+    }
+    resetWrites(mockStore);
+    Services.obs.addObserver(TreeTabsStore, "tree-tabs-structure-changed");
+    try {
+      TreeTabsService.moveTabSubtree(tab, newIndex);
+      const pending = TreeTabsStore._pendingSaves.get(window);
+      clearTimeout(pending.timerId);
+      TreeTabsStore._flushWindowSave(window);
+    } finally {
+      Services.obs.removeObserver(TreeTabsStore, "tree-tabs-structure-changed");
+    }
+    assertTabOrder(TreeTabsService.getRootTabs(window), tabs, "No-op keeps the order");
+    Assert.deepEqual(
+      [...new Set(mockStore._writes.tab.map(write => write.tab))],
+      [tab],
+      "No-op moves do not dirty unrelated siblings"
+    );
+  }
+});
+
+function observeTreeReparentSave(window, callback) {
+  const topics = ["tree-tabs-attached", "tree-tabs-detached"];
+  for (const topic of topics) {
+    Services.obs.addObserver(TreeTabsStore, topic);
+  }
+  try {
+    callback();
+    const pending = TreeTabsStore._pendingSaves.get(window);
+    if (pending) {
+      clearTimeout(pending.timerId);
+      TreeTabsStore._flushWindowSave(window);
+    }
+    return pending;
+  } finally {
+    for (const topic of topics) {
+      Services.obs.removeObserver(TreeTabsStore, topic);
+    }
+  }
+}
+
+add_task(function test_reparent_saves_descendant_ancestry() {
+  for (const detach of [false, true]) {
+    const mockStore = setupStore();
+    const window = createMockWindow();
+    const [oldParent, newParent, branch, child, grandchild] =
+      ["old", "new", "branch", "child", "grandchild"].map(id =>
+        createStoredTab(mockStore, window, id)
+      );
+    TreeTabsService.init(window);
+    Assert.ok(TreeTabsService.attachTab(branch, oldParent));
+    Assert.ok(TreeTabsService.attachTab(child, branch));
+    Assert.ok(TreeTabsService.attachTab(grandchild, child));
+    for (const tab of window.gBrowser.tabs) {
+      TreeTabsStore.saveTabState(tab);
+    }
+    resetWrites(mockStore);
+    observeTreeReparentSave(window, () => {
+      if (detach) {
+        TreeTabsService.detachTab(branch);
+      } else {
+        Assert.ok(TreeTabsService.attachTab(branch, newParent));
+      }
+    });
+    const expected = detach ? ["child", "branch"] : ["child", "branch", "new"];
+    Assert.deepEqual(
+      getTabJSON(mockStore, grandchild, "ancestors").map(ref => ref.uniqueId),
+      expected,
+      "A descendant's saved ancestor chain follows its reparented branch"
+    );
+    Assert.equal(mockStore._writes.window.length, 1);
+  }
+});
+
+add_task(function test_reparent_saves_old_and_new_sibling_hints() {
+  for (const detach of [false, true]) {
+    const mockStore = setupStore();
+    const window = createMockWindow();
+    const [a, b, moved, d, e] = ["a", "b", "moved", "d", "e"].map(id =>
+      createStoredTab(mockStore, window, id)
+    );
+    TreeTabsService.init(window);
+    if (detach) {
+      Assert.ok(TreeTabsService.attachTab(moved, a));
+      Assert.ok(TreeTabsService.attachTab(b, a));
+    }
+    for (const tab of window.gBrowser.tabs) {
+      TreeTabsStore.saveTabState(tab);
+    }
+    observeTreeReparentSave(window, () => {
+      if (detach) {
+        TreeTabsService.detachTab(moved);
+      } else {
+        Assert.ok(TreeTabsService.attachTab(moved, a));
+      }
+    });
+    Assert.equal(
+      getTabJSON(mockStore, d, "insert-after")?.uniqueId,
+      detach ? "moved" : "b",
+      "The following root has the new adjacent sibling"
+    );
+    if (!detach) {
+      Assert.equal(getTabJSON(mockStore, b, "insert-before")?.uniqueId, "d");
+    } else {
+      Assert.equal(getTabJSON(mockStore, b, "insert-after"), null);
+    }
+    Assert.equal(getTabJSON(mockStore, e, "insert-after")?.uniqueId, "d");
+  }
+});
+
+add_task(function test_reparent_persisted_fallback_restores_to_current_ancestor() {
+  const mockStore = setupStore();
+  const window = createMockWindow();
+  const [oldParent, newParent, branch, child] = ["old", "new", "branch", "child"].map(id =>
+    createStoredTab(mockStore, window, id)
+  );
+  TreeTabsService.init(window);
+  Assert.ok(TreeTabsService.attachTab(branch, oldParent));
+  Assert.ok(TreeTabsService.attachTab(child, branch));
+  for (const tab of window.gBrowser.tabs) {
+    TreeTabsStore.saveTabState(tab);
+  }
+  observeTreeReparentSave(window, () => {
+    Assert.ok(TreeTabsService.attachTab(branch, newParent));
+  });
+
+  const destination = createMockWindow();
+  const restoredOld = createStoredTab(mockStore, destination, "old");
+  const restoredNew = createStoredTab(mockStore, destination, "new");
+  const restoredChild = createMockTab(destination);
+  mockStore._tabValues.set(restoredChild, new Map(mockStore._tabValues.get(child)));
+  TreeTabsStore.onTabRestoring(restoredChild);
+  TreeTabsStore.onTabRestored(restoredChild);
+  Assert.equal(
+    TreeTabsService.getParent(restoredChild),
+    restoredNew,
+    "A partially restored branch falls back to its current ancestor"
+  );
+  Assert.deepEqual(TreeTabsService.getChildren(restoredOld), []);
+});
+
+add_task(function test_reparent_noop_and_cycle_keep_persistence_untouched() {
+  const mockStore = setupStore();
+  const window = createMockWindow();
+  const [parent, child] = ["parent", "child"].map(id =>
+    createStoredTab(mockStore, window, id)
+  );
+  TreeTabsService.init(window);
+  Assert.ok(TreeTabsService.attachTab(child, parent));
+  for (const tab of window.gBrowser.tabs) {
+    TreeTabsStore.saveTabState(tab);
+  }
+  resetWrites(mockStore);
+  observeTreeReparentSave(window, () => {
+    TreeTabsService.detachTab(parent);
+    Assert.ok(!TreeTabsService.attachTab(parent, child));
+  });
+  Assert.equal(mockStore._writes.tab.length, 0);
+  Assert.equal(mockStore._writes.window.length, 0);
+  Assert.equal(TreeTabsService.getParent(child), parent);
+});
+
+add_task(function test_reparent_same_parent_keeps_unchanged_descendants_incremental() {
+  const mockStore = setupStore();
+  const window = createMockWindow();
+  const [parent, a, moved, c, child, untouched] =
+    ["parent", "a", "moved", "c", "child", "untouched"].map(id =>
+      createStoredTab(mockStore, window, id)
+    );
+  TreeTabsService.init(window);
+  for (const tab of [a, moved, c]) {
+    Assert.ok(TreeTabsService.attachTab(tab, parent));
+  }
+  Assert.ok(TreeTabsService.attachTab(child, moved));
+  for (const tab of window.gBrowser.tabs) {
+    TreeTabsStore.saveTabState(tab);
+  }
+  resetWrites(mockStore);
+  const pending = observeTreeReparentSave(window, () => {
+    Assert.ok(TreeTabsService.attachTab(moved, parent, { insertAfter: c }));
+  });
+  Assert.ok(!pending.fullWindowSave, "Reparent notifications keep saves incremental");
+  Assert.equal(getTabJSON(mockStore, a, "insert-before")?.uniqueId, "c");
+  Assert.equal(getTabJSON(mockStore, c, "insert-after")?.uniqueId, "a");
+  Assert.equal(getTabJSON(mockStore, c, "insert-before")?.uniqueId, "moved");
+  const saved = new Set(mockStore._writes.tab.map(write => write.tab));
+  Assert.ok(!saved.has(child), "A same-parent move leaves descendants' ancestry unchanged");
+  Assert.ok(!saved.has(untouched), "An unrelated root is not rewritten");
+  Assert.equal(saved.size, 4, "Only the moved root, its parent and neighbors are saved");
 });

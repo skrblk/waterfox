@@ -285,10 +285,17 @@ export class PromptParent extends JSWindowActorParent {
             if (browser == win.gBrowser.selectedBrowser) {
               win.gURLBar.setURI();
             }
-            win.gBrowser.setTabLabelForAuthPrompts(
-              targetTab,
-              currentLocationsTabLabel
-            );
+            if (
+              targetTab.hasAttribute("waterfox-custom-title") ||
+              !currentLocationsTabLabel
+            ) {
+              win.gBrowser.setTabTitle(targetTab);
+            } else {
+              win.gBrowser.setTabLabelForAuthPrompts(
+                targetTab,
+                currentLocationsTabLabel
+              );
+            }
           }
           this.unregisterPrompt(promptID);
         }

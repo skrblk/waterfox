@@ -40,6 +40,153 @@ registerCleanupFunction(() => {
   resetTreeTestPrefs();
 });
 
+add_task(function test_explicit_close_preserves_survivors_under_parent_policies() {
+  for (const closeParentBehavior of [0, 1, 2, 3, 4]) {
+    setupTreeService({ closeParentBehavior });
+    const win = createMockWindow();
+    const grandparent = createMockTab(win);
+    const parent = createMockTab(win);
+    const first = createMockTab(win);
+    const second = createMockTab(win);
+    const grandchild = createMockTab(win);
+    TreeTabsService.attachTab(parent, grandparent);
+    TreeTabsService.attachTab(first, parent);
+    TreeTabsService.attachTab(second, parent);
+    TreeTabsService.attachTab(grandchild, first);
+    TreeTabsService.setSticky(first, true);
+
+    const requested = [];
+    const observer = (_subject, topic) => requested.push(topic);
+    Services.obs.addObserver(observer, "tree-tabs-close-requested");
+    Services.obs.addObserver(observer, "tree-tabs-group-replace-requested");
+    try {
+      TreeTabsService.withExplicitClose(
+        [parent, first, second, grandchild],
+        () => {
+          Assert.equal(TreeTabsService.getParent(first), parent);
+          assertSameTabSet(
+            TreeTabsService.getTabsClosingWith(parent),
+            [parent],
+            "The native close cannot expand the explicit set"
+          );
+          parent.closing = true;
+          TreeTabsService.onTabClosed(parent);
+        }
+      );
+      Assert.equal(TreeTabsService.getParent(first), grandparent);
+      Assert.equal(TreeTabsService.getParent(second), grandparent);
+      Assert.equal(TreeTabsService.getParent(grandchild), first);
+      Assert.ok(TreeTabsService.isSticky(first));
+      Assert.deepEqual(requested, [], "No extra close or replacement is requested");
+    } finally {
+      Services.obs.removeObserver(observer, "tree-tabs-close-requested");
+      Services.obs.removeObserver(observer, "tree-tabs-group-replace-requested");
+    }
+  }
+});
+
+add_task(function test_explicit_close_scope_nests_and_cleans_up_after_errors() {
+  setupTreeService({ closeParentBehavior: 2 });
+  const win = createMockWindow();
+  const outer = createMockTab(win);
+  const outerChild = createMockTab(win);
+  const inner = createMockTab(win);
+  const innerChild = createMockTab(win);
+  TreeTabsService.attachTab(outerChild, outer);
+  TreeTabsService.attachTab(innerChild, inner);
+
+  TreeTabsService.withExplicitClose([outer], () => {
+    Assert.throws(
+      () =>
+        TreeTabsService.withExplicitClose([outer, inner], () => {
+          Assert.equal(TreeTabsService.getTabsClosingWith(outer).length, 1);
+          Assert.equal(TreeTabsService.getTabsClosingWith(inner).length, 1);
+          throw new Error("close failed");
+        }),
+      /close failed/
+    );
+    Assert.equal(TreeTabsService.getTabsClosingWith(outer).length, 1);
+    Assert.equal(TreeTabsService.getTabsClosingWith(inner).length, 2);
+  });
+  Assert.equal(TreeTabsService.getTabsClosingWith(outer).length, 2);
+  Assert.equal(TreeTabsService.getTabsClosingWith(inner).length, 2);
+  Assert.equal(TreeTabsService.getParent(outerChild), outer);
+  Assert.equal(TreeTabsService.getParent(innerChild), inner);
+});
+
+add_task(function test_sticky_snapshot_preserves_tree_and_tab_state() {
+  setupTreeService();
+  const source = createMockWindow();
+  const parent = createMockTab(source);
+  const child = createMockTab(source);
+  TreeTabsService.attachTab(child, parent);
+  TreeTabsService.setSticky(parent, true);
+  TreeTabsService.setSticky(child, true);
+  TreeTabsService.collapseSubtree(parent);
+  Assert.equal(TreeTabsService.getParent(child), parent, "Sticking keeps ancestry");
+  const snapshot = TreeTabsService.snapshotSubtree(parent);
+
+  const destination = createMockWindow();
+  const newParent = createMockTab(destination);
+  const newChild = createMockTab(destination);
+  TreeTabsService.restoreSubtreeSnapshot(snapshot, new Map([
+    [parent, newParent], [child, newChild],
+  ]));
+  Assert.ok(TreeTabsService.isSticky(newParent), "Transferred parent stays sticky");
+  Assert.ok(TreeTabsService.isSticky(newChild), "Transferred child stays sticky");
+  Assert.ok(TreeTabsService.isCollapsed(newParent), "Transfer retains collapse");
+  Assert.equal(TreeTabsService.getParent(newChild), newParent, "Transfer retains ancestry");
+  TreeTabsService.setSticky(newParent, false);
+  Assert.ok(!TreeTabsService.isSticky(newParent), "Unstick clears only the target");
+  Assert.ok(TreeTabsService.isSticky(newChild), "Child remains sticky independently");
+  assertSameTabSet(
+    TreeTabsService.getStickyTabs(destination),
+    [newChild],
+    "getStickyTabs returns only active sticky tabs for the window"
+  );
+});
+
+add_task(function test_sticky_tabs_are_scoped_to_live_window_state() {
+  setupTreeService();
+  const win = createMockWindow();
+  const otherWindow = createMockWindow();
+  assertSameTabSet(
+    TreeTabsService.getStickyTabs(win),
+    [],
+    "A window without tree state has no sticky tabs"
+  );
+  Assert.ok(
+    !TreeTabsService._windowStates.has(win),
+    "Reading sticky tabs does not create window state"
+  );
+
+  const sticky = createMockTab(win);
+  const closing = createMockTab(win);
+  createMockTab(win);
+  const otherSticky = createMockTab(otherWindow);
+  TreeTabsService.setSticky(sticky, true);
+  TreeTabsService.setSticky(closing, true);
+  TreeTabsService.setSticky(otherSticky, true);
+  closing.closing = true;
+  assertSameTabSet(
+    TreeTabsService.getStickyTabs(win),
+    [sticky],
+    "Only live sticky tabs from the requested window are returned"
+  );
+  TreeTabsService.setSticky(sticky, false);
+  assertSameTabSet(
+    TreeTabsService.getStickyTabs(win),
+    [],
+    "Unsticking the last live sticky tab leaves no sticky tabs"
+  );
+  Services.prefs.setBoolPref(TREE_PREF_ENABLED, false);
+  assertSameTabSet(
+    TreeTabsService.getStickyTabs(otherWindow),
+    [],
+    "Disabled tree tabs have no active sticky tabs"
+  );
+});
+
 add_task(function test_invariant_rejects_cycles() {
   setupTreeService();
 

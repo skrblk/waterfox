@@ -746,7 +746,12 @@ export var PlacesUIUtils = {
     );
   },
 
-  _applyTreeBookmarkFolder(browserWindow, tabs, folder) {
+  _applyTreeBookmarkFolder(
+    browserWindow,
+    tabs,
+    folder,
+    { openAsFirstChild = false, anchorTab = null } = {}
+  ) {
     if (
       !folder ||
       !Services.prefs.getBoolPref(
@@ -800,7 +805,15 @@ export var PlacesUIUtils = {
       const next = nextTab?.splitview?.tabs?.[0] || nextTab;
       let parent = service.getParent(previous);
       let options = { insertAfter: previous, suppressAutoExpand: true };
-      if (next && service.getParent(next) == previous) {
+      if (
+        openAsFirstChild &&
+        anchorTab &&
+        !anchorTab.pinned &&
+        anchorTab.documentGlobal == browserWindow
+      ) {
+        parent = anchorTab;
+        options = { index: 0, suppressAutoExpand: true };
+      } else if (next && service.getParent(next) == previous) {
         parent = previous;
         options = { index: 0, suppressAutoExpand: true };
       }
@@ -909,6 +922,15 @@ export var PlacesUIUtils = {
     }
 
     var loadInBackground = where == "tabshifted";
+    let rootEvent = lazy.BrowserUtils.getRootEvent(aEvent);
+    const openAsFirstChild = Boolean(
+      rootEvent?.button === 1 &&
+        (where == "tab" || where == "tabshifted") &&
+        this.middleClickOpenAsFirstChild
+    );
+    const anchorTab = openAsFirstChild
+      ? browserWindow.gBrowser.selectedTab || null
+      : null;
     // For consistency, we want all the bookmarks to open in new tabs, instead
     // of having one of them replace the currently focused tab.  Hence we call
     // loadTabs with aReplace set to false.
@@ -916,6 +938,13 @@ export var PlacesUIUtils = {
       inBackground: loadInBackground,
       replace: false,
       triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+      ...(openAsFirstChild
+        ? {
+            relatedToCurrent: true,
+            treePlacement: "first-child",
+            treeAnchorTab: anchorTab,
+          }
+        : {}),
     });
 
     for (const [i, tab] of tabs.entries()) {
@@ -927,7 +956,10 @@ export var PlacesUIUtils = {
         );
       }
     }
-    this._applyTreeBookmarkFolder(browserWindow, tabs, treeBookmarkFolder);
+    this._applyTreeBookmarkFolder(browserWindow, tabs, treeBookmarkFolder, {
+      openAsFirstChild,
+      anchorTab,
+    });
   },
 
   /**
@@ -991,19 +1023,39 @@ export var PlacesUIUtils = {
    */
   openNodeWithEvent: function PUIU_openNodeWithEvent(aNode, aEvent) {
     let window = aEvent.target.documentGlobal;
+    let rootEvent = lazy.BrowserUtils.getRootEvent(aEvent);
 
     let where = lazy.BrowserUtils.whereToOpenLink(aEvent, false, true);
-    if (this.loadBookmarksInTabs && lazy.PlacesUtils.nodeIsBookmark(aNode)) {
+    const isBookmark = lazy.PlacesUtils.nodeIsBookmark(aNode);
+    const openInTabs = isBookmark
+      ? this.loadBookmarksInTabs
+      : this.loadHistoryInTabs && this.isURILike(aNode);
+    let browserWindow = getBrowserWindow(window);
+    if (openInTabs) {
       if (where == "current" && !aNode.uri.startsWith("javascript:")) {
         where = "tab";
       }
-      let browserWindow = getBrowserWindow(window);
-      if (where == "tab" && browserWindow?.gBrowser.selectedTab.isEmpty) {
+      if (
+        where == "tab" &&
+        rootEvent?.button !== 1 &&
+        browserWindow?.gBrowser.selectedTab.isEmpty
+      ) {
         where = "current";
       }
     }
 
-    this._openNodeIn(aNode, where, window);
+    const openAsFirstChild =
+      rootEvent?.button === 1 &&
+      (where == "tab" || where == "tabshifted") &&
+      this.middleClickOpenAsFirstChild;
+    this._openNodeIn(aNode, where, window, {
+      ...(openAsFirstChild
+        ? {
+            treePlacement: "first-child",
+            treeAnchorTab: browserWindow?.gBrowser?.selectedTab || null,
+          }
+        : {}),
+    });
   },
 
   /**
@@ -1028,7 +1080,12 @@ export var PlacesUIUtils = {
     aNode,
     aWhere,
     aWindow,
-    { aPrivate = false, userContextId = undefined } = {}
+    {
+      aPrivate = false,
+      userContextId = undefined,
+      treePlacement = null,
+      treeAnchorTab = null,
+    } = {}
   ) {
     if (
       aNode &&
@@ -1063,11 +1120,14 @@ export var PlacesUIUtils = {
       }
       aWindow.openTrustedLinkIn(aNode.uri, aWhere, {
         allowPopups: isJavaScriptURL,
-        inBackground: this.loadBookmarksInBackground,
+        inBackground: isBookmark
+          ? this.loadBookmarksInBackground
+          : this.loadHistoryInBackground,
         allowInheritPrincipal: isJavaScriptURL,
         private: aPrivate,
         userContextId,
         resolveOnContentBrowserCreated,
+        ...(treePlacement ? { treePlacement, treeAnchorTab } : {}),
       });
       if (aWindow.updateTelemetry) {
         aWindow.updateTelemetry([aNode]);
@@ -1540,7 +1600,20 @@ export var PlacesUIUtils = {
 
     PlacesUIUtils.lastContextMenuTriggerNode = menupopup.triggerNode;
 
-    if (Services.prefs.getBoolPref("browser.tabs.loadBookmarksInTabs", false)) {
+    let isManaged = !!menupopup.triggerNode.closest("#managed-bookmarks");
+    let triggerView = isManaged ? null : this.getViewForNode(menupopup.triggerNode);
+    let triggerNode =
+      menupopup.triggerNode?._placesNode || triggerView?.selectedNode;
+    let isHistoryContext =
+      !isManaged &&
+      triggerNode &&
+      !lazy.PlacesUtils.nodeIsBookmark(triggerNode) &&
+      this.isURILike(triggerNode);
+    let openDefaultInTab = isHistoryContext
+      ? this.loadHistoryInTabs
+      : this.loadBookmarksInTabs;
+
+    if (openDefaultInTab) {
       menupopup.ownerDocument
         .getElementById("placesContext_open")
         .removeAttribute("default");
@@ -1557,12 +1630,11 @@ export var PlacesUIUtils = {
         .setAttribute("default", "true");
     }
 
-    let isManaged = !!menupopup.triggerNode.closest("#managed-bookmarks");
     if (isManaged) {
       this.managedPlacesContextShowing(event);
       return;
     }
-    menupopup._view = this.getViewForNode(menupopup.triggerNode);
+    menupopup._view = triggerView;
     if (!menupopup._view) {
       // This can happen if we try to invoke the context menu on
       // an uninitialized places toolbar. Just bail out:
@@ -1970,6 +2042,24 @@ XPCOMUtils.defineLazyPreferenceGetter(
   PlacesUIUtils,
   "loadBookmarksInTabs",
   "browser.tabs.loadBookmarksInTabs",
+  false
+);
+XPCOMUtils.defineLazyPreferenceGetter(
+  PlacesUIUtils,
+  "loadHistoryInBackground",
+  "browser.tabs.loadHistoryInBackground",
+  false
+);
+XPCOMUtils.defineLazyPreferenceGetter(
+  PlacesUIUtils,
+  "loadHistoryInTabs",
+  "browser.tabs.loadHistoryInTabs",
+  false
+);
+XPCOMUtils.defineLazyPreferenceGetter(
+  PlacesUIUtils,
+  "middleClickOpenAsFirstChild",
+  "browser.tabs.verticalTabs.tree.middleClickOpenAsFirstChild",
   false
 );
 XPCOMUtils.defineLazyPreferenceGetter(

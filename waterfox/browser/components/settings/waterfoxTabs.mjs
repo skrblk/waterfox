@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+/* global gSubDialog */
+
 import MozInputNumber from "chrome://global/content/elements/moz-input-number.mjs";
 import { Preferences } from "chrome://global/content/preferences/Preferences.mjs";
 import { SettingGroupManager } from "chrome://browser/content/preferences/config/SettingGroupManager.mjs";
@@ -13,6 +15,15 @@ const SIDEBAR_AUTO_HIDE_PREF = "sidebar.autoHide";
 const SIDEBAR_VISIBILITY_PREF = "sidebar.visibility";
 const AUTO_GROUP_PREF = "browser.tabs.autoGroupNewTabs";
 const PLACEMENT_PREF = "browser.tabs.autoGroupNewTabs.placement";
+const BG_DEFER_DEFAULT_PREF = "browser.tabs.deferBackgroundLoad.default";
+const BG_DEFER_EXTENSIONS_PREF =
+  "browser.tabs.deferBackgroundLoad.applyToExtensions";
+const BG_DEFER_RULES_PREF = "browser.tabs.deferBackgroundLoad.rules";
+
+const lazy = {};
+ChromeUtils.defineESModuleGetters(lazy, {
+  BackgroundTabDeferral: "resource:///modules/BackgroundTabDeferral.sys.mjs",
+});
 
 const TREE_ENABLED_PREF = "browser.tabs.verticalTabs.tree.enabled";
 const TREE_MAX_DEPTH_PREF = "browser.tabs.verticalTabs.tree.maxDepth";
@@ -47,6 +58,382 @@ class WaterfoxInputInteger extends MozInputNumber {
   }
 }
 customElements.define("waterfox-input-integer", WaterfoxInputInteger);
+
+/**
+ * Collapsible progressive-disclosure editor for the Per-Site Background-Tab
+ * Deferral Matrix (TO/FROM + Same-site/Cross-site + Exact-host/*.domain +
+ * live Active Match readout) inside about:preferences.
+ */
+class WaterfoxBgDeferAdvanced extends HTMLElement {
+  constructor() {
+    super();
+    this._boundRefresh = () => this._refresh();
+    this._rendered = false;
+  }
+
+  connectedCallback() {
+    if (!this._rendered) {
+      this._render();
+      this._rendered = true;
+    }
+    try {
+      Services.prefs.addObserver(BG_DEFER_RULES_PREF, this._boundRefresh);
+      Services.prefs.addObserver(BG_DEFER_DEFAULT_PREF, this._boundRefresh);
+    } catch {}
+    this._refresh();
+  }
+
+  disconnectedCallback() {
+    try {
+      Services.prefs.removeObserver(BG_DEFER_RULES_PREF, this._boundRefresh);
+      Services.prefs.removeObserver(BG_DEFER_DEFAULT_PREF, this._boundRefresh);
+    } catch {}
+  }
+
+  _render() {
+    const root = this.attachShadow({ mode: "open" });
+    const style = document.createElement("style");
+    style.textContent = `
+      :host { display: block; margin-top: 6px; }
+      details {
+        border: 1px solid var(--border-color, color-mix(in srgb, currentColor 18%, transparent));
+        border-radius: 6px;
+        padding: 8px 10px;
+        background: var(--background-color-box, transparent);
+      }
+      summary {
+        cursor: pointer;
+        font-weight: 600;
+        user-select: none;
+        list-style-position: outside;
+      }
+      .body { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+      .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+      input, select, button {
+        font: inherit;
+        color: inherit;
+        background: var(--in-content-box-background, Field);
+        border: 1px solid var(--border-color, color-mix(in srgb, currentColor 25%, transparent));
+        border-radius: 4px;
+        padding: 4px 8px;
+      }
+      input.url { flex: 1 1 180px; min-width: 140px; }
+      button { cursor: pointer; }
+      .readout {
+        font-size: 0.92em;
+        padding: 6px 8px;
+        border-radius: 4px;
+        background: color-mix(in srgb, currentColor 6%, transparent);
+      }
+      .hint {
+        font-size: 0.85em;
+        color: var(--text-color-deemphasized, GrayText);
+      }
+      .list { display: flex; flex-direction: column; gap: 4px; }
+      .rule-item {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        padding: 4px 8px;
+        border-radius: 4px;
+        border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+      }
+      .rule-meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+      .badge {
+        font-size: 0.85em;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: color-mix(in srgb, currentColor 10%, transparent);
+      }
+      .empty { font-size: 0.9em; color: var(--text-color-deemphasized, GrayText); }
+    `;
+
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent =
+      "Advanced rules (TO / FROM, same-site / cross-site, *.domain)";
+    details.appendChild(summary);
+
+    const body = document.createElement("div");
+    body.className = "body";
+
+    const readout = document.createElement("div");
+    readout.className = "readout";
+    readout.textContent = "Active: Default policy (no site rule matched)";
+
+    const formRow = document.createElement("div");
+    formRow.className = "row";
+
+    const targetInput = document.createElement("input");
+    targetInput.className = "url";
+    targetInput.type = "text";
+    targetInput.placeholder = "Site host or URL (e.g. drive.example.com)";
+
+    const dirSelect = document.createElement("select");
+    for (const [value, text] of [
+      ["to", "Opening TO"],
+      ["from", "Opening FROM"],
+      ["both", "Both (TO & FROM)"],
+    ]) {
+      const opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = text;
+      dirSelect.appendChild(opt);
+    }
+
+    const relSelect = document.createElement("select");
+    for (const [value, text] of [
+      ["any", "Any"],
+      ["same-site", "Same-site only"],
+      ["cross-site", "Cross-site only"],
+    ]) {
+      const opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = text;
+      relSelect.appendChild(opt);
+    }
+
+    const scopeSelect = document.createElement("select");
+    for (const [value, text] of [
+      ["host", "Exact host"],
+      ["domain", "Entire domain (*.domain)"],
+    ]) {
+      const opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = text;
+      scopeSelect.appendChild(opt);
+    }
+
+    const actionSelect = document.createElement("select");
+    for (const [value, text] of [
+      ["defer", "Defer background tabs"],
+      ["eager", "Load immediately"],
+    ]) {
+      const opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = text;
+      actionSelect.appendChild(opt);
+    }
+
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.textContent = "Save rule";
+
+    formRow.append(
+      targetInput,
+      dirSelect,
+      relSelect,
+      scopeSelect,
+      actionSelect,
+      addBtn
+    );
+
+    const previewRow = document.createElement("div");
+    previewRow.className = "row";
+    const openerInput = document.createElement("input");
+    openerInput.className = "url";
+    openerInput.type = "text";
+    openerInput.placeholder =
+      "Optional opener URL for live match preview (e.g. https://news.example.org)";
+    previewRow.appendChild(openerInput);
+
+    const hint = document.createElement("div");
+    hint.className = "hint";
+    hint.textContent =
+      "Precedence: exact host > *.domain, same-site/cross-site > any, explicit TO/FROM > both (TO wins ties).";
+
+    const list = document.createElement("div");
+    list.className = "list";
+
+    body.append(readout, formRow, previewRow, hint, list);
+    details.appendChild(body);
+    root.append(style, details);
+
+    this._summary = summary;
+    this._readout = readout;
+    this._targetInput = targetInput;
+    this._openerInput = openerInput;
+    this._dirSelect = dirSelect;
+    this._relSelect = relSelect;
+    this._scopeSelect = scopeSelect;
+    this._actionSelect = actionSelect;
+    this._list = list;
+
+    const updatePreview = () => this._updatePreview();
+    targetInput.addEventListener("input", updatePreview);
+    openerInput.addEventListener("input", updatePreview);
+    dirSelect.addEventListener("change", updatePreview);
+    relSelect.addEventListener("change", updatePreview);
+    scopeSelect.addEventListener("change", updatePreview);
+    actionSelect.addEventListener("change", updatePreview);
+
+    addBtn.addEventListener("click", () => {
+      const btd = lazy.BackgroundTabDeferral;
+      const raw = targetInput.value.trim();
+      const hasWildcard = raw.startsWith("*.");
+      const host = btd.normalizeHost(raw);
+      if (!host) {
+        return;
+      }
+      const scope = hasWildcard ? btd.SCOPE_DOMAIN : scopeSelect.value;
+      const target =
+        scope === btd.SCOPE_DOMAIN
+          ? hasWildcard
+            ? host
+            : btd.getBaseDomain(host)
+          : host;
+      try {
+        btd.setMatrixRule({
+          target,
+          scope,
+          direction: dirSelect.value,
+          relation: relSelect.value,
+          action: actionSelect.value,
+        });
+        targetInput.value = "";
+        this._refresh();
+      } catch {}
+    });
+  }
+
+  _updatePreview() {
+    const btd = lazy.BackgroundTabDeferral;
+    const rawTarget = (this._targetInput?.value || "").trim();
+    const hasWildcard = rawTarget.startsWith("*.");
+    const host = btd.normalizeHost(rawTarget);
+    const domainTarget = host
+      ? hasWildcard
+        ? host
+        : btd.getBaseDomain(host)
+      : "";
+    const domainValid = Boolean(
+      domainTarget && btd.isValidDomainScopeTarget(domainTarget)
+    );
+
+    const hostOpt = this._scopeSelect?.querySelector('option[value="host"]');
+    const domainOpt = this._scopeSelect?.querySelector('option[value="domain"]');
+    if (hostOpt) {
+      hostOpt.textContent = host ? `Exact host (${host})` : "Exact host";
+    }
+    if (domainOpt) {
+      domainOpt.textContent = domainValid
+        ? `Entire domain (*.${domainTarget})`
+        : "Entire domain (*.domain)";
+      domainOpt.disabled = Boolean(host && !domainValid);
+      if (domainOpt.disabled && this._scopeSelect.value === "domain") {
+        this._scopeSelect.value = "host";
+      }
+    }
+    if (hasWildcard && domainValid) {
+      this._scopeSelect.value = "domain";
+    }
+
+    const dir = this._dirSelect?.value || "to";
+    const rel = this._relSelect?.value || "any";
+    if (this._openerInput) {
+      this._openerInput.placeholder =
+        dir === "from"
+          ? "Optional destination URL for live match preview (e.g. https://drive.example.com)"
+          : "Optional opener URL for live match preview (e.g. https://news.example.org)";
+    }
+
+    if (!host) {
+      const defDefer = btd.getDefaultDefer();
+      this._readout.textContent = `Active: Default policy (${defDefer ? "Defer" : "Load immediately"}) — enter a site to preview rule match`;
+      return;
+    }
+    const formatUrlHost = h =>
+      btd.formatHostForURL
+        ? btd.formatHostForURL(h)
+        : h.includes(":") && !h.startsWith("[")
+          ? `[${h}]`
+          : h;
+    const siteUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(rawTarget)
+      ? rawTarget
+      : `https://${formatUrlHost(host)}/`;
+    const rawOpener = (this._openerInput?.value || "").trim();
+    const counterpartHost = btd.normalizeHost(rawOpener);
+    const counterpartUrl = counterpartHost
+      ? /^[a-z][a-z0-9+.-]*:\/\//i.test(rawOpener)
+        ? rawOpener
+        : `https://${formatUrlHost(counterpartHost)}/`
+      : null;
+
+    let previewTargetUrl;
+    let previewOpenerUrl;
+    const crossSiteSynthetic = host.endsWith(".invalid")
+      ? "https://preview-peer.example/"
+      : "https://preview-peer.invalid/";
+    if (dir === "from") {
+      previewOpenerUrl = siteUrl;
+      previewTargetUrl =
+        counterpartUrl ||
+        (rel === "same-site" ? siteUrl : crossSiteSynthetic);
+    } else {
+      previewTargetUrl = siteUrl;
+      previewOpenerUrl =
+        counterpartUrl ||
+        (rel === "same-site"
+          ? siteUrl
+          : rel === "cross-site"
+            ? crossSiteSynthetic
+            : null);
+    }
+    const decision = btd.explainDeferralDecision(
+      previewTargetUrl,
+      previewOpenerUrl
+    );
+    this._readout.textContent = `Active: ${decision.summary}`;
+  }
+
+  _refresh() {
+    if (!this._rendered) {
+      return;
+    }
+    const btd = lazy.BackgroundTabDeferral;
+    const rules = btd.getMatrixRules();
+    this._summary.textContent = rules.length
+      ? `Advanced rules (TO / FROM, same-site / cross-site, *.domain) — ${rules.length} active`
+      : "Advanced rules (TO / FROM, same-site / cross-site, *.domain)";
+
+    while (this._list.firstChild) {
+      this._list.firstChild.remove();
+    }
+    if (!rules.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "No advanced deferral rules configured.";
+      this._list.appendChild(empty);
+    } else {
+      for (const rule of rules) {
+        const row = document.createElement("div");
+        row.className = "rule-item";
+        const meta = document.createElement("div");
+        meta.className = "rule-meta";
+        const label = document.createElement("span");
+        label.textContent = btd.formatRuleLabel(rule);
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        badge.textContent =
+          rule.action === btd.ACTION_DEFER ? "Defer" : "Load immediately";
+        meta.append(label, badge);
+
+        const removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.textContent = "Remove";
+        removeBtn.addEventListener("click", () => {
+          btd.removeMatrixRule(rule);
+          this._refresh();
+        });
+        row.append(meta, removeBtn);
+        this._list.appendChild(row);
+      }
+    }
+    this._updatePreview();
+  }
+}
+customElements.define("waterfox-bg-defer-advanced", WaterfoxBgDeferAdvanced);
 
 const TOGGLES = [
   {
@@ -206,6 +593,54 @@ const TREE_CONTROLS = [
     ],
   },
   {
+    id: "waterfox-tree-group-parent-close-lifetime",
+    l10nId: "waterfox-tabs-tree-group-parent-close-lifetime-select",
+    pref: "browser.tabs.verticalTabs.tree.groupTab.lifetimeOnParentClose",
+    control: "moz-select",
+    controlAttrs: {
+      searchkeywords:
+        "group tab close closing parent replacement checkbox temporary default",
+    },
+    options: [
+      {
+        value: 0,
+        l10nId: "waterfox-tabs-tree-group-lifetime-option-never",
+      },
+      {
+        value: 1,
+        l10nId: "waterfox-tabs-tree-group-lifetime-option-empty",
+      },
+      {
+        value: 2,
+        l10nId: "waterfox-tabs-tree-group-lifetime-option-single",
+      },
+    ],
+  },
+  {
+    id: "waterfox-tree-group-default-lifetime",
+    l10nId: "waterfox-tabs-tree-group-default-lifetime-select",
+    pref: "browser.tabs.verticalTabs.tree.groupTab.defaultLifetime",
+    control: "moz-select",
+    controlAttrs: {
+      searchkeywords:
+        "group tab close closing automatic pinned bookmarks checkbox temporary default",
+    },
+    options: [
+      {
+        value: 0,
+        l10nId: "waterfox-tabs-tree-group-lifetime-option-never",
+      },
+      {
+        value: 1,
+        l10nId: "waterfox-tabs-tree-group-lifetime-option-empty",
+      },
+      {
+        value: 2,
+        l10nId: "waterfox-tabs-tree-group-lifetime-option-single",
+      },
+    ],
+  },
+  {
     id: "waterfox-tree-successor",
     l10nId: "waterfox-tabs-tree-successor-toggle",
     pref: "browser.tabs.verticalTabs.tree.successorControl",
@@ -291,6 +726,8 @@ Preferences.addAll([
   { id: SIDEBAR_AUTO_HIDE_PREF, type: "bool" },
   { id: AUTO_GROUP_PREF, type: "bool" },
   { id: PLACEMENT_PREF, type: "string" },
+  { id: BG_DEFER_DEFAULT_PREF, type: "bool" },
+  { id: BG_DEFER_EXTENSIONS_PREF, type: "bool" },
   { id: TREE_MAX_DEPTH_PREF, type: "int" },
   { id: TREE_INDENT_PREF, type: "int" },
   ...TREE_CONTROLS.map(({ pref, control }) => ({
@@ -432,6 +869,7 @@ for (let [id, pref, min] of [
 
 for (let fieldset of [
   "waterfox-tabs-position",
+  "waterfox-tabs-bg-load",
   "waterfox-tabs-menu",
   "waterfox-tabs-restart",
   "waterfox-tabs-display",
@@ -440,6 +878,38 @@ for (let fieldset of [
 ]) {
   Preferences.addSetting({ id: fieldset });
 }
+
+Preferences.addSetting({
+  id: "waterfox-bg-load-defer-default",
+  pref: BG_DEFER_DEFAULT_PREF,
+});
+
+Preferences.addSetting({
+  id: "waterfox-bg-load-apply-extensions",
+  pref: BG_DEFER_EXTENSIONS_PREF,
+});
+
+Preferences.addSetting({
+  id: "waterfox-bg-load-exceptions",
+  onUserClick(e) {
+    e.preventDefault();
+    gSubDialog.open(
+      "chrome://browser/content/preferences/dialogs/permissions.xhtml",
+      undefined,
+      {
+        permissionType: "bg-tab-autoload",
+        allowVisible: true,
+        blockVisible: true,
+        hideStatusColumn: false,
+        prefilledHost: "",
+      }
+    );
+  },
+});
+
+Preferences.addSetting({
+  id: "waterfox-bg-load-advanced",
+});
 
 function toggleItems(fieldset) {
   return TOGGLES.filter(toggle => toggle.fieldset == fieldset).map(toggle => ({
@@ -532,6 +1002,50 @@ SettingGroupManager.registerGroups({
         supportPage: "waterfox-tab-menu-and-display-controls",
         headingLevel: 3,
         items: toggleItems("display"),
+      },
+      {
+        id: "waterfox-tabs-bg-load",
+        control: "moz-fieldset",
+        l10nId: "waterfox-tabs-bg-load-heading",
+        headingLevel: 3,
+        items: [
+          {
+            id: "waterfox-bg-load-defer-default",
+            l10nId: "waterfox-tabs-bg-load-defer-default-toggle",
+            control: "moz-toggle",
+            controlAttrs: {
+              searchkeywords:
+                "background tab defer lazy unload select middle click autoload stop loading",
+            },
+          },
+          {
+            id: "waterfox-bg-load-apply-extensions",
+            l10nId: "waterfox-tabs-bg-load-apply-extensions-toggle",
+            control: "moz-toggle",
+            controlAttrs: {
+              searchkeywords:
+                "background tab defer extensions userscripts middle click",
+            },
+          },
+          {
+            id: "waterfox-bg-load-exceptions",
+            l10nId: "waterfox-tabs-bg-load-exceptions-button",
+            control: "moz-box-button",
+            controlAttrs: {
+              "search-l10n-ids":
+                "permissions-exceptions-bg-tab-autoload-window.title,permissions-exceptions-bg-tab-autoload-desc",
+            },
+          },
+          {
+            id: "waterfox-bg-load-advanced",
+            l10nId: "waterfox-tabs-bg-load-advanced-rules",
+            control: "waterfox-bg-defer-advanced",
+            controlAttrs: {
+              searchkeywords:
+                "background tab defer advanced rules to from same-site cross-site domain wildcard matrix",
+            },
+          },
+        ],
       },
       {
         id: "waterfox-tabs-grouping",

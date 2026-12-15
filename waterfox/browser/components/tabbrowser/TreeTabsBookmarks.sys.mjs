@@ -96,7 +96,7 @@ export const TreeTabsBookmarks = {
     if (group && rootTabs.length > 1) {
       return (
         lazy.TreeTabsGroups.groupTabs(window, rootTabs, {
-          temporary: true,
+          origin: "auto",
           automaticTitle: !groupTitle,
           title: groupTitle,
         }) || rootTabs[0]

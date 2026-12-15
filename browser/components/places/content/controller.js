@@ -581,10 +581,19 @@ PlacesController.prototype = {
           noIp &&
           !(ip && ip.isTag && item.id == "placesContext_paste");
         // Hide `Open` if the primary action on click is opening.
+        let selectedNode = this._view.selectedNode;
+        let isHistorySelection =
+          selectedNode &&
+          !PlacesUtils.nodeIsBookmark(selectedNode) &&
+          PlacesUIUtils.isURILike(selectedNode);
+        let opensInTabsOrBg = isHistorySelection
+          ? PlacesUIUtils.loadHistoryInTabs ||
+            PlacesUIUtils.loadHistoryInBackground
+          : PlacesUIUtils.loadBookmarksInTabs ||
+            PlacesUIUtils.loadBookmarksInBackground;
         let hideIfSingleClickOpens =
           item.getAttribute("hide-if-single-click-opens") == "true" &&
-          !PlacesUIUtils.loadBookmarksInBackground &&
-          !PlacesUIUtils.loadBookmarksInTabs &&
+          !opensInTabsOrBg &&
           this._view.singleClickOpens;
         let hideIfNotSearch =
           item.getAttribute("hide-if-not-search") == "true" &&

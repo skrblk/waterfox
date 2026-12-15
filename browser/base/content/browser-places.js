@@ -734,10 +734,28 @@ class HistoryMenu extends PlacesMenu {
       if (!PrivateBrowsingUtils.isWindowPrivate(window)) {
         PlacesUIUtils.markPageAsTyped(placesNode.uri);
       }
-      openUILink(placesNode.uri, aEvent, {
-        ignoreAlt: true,
+      let where = BrowserUtils.whereToOpenLink(aEvent, false, true);
+      if (
+        PlacesUIUtils.loadHistoryInTabs &&
+        where == "current" &&
+        !placesNode.uri?.startsWith("javascript:")
+      ) {
+        where = gBrowser?.selectedTab?.isEmpty ? "current" : "tab";
+      }
+      const openAsFirstChild =
+        aEvent?.button === 1 &&
+        (where == "tab" || where == "tabshifted") &&
+        PlacesUIUtils.middleClickOpenAsFirstChild;
+      openTrustedLinkIn(placesNode.uri, where, {
+        inBackground: PlacesUIUtils.loadHistoryInBackground,
         triggeringPrincipal:
           Services.scriptSecurityManager.getSystemPrincipal(),
+        ...(openAsFirstChild
+          ? {
+              treePlacement: "first-child",
+              treeAnchorTab: gBrowser?.selectedTab || null,
+            }
+          : {}),
       });
     }
   }

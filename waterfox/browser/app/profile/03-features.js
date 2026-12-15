@@ -88,6 +88,8 @@ pref("browser.startup.upgradeDialog.enabled", true);
 
 pref("sidebar.revamp", true);
 pref("sidebar.revamp.defaultLauncherVisible", true);
+pref("sidebar.position_start", false);
+pref("sidebar.verticalTabs", true);
 pref("sidebar.autoHide", false);
 pref("sidebar.main.defaultTools", "aichat,syncedtabs,history,bookmarks,opentabs,feeds");
 pref("sidebar.newTool.migration.feeds", "{}");
@@ -104,6 +106,9 @@ pref("browser.tabs.copyurl", true);
 pref("browser.tabs.copyurl.activetab", false);
 pref("browser.tabs.copyurl.shortcut", true);
 pref("browser.tabs.duplicateTab", true);
+pref("browser.tabs.contextMenu.anchorToTab", true);
+pref("browser.tabs.contextMenu.hideReloadOnActiveTab", true);
+pref("browser.tabs.contextMenu.showAskChat", false);
 pref("browser.tabs.pinnedIconOnly", true);
 pref("browser.tabs.italicizeUnread", false);
 
@@ -128,6 +133,11 @@ pref("browser.tabs.groups.smart.enabled", false);
 // Private tabs.
 pref("browser.privateTab.showNewTabButton", false);
 pref("browser.tabs.selectedTabPrivate", false);
+
+// Retain closed subtree and window undo history at tree-tab scale without unbounded RAM growth.
+pref("browser.sessionstore.max_tabs_undo", 256);
+pref("browser.sessionstore.max_windows_undo", 16);
+pref("browser.sessionstore.upgradeBackup.maxUpgradeBackups", 6);
 
 pref("browser.download.always_ask_before_handling_new_types", true);
 pref("browser.download.manager.addToRecentDocs", false);
@@ -173,3 +183,33 @@ pref("mathml.legacy_mathvariant_attribute.disabled", true);
 pref("mathml.mathspace_names.disabled", true);
 pref("svg.Moz2D.strokeBounds.enabled", true);
 pref("svg.new-getBBox.enabled", true);
+
+// Background tab loading deferral (per-site "bg-tab-autoload" permission + structured matrix rules)
+pref("browser.tabs.deferBackgroundLoad.default", false);
+pref("browser.tabs.deferBackgroundLoad.applyToExtensions", false);
+pref("browser.tabs.deferBackgroundLoad.rules", "[]");
+
+// Middle-click smart open (native link shielding, declared destinations,
+// URL pagination, hard navigation diversion, and URL-less role="link" replay).
+pref("browser.tabs.middleClickSmartOpen.enabled", true);
+pref("browser.tabs.middleClickSmartOpen.shieldNativeLinks", true);
+pref("browser.tabs.middleClickSmartOpen.declaredTargets", true);
+pref("browser.tabs.middleClickSmartOpen.pagination", true);
+pref("browser.tabs.middleClickSmartOpen.divertScriptedOpen", true);
+pref("browser.tabs.middleClickSmartOpen.roleLinkReplay", true);
+pref("browser.tabs.middleClickSmartOpen.replayAutoDiscard", true);
+pref("browser.tabs.middleClickSmartOpen.replayCloneSessionStorage", false);
+pref("browser.tabs.middleClickSmartOpen.debug", false);
+
+// Protect trusted browser-chrome user opens (middle-click, Ctrl+click, context
+// menu) from uBlock Origin's no-popups switch without touching signed XPIs.
+pref("browser.tabs.protectUserOpensFromUboNoPopups", true);
+
+// Route "Always ask" -> "Open in Waterfox" internal viewing through the OS temp
+// directory with automatic exit cleanup instead of saving a permanent copy to Downloads.
+pref("browser.download.alwaysAskOpenInternallyInTmp", true);
+
+// Open browser history items in a new tab instead of replacing the currently focused tab.
+pref("browser.tabs.loadHistoryInTabs", true);
+pref("browser.tabs.loadHistoryInBackground", false);
+pref("browser.tabs.separators.sync", true);

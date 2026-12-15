@@ -99,14 +99,18 @@ export function readTabKey(tab, key) {
   return value || null;
 }
 
-export function readWindowKey(window, key) {
-  let value = getWindowValue(window, `${NEW_PREFIX}${key}`);
-  if (value) {
-    return value;
+function readWindowEntry(window, key) {
+  const native = getWindowValue(window, `${NEW_PREFIX}${key}`);
+  if (native) {
+    return { value: native, legacy: false };
   }
 
-  value = getWindowValue(window, `${OLD_PREFIX}${key}`);
-  return value || null;
+  const value = getWindowValue(window, `${OLD_PREFIX}${key}`);
+  return { value: value || null, legacy: Boolean(value) };
+}
+
+export function readWindowKey(window, key) {
+  return readWindowEntry(window, key).value;
 }
 
 export function writeTabKey(tab, key, value) {
@@ -131,9 +135,12 @@ function migratePrefs() {
       newKey: "browser.tabs.verticalTabs.tree.autoExpand.onAttach",
       type: "bool",
     },
+    // TST treeDoubleClickBehavior: 0 nothing, 1 toggle collapsed, 3 close,
+    // 4 toggle sticky. Native doubleClickBehavior: 0 toggle, 1 close, 2 nothing.
     "browser.sidebar.treeDoubleClickBehavior": {
       newKey: "browser.tabs.verticalTabs.tree.doubleClickBehavior",
       type: "int",
+      valueMap: { 0: 2, 1: 0, 3: 1, 4: 2 },
     },
     "browser.sidebar.stickyActiveTab": {
       newKey: "browser.tabs.verticalTabs.tree.sticky.activeTab",
@@ -154,8 +161,9 @@ function migratePrefs() {
       type: "int",
       valueMap: { 0: 1, 1: 3, 2: 2, 3: 0, 4: 3, 5: 4, 6: 1 },
     },
+    // TST maxTreeLevel capped visual indentation only, not logical nesting.
     "browser.sidebar.maxTreeLevel": {
-      newKey: "browser.tabs.verticalTabs.tree.maxDepth",
+      newKey: "browser.tabs.verticalTabs.tree.maxVisualIndentLevel",
       type: "int",
     },
   };
@@ -195,6 +203,7 @@ function migratePrefs() {
 export const TreeTabsMigration = {
   maybeMigrate,
   readTabKey,
+  readWindowEntry,
   readWindowKey,
   writeTabKey,
   writeWindowKey,

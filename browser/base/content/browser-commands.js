@@ -9,6 +9,26 @@ var kSkipCacheFlags =
   Ci.nsIWebNavigation.LOAD_FLAGS_BYPASS_CACHE;
 
 var BrowserCommands = {
+  _duplicateForEvent(aEvent, where, delta = 0) {
+    const rootEvent = aEvent ? BrowserUtils.getRootEvent(aEvent) : null;
+    if (
+      rootEvent?.button === 1 &&
+      (where == "tab" || where == "tabshifted") &&
+      Services.prefs.getBoolPref(
+        "browser.tabs.verticalTabs.tree.middleClickOpenAsFirstChild",
+        false
+      )
+    ) {
+      gBrowser.duplicateTab(gBrowser.selectedTab, true, {
+        delta,
+        inBackground: where == "tabshifted",
+        treePlacement: "first-child",
+      });
+      return;
+    }
+    duplicateTabIn(gBrowser.selectedTab, where, delta);
+  },
+
   back(aEvent) {
     const where = BrowserUtils.whereToOpenLink(aEvent, false, true);
 
@@ -17,7 +37,7 @@ var BrowserCommands = {
         gBrowser.goBack();
       } catch (ex) {}
     } else {
-      duplicateTabIn(gBrowser.selectedTab, where, -1);
+      this._duplicateForEvent(aEvent, where, -1);
     }
   },
 
@@ -29,7 +49,7 @@ var BrowserCommands = {
         gBrowser.goForward();
       } catch (ex) {}
     } else {
-      duplicateTabIn(gBrowser.selectedTab, where, 1);
+      this._duplicateForEvent(aEvent, where, 1);
     }
   },
 
@@ -78,7 +98,7 @@ var BrowserCommands = {
     // Modified click. Go there in a new tab/window.
 
     const historyindex = aEvent.target.getAttribute("historyindex");
-    duplicateTabIn(gBrowser.selectedTab, where, Number(historyindex));
+    this._duplicateForEvent(aEvent, where, Number(historyindex));
     return true;
   },
 
@@ -123,7 +143,7 @@ var BrowserCommands = {
     if (where == "current") {
       this.reload();
     } else {
-      duplicateTabIn(gBrowser.selectedTab, where);
+      this._duplicateForEvent(aEvent, where);
     }
   },
 

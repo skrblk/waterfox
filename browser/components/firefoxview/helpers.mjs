@@ -115,8 +115,22 @@ export function navigateToLink(
         where = "tab";
       }
     }
+    const isMiddleClick = originalEvent?.button === 1;
+    const openAsFirstChild =
+      isMiddleClick &&
+      (where == "tab" || where == "tabshifted") &&
+      Services.prefs.getBoolPref(
+        "browser.tabs.verticalTabs.tree.middleClickOpenAsFirstChild",
+        false
+      );
     currentWindow.openTrustedLinkIn(url, where, {
       inBackground: isModifierClick,
+      ...(openAsFirstChild
+        ? {
+            treePlacement: "first-child",
+            treeAnchorTab: currentWindow.gBrowser?.selectedTab || null,
+          }
+        : {}),
     });
   }
 }
