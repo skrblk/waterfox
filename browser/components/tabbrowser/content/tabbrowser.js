@@ -3467,6 +3467,7 @@
         initialBrowsingContextGroupId,
         skipAnimation,
         skipBackgroundNotify,
+        skipSessionStoreInit = false,
         tabGroup,
         policyURL,
         preserveGroupMembership = false,
@@ -3623,16 +3624,29 @@
           // state meaningfully. Session restore (the only caller who does this)
           // will have to do this work itself later, when the tabs have been
           // inserted.
-          if (insertTab) {
+          if (insertTab && !skipSessionStoreInit) {
+            let initialEntry = {
+              url: lazyBrowserURI?.spec || "about:blank",
+              title: lazyTabTitle,
+              triggeringPrincipal_base64:
+                E10SUtils.serializePrincipal(triggeringPrincipal),
+            };
+            if (referrerInfo) {
+              let serializedReferrer =
+                E10SUtils.serializeReferrerInfo(referrerInfo);
+              if (serializedReferrer) {
+                initialEntry.referrerInfo = serializedReferrer;
+              }
+            }
+            if (policyContainer) {
+              let serializedPolicy =
+                E10SUtils.serializePolicyContainer(policyContainer);
+              if (serializedPolicy) {
+                initialEntry.policyContainer = serializedPolicy;
+              }
+            }
             SessionStore.setTabState(t, {
-              entries: [
-                {
-                  url: lazyBrowserURI?.spec || "about:blank",
-                  title: lazyTabTitle,
-                  triggeringPrincipal_base64:
-                    E10SUtils.serializePrincipal(triggeringPrincipal),
-                },
-              ],
+              entries: [initialEntry],
               // Make sure to store the userContextId associated to the lazy tab
               // otherwise it would be created as a default tab when recreated on a
               // session restore (See Bug 1819794).

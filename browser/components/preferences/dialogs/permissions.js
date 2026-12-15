@@ -33,6 +33,10 @@ const permissionExceptionsL10n = {
     window: "permissions-exceptions-waterfox-blocker-window2",
     description: "permissions-exceptions-manage-waterfox-blocker-desc",
   },
+  "bg-tab-autoload": {
+    window: "permissions-exceptions-bg-tab-autoload-window",
+    description: "permissions-exceptions-bg-tab-autoload-desc",
+  },
   cookie: {
     window: "permissions-exceptions-cookie-window2",
     description: "permissions-exceptions-cookie-desc",

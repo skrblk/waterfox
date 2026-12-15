@@ -159,6 +159,16 @@ export class ClickHandlerChild extends JSWindowActorChild {
       json.href = href;
       if (node) {
         json.title = node.getAttribute("title");
+        const rawText = node.textContent;
+        if (typeof rawText == "string") {
+          const collapsed = rawText.replace(/\s+/g, " ").trim();
+          if (collapsed) {
+            json.linkText =
+              collapsed.length > 160
+                ? collapsed.slice(0, 159).trimEnd() + "\u2026"
+                : collapsed;
+          }
+        }
       }
 
       if (

@@ -1676,6 +1676,13 @@
   value: false
   mirror: always
 
+# Route "Always ask" -> "Open in Waterfox" internal viewing through the OS temp
+# directory with exit cleanup instead of saving a permanent copy to Downloads.
+- name: browser.download.alwaysAskOpenInternallyInTmp
+  type: bool
+  value: true
+  mirror: always
+
 # See bug 1747343
 - name: browser.download.always_ask_before_handling_new_types
   type: bool

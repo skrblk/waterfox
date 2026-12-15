@@ -738,7 +738,8 @@ var gPermissionPanel = {
 
     if (
       (idNoSuffix == "popup" && !isPolicyPermission) ||
-      idNoSuffix == "autoplay-media"
+      idNoSuffix == "autoplay-media" ||
+      (idNoSuffix == "bg-tab-autoload" && !isPolicyPermission)
     ) {
       let menulist = document.createXULElement("menulist");
       let menupopup = document.createXULElement("menupopup");
@@ -755,39 +756,90 @@ var gPermissionPanel = {
         menulist.setAttribute("disabled", "true");
       }
 
-      for (let state of SitePermissions.getAvailableStates(idNoSuffix)) {
-        let menuitem = document.createXULElement("menuitem");
-        // We need to correctly display the default/unknown state, which has its
-        // own integer value (0) but represents one of the other states.
-        if (state == SitePermissions.getDefault(idNoSuffix)) {
-          menuitem.setAttribute("value", "0");
-        } else {
-          menuitem.setAttribute("value", state);
+      if (idNoSuffix == "bg-tab-autoload") {
+        let defaultState = SitePermissions.getDefault(idNoSuffix);
+        let defaultLabel = SitePermissions.getMultichoiceStateLabel(
+          idNoSuffix,
+          defaultState
+        );
+        let defaultItem = document.createXULElement("menuitem");
+        defaultItem.setAttribute("value", "0");
+        defaultItem.setAttribute("label", `Default (${defaultLabel})`);
+        menupopup.appendChild(defaultItem);
+
+        for (let state of SitePermissions.getAvailableStates(idNoSuffix)) {
+          let menuitem = document.createXULElement("menuitem");
+          menuitem.setAttribute("value", String(state));
+          menuitem.setAttribute(
+            "label",
+            SitePermissions.getMultichoiceStateLabel(idNoSuffix, state)
+          );
+          menupopup.appendChild(menuitem);
         }
 
-        menuitem.setAttribute(
-          "label",
-          SitePermissions.getMultichoiceStateLabel(idNoSuffix, state)
-        );
-        menupopup.appendChild(menuitem);
-      }
+        menulist.appendChild(menupopup);
 
-      menulist.appendChild(menupopup);
-
-      if (permission.state == SitePermissions.getDefault(idNoSuffix)) {
-        menulist.value = "0";
-      } else {
-        menulist.value = permission.state;
-      }
-
-      // Avoiding listening to the "select" event on purpose. See Bug 1404262.
-      menulist.addEventListener("command", () => {
-        SitePermissions.setForPrincipal(
+        let exactPerm = Services.perms.getPermissionObject(
           gBrowser.contentPrincipal,
           permission.id,
-          menulist.selectedItem.value
+          true
         );
-      });
+        menulist.value = exactPerm ? String(exactPerm.capability) : "0";
+
+        menulist.addEventListener("command", () => {
+          let chosen = Number(menulist.selectedItem.value);
+          if (chosen === SitePermissions.UNKNOWN) {
+            SitePermissions.removeFromPrincipal(
+              gBrowser.contentPrincipal,
+              permission.id
+            );
+          } else {
+            let scope = PrivateBrowsingUtils.isWindowPrivate(window)
+              ? SitePermissions.SCOPE_SESSION
+              : SitePermissions.SCOPE_PERSISTENT;
+            SitePermissions.setForPrincipal(
+              gBrowser.contentPrincipal,
+              permission.id,
+              chosen,
+              scope
+            );
+          }
+        });
+      } else {
+        for (let state of SitePermissions.getAvailableStates(idNoSuffix)) {
+          let menuitem = document.createXULElement("menuitem");
+          // We need to correctly display the default/unknown state, which has its
+          // own integer value (0) but represents one of the other states.
+          if (state == SitePermissions.getDefault(idNoSuffix)) {
+            menuitem.setAttribute("value", "0");
+          } else {
+            menuitem.setAttribute("value", state);
+          }
+
+          menuitem.setAttribute(
+            "label",
+            SitePermissions.getMultichoiceStateLabel(idNoSuffix, state)
+          );
+          menupopup.appendChild(menuitem);
+        }
+
+        menulist.appendChild(menupopup);
+
+        if (permission.state == SitePermissions.getDefault(idNoSuffix)) {
+          menulist.value = "0";
+        } else {
+          menulist.value = permission.state;
+        }
+
+        // Avoiding listening to the "select" event on purpose. See Bug 1404262.
+        menulist.addEventListener("command", () => {
+          SitePermissions.setForPrincipal(
+            gBrowser.contentPrincipal,
+            permission.id,
+            menulist.selectedItem.value
+          );
+        });
+      }
 
       container.appendChild(img);
       container.appendChild(nameLabel);

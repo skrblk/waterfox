@@ -1449,9 +1449,19 @@ void nsExternalAppHandler::RetargetLoadNotifications(nsIRequest* request) {
 
 nsresult nsExternalAppHandler::SetUpTempFile(nsIChannel* aChannel) {
   // First we need to try to get the destination directory for the temporary
-  // file.
-  auto res = GetInitialDownloadDirectory(
-      false, mBrowsingContext ? mBrowsingContext->Canonical() : nullptr);
+  // file. When "Always ask" is enabled and internal viewing uses OS temp,
+  // stage the initial .part file in the OS temp directory so Downloads stays
+  // clean if the user chooses "Open in Waterfox".
+  bool startInTmpForAlwaysAsk = false;
+  if (StaticPrefs::browser_download_alwaysAskOpenInternallyInTmp() &&
+      !mForceSave && mMimeInfo) {
+    mMimeInfo->GetAlwaysAskBeforeHandling(&startInTmpForAlwaysAsk);
+  }
+  auto res = startInTmpForAlwaysAsk
+                 ? GetOsTmpDownloadDirectory()
+                 : GetInitialDownloadDirectory(
+                       false, mBrowsingContext ? mBrowsingContext->Canonical()
+                                               : nullptr);
   if (res.isErr()) return res.unwrapErr();
   mTempFile = res.unwrap();
 
@@ -2667,8 +2677,13 @@ NS_IMETHODIMP nsExternalAppHandler::SetDownloadToLaunch(
   if (aNewFileLocation) {
     fileToUse = aNewFileLocation;
   } else {
-    auto res = GetInitialDownloadDirectory(
-        false, mBrowsingContext ? mBrowsingContext->Canonical() : nullptr);
+    auto res =
+        (aHandleInternally &&
+         StaticPrefs::browser_download_alwaysAskOpenInternallyInTmp())
+            ? GetOsTmpDownloadDirectory()
+            : GetInitialDownloadDirectory(
+                  false,
+                  mBrowsingContext ? mBrowsingContext->Canonical() : nullptr);
     if (res.isErr()) return res.unwrapErr();
     fileToUse = res.unwrap();
 

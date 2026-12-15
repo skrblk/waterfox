@@ -183,3 +183,11 @@ pref("mathml.legacy_mathvariant_attribute.disabled", true);
 pref("mathml.mathspace_names.disabled", true);
 pref("svg.Moz2D.strokeBounds.enabled", true);
 pref("svg.new-getBBox.enabled", true);
+
+// Background tab loading deferral (per-site "bg-tab-autoload" permission overrides default)
+pref("browser.tabs.deferBackgroundLoad.default", false);
+pref("browser.tabs.deferBackgroundLoad.applyToExtensions", false);
+
+// Route "Always ask" -> "Open in Waterfox" internal viewing through the OS temp
+// directory with automatic exit cleanup instead of saving a permanent copy to Downloads.
+pref("browser.download.alwaysAskOpenInternallyInTmp", true);

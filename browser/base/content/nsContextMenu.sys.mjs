@@ -1542,6 +1542,7 @@ export class nsContextMenu {
   openLinkInTab(event) {
     let params = {
       userContextId: parseInt(event.target.getAttribute("data-usercontextid")),
+      lazyTabTitle: this.linkTextStr || undefined,
       ...this._getGlobalHistoryOptions(),
     };
 

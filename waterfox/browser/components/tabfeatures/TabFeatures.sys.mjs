@@ -8,6 +8,7 @@ const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
   AboutNewTab: "resource:///modules/AboutNewTab.sys.mjs",
+  BackgroundTabDeferral: "resource:///modules/BackgroundTabDeferral.sys.mjs",
   StyleSheetUtils: "resource:///modules/StyleSheetUtils.sys.mjs",
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
@@ -80,6 +81,13 @@ export const TabFeatures = {
     tabContextMenu.addEventListener("popupshowing", event =>
       this.onMenuShowing(event)
     );
+
+    const contentContextMenu = doc.getElementById("contentAreaContextMenu");
+    if (contentContextMenu) {
+      contentContextMenu.addEventListener("popupshowing", event =>
+        this.onContentContextMenuShowing(event)
+      );
+    }
 
     doc.getElementById("context_copyTabUrl").addEventListener("command", () => {
       const tab = win.TabContextMenu?.contextTab;
@@ -197,6 +205,27 @@ export const TabFeatures = {
         const isolated = lazy.TabIsolation.isIsolated(tab);
         doc.getElementById("context_isolateTab").hidden = isolated;
         doc.getElementById("context_leaveTabIsolation").hidden = !isolated;
+
+        const bgMenu = doc.getElementById("context_bgTabAutoload");
+        const bgPopup = doc.getElementById("context_bgTabAutoloadPopup");
+        if (bgMenu && bgPopup) {
+          const browser = win.gBrowser.getTabContentBrowser(tab);
+          let tabUrl = browser?.currentURI?.spec || "";
+          if (!tabUrl || tabUrl == "about:blank") {
+            tabUrl = lazy.SessionStore.getLazyTabValue(tab, "url") || tabUrl;
+          }
+          const l10n = new Localization(["browser/tab-controls.ftl"], true);
+          lazy.BackgroundTabDeferral.populateContextSubmenu({
+            doc,
+            menu: bgMenu,
+            popup: bgPopup,
+            target: tabUrl,
+            isPrivate:
+              lazy.PrivateBrowsingUtils.isWindowPrivate(win) ||
+              tab.hasAttribute("waterfox-private-tab"),
+            l10n,
+          });
+        }
       }
     }
 
@@ -215,6 +244,69 @@ export const TabFeatures = {
       restartButton.addEventListener("command", () => this.restartBrowser(win));
       restartButton.setAttribute("data-restart-handler-attached", "true");
     }
+  },
+
+  onContentContextMenuShowing(event) {
+    if (event.target.id != "contentAreaContextMenu") {
+      return;
+    }
+    const win = event.target.documentGlobal;
+    const doc = win.document;
+    const contextMenu = win.gContextMenu;
+    if (!contextMenu) {
+      return;
+    }
+
+    let bgMenu = doc.getElementById("context-bg-tab-autoload");
+    let bgPopup = doc.getElementById("context-bg-tab-autoload-popup");
+    if (!bgMenu) {
+      bgMenu = doc.createXULElement("menu");
+      bgMenu.id = "context-bg-tab-autoload";
+      bgMenu.hidden = true;
+      bgPopup = doc.createXULElement("menupopup");
+      bgPopup.id = "context-bg-tab-autoload-popup";
+      bgMenu.appendChild(bgPopup);
+      event.target.appendChild(bgMenu);
+    }
+
+    const onLink = Boolean(contextMenu.onLink && contextMenu.linkURL);
+    const targetUrl = onLink
+      ? contextMenu.linkURL
+      : win.gBrowser?.selectedBrowser?.currentURI?.spec || "";
+
+    const showOnPage =
+      !onLink &&
+      !contextMenu.onTextInput &&
+      !contextMenu.isTextSelected &&
+      !contextMenu.onImage &&
+      !contextMenu.onVideo &&
+      !contextMenu.onAudio;
+
+    if (!onLink && !showOnPage) {
+      bgMenu.hidden = true;
+      return;
+    }
+
+    const anchor = onLink
+      ? doc.getElementById("context-sep-open")
+      : doc.getElementById("context-savepage")?.nextSibling ||
+        doc.getElementById("context-sep-viewbgimage");
+    if (anchor && anchor.parentNode === event.target) {
+      event.target.insertBefore(bgMenu, anchor);
+    }
+
+    const selectedTab = win.gBrowser?.selectedTab;
+    const l10n = new Localization(["browser/tab-controls.ftl"], true);
+    lazy.BackgroundTabDeferral.populateContextSubmenu({
+      doc,
+      menu: bgMenu,
+      popup: bgPopup,
+      target: targetUrl,
+      isPrivate:
+        lazy.PrivateBrowsingUtils.isWindowPrivate(win) ||
+        Boolean(selectedTab?.hasAttribute("waterfox-private-tab")),
+      l10n,
+    });
   },
 
   async changeIsolation(win, leave) {

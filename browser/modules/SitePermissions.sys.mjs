@@ -563,10 +563,13 @@ export var SitePermissions = {
     }
 
     if (state == this.UNKNOWN || state == this.getDefault(permissionID)) {
-      // Because they are controlled by two prefs with many states that do not
-      // correspond to the classical ALLOW/DENY/PROMPT model, we want to always
-      // allow the user to add exceptions to their cookie rules without removing them.
-      if (permissionID != "cookie") {
+      // Because they are controlled by prefs with explicit allow/block overrides
+      // that must survive global default flips, keep explicit ALLOW/BLOCK for
+      // "cookie" and "bg-tab-autoload" unless UNKNOWN is explicitly requested.
+      if (
+        state == this.UNKNOWN ||
+        (permissionID != "cookie" && permissionID != "bg-tab-autoload")
+      ) {
         this.removeFromPrincipal(principal, permissionID, browser);
         return;
       }
@@ -903,6 +906,39 @@ let gPermissions = {
           case SitePermissions.ALLOW:
             return gStringBundle.GetStringFromName(
               "state.multichoice.autoplayallow"
+            );
+        }
+        throw new Error(`Unknown state: ${state}`);
+      },
+    },
+
+    "bg-tab-autoload": {
+      exactHostMatch: false,
+      labelID: "bg-tab-autoload",
+      states: [SitePermissions.ALLOW, SitePermissions.BLOCK],
+      getDefault() {
+        return Services.prefs.getBoolPref(
+          "browser.tabs.deferBackgroundLoad.default",
+          false
+        )
+          ? SitePermissions.BLOCK
+          : SitePermissions.ALLOW;
+      },
+      setDefault(value) {
+        Services.prefs.setBoolPref(
+          "browser.tabs.deferBackgroundLoad.default",
+          value == SitePermissions.BLOCK
+        );
+      },
+      getMultichoiceStateLabel(state) {
+        switch (state) {
+          case SitePermissions.ALLOW:
+            return gStringBundle.GetStringFromName(
+              "state.multichoice.bgTabAutoloadAllow"
+            );
+          case SitePermissions.BLOCK:
+            return gStringBundle.GetStringFromName(
+              "state.multichoice.bgTabAutoloadBlock"
             );
         }
         throw new Error(`Unknown state: ${state}`);

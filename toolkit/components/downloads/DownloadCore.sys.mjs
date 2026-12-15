@@ -660,13 +660,29 @@ Download.prototype = {
           new lazy.FileUtils.File(this.target.path)
         );
       }
+      let deleteInternalTmp = false;
+      if (
+        !this.source.isPrivate &&
+        this.handleInternally &&
+        Services.prefs.getBoolPref(
+          "browser.download.alwaysAskOpenInternallyInTmp",
+          true
+        )
+      ) {
+        try {
+          let tmpDir = Services.dirsvc.get("TmpD", Ci.nsIFile);
+          let targetFile = new lazy.FileUtils.File(this.target.path);
+          deleteInternalTmp = tmpDir.contains(targetFile);
+        } catch {}
+      }
       if (
         !this.source.isPrivate &&
         Services.prefs.getBoolPref("browser.helperApps.deleteTempFileOnExit") &&
-        Services.prefs.getBoolPref(
+        (Services.prefs.getBoolPref(
           "browser.download.start_downloads_in_tmp_dir",
           false
-        )
+        ) ||
+          deleteInternalTmp)
       ) {
         lazy.gExternalAppLauncher.deleteTemporaryFileOnExit(
           new lazy.FileUtils.File(this.target.path)

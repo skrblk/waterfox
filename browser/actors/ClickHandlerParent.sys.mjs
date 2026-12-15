@@ -141,6 +141,10 @@ export class ClickHandlerParent extends JSWindowActorParent {
       params.userContextId = data.originAttributes.userContextId;
     }
 
+    if (data.title || data.linkText) {
+      params.lazyTabTitle = data.title || data.linkText;
+    }
+
     params.allowInheritPrincipal = true;
 
     window.openLinkIn(data.href, where, params);

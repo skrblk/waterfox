@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+/* global gSubDialog */
+
 import MozInputNumber from "chrome://global/content/elements/moz-input-number.mjs";
 import { Preferences } from "chrome://global/content/preferences/Preferences.mjs";
 import { SettingGroupManager } from "chrome://browser/content/preferences/config/SettingGroupManager.mjs";
@@ -13,6 +15,9 @@ const SIDEBAR_AUTO_HIDE_PREF = "sidebar.autoHide";
 const SIDEBAR_VISIBILITY_PREF = "sidebar.visibility";
 const AUTO_GROUP_PREF = "browser.tabs.autoGroupNewTabs";
 const PLACEMENT_PREF = "browser.tabs.autoGroupNewTabs.placement";
+const BG_DEFER_DEFAULT_PREF = "browser.tabs.deferBackgroundLoad.default";
+const BG_DEFER_EXTENSIONS_PREF =
+  "browser.tabs.deferBackgroundLoad.applyToExtensions";
 
 const TREE_ENABLED_PREF = "browser.tabs.verticalTabs.tree.enabled";
 const TREE_MAX_DEPTH_PREF = "browser.tabs.verticalTabs.tree.maxDepth";
@@ -339,6 +344,8 @@ Preferences.addAll([
   { id: SIDEBAR_AUTO_HIDE_PREF, type: "bool" },
   { id: AUTO_GROUP_PREF, type: "bool" },
   { id: PLACEMENT_PREF, type: "string" },
+  { id: BG_DEFER_DEFAULT_PREF, type: "bool" },
+  { id: BG_DEFER_EXTENSIONS_PREF, type: "bool" },
   { id: TREE_MAX_DEPTH_PREF, type: "int" },
   { id: TREE_INDENT_PREF, type: "int" },
   ...TREE_CONTROLS.map(({ pref, control }) => ({
@@ -480,6 +487,7 @@ for (let [id, pref, min] of [
 
 for (let fieldset of [
   "waterfox-tabs-position",
+  "waterfox-tabs-bg-load",
   "waterfox-tabs-menu",
   "waterfox-tabs-restart",
   "waterfox-tabs-display",
@@ -488,6 +496,34 @@ for (let fieldset of [
 ]) {
   Preferences.addSetting({ id: fieldset });
 }
+
+Preferences.addSetting({
+  id: "waterfox-bg-load-defer-default",
+  pref: BG_DEFER_DEFAULT_PREF,
+});
+
+Preferences.addSetting({
+  id: "waterfox-bg-load-apply-extensions",
+  pref: BG_DEFER_EXTENSIONS_PREF,
+});
+
+Preferences.addSetting({
+  id: "waterfox-bg-load-exceptions",
+  onUserClick(e) {
+    e.preventDefault();
+    gSubDialog.open(
+      "chrome://browser/content/preferences/dialogs/permissions.xhtml",
+      undefined,
+      {
+        permissionType: "bg-tab-autoload",
+        allowVisible: true,
+        blockVisible: true,
+        hideStatusColumn: false,
+        prefilledHost: "",
+      }
+    );
+  },
+});
 
 function toggleItems(fieldset) {
   return TOGGLES.filter(toggle => toggle.fieldset == fieldset).map(toggle => ({
@@ -580,6 +616,41 @@ SettingGroupManager.registerGroups({
         supportPage: "waterfox-tab-menu-and-display-controls",
         headingLevel: 3,
         items: toggleItems("display"),
+      },
+      {
+        id: "waterfox-tabs-bg-load",
+        control: "moz-fieldset",
+        l10nId: "waterfox-tabs-bg-load-heading",
+        headingLevel: 3,
+        items: [
+          {
+            id: "waterfox-bg-load-defer-default",
+            l10nId: "waterfox-tabs-bg-load-defer-default-toggle",
+            control: "moz-toggle",
+            controlAttrs: {
+              searchkeywords:
+                "background tab defer lazy unload select middle click autoload stop loading",
+            },
+          },
+          {
+            id: "waterfox-bg-load-apply-extensions",
+            l10nId: "waterfox-tabs-bg-load-apply-extensions-toggle",
+            control: "moz-toggle",
+            controlAttrs: {
+              searchkeywords:
+                "background tab defer extensions userscripts middle click",
+            },
+          },
+          {
+            id: "waterfox-bg-load-exceptions",
+            l10nId: "waterfox-tabs-bg-load-exceptions-button",
+            control: "moz-box-button",
+            controlAttrs: {
+              "search-l10n-ids":
+                "permissions-exceptions-bg-tab-autoload-window.title,permissions-exceptions-bg-tab-autoload-desc",
+            },
+          },
+        ],
       },
       {
         id: "waterfox-tabs-grouping",

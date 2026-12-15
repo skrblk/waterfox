@@ -247,3 +247,11 @@ permissions-doh-remove =
 permissions-doh-remove-all =
     .label = Remove All
     .accesskey = e
+
+## Permissions - Background Tab Loading
+
+permissions-exceptions-bg-tab-autoload-window =
+    .title = Exceptions - Background Tab Loading
+    .style = { permissions-window2.style }
+
+permissions-exceptions-bg-tab-autoload-desc = Choose which websites automatically load when opened in a background tab (Allow) or wait until you select the tab (Block). Enter the exact address of the site you want to manage and click Allow or Block.

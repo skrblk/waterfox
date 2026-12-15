@@ -9,6 +9,7 @@ import { BrowserUtils } from "resource://gre/modules/BrowserUtils.sys.mjs";
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
+  DownloadPaths: "resource://gre/modules/DownloadPaths.sys.mjs",
   EnableDelayHelper: "resource://gre/modules/PromptUtils.sys.mjs",
 });
 
@@ -47,6 +48,88 @@ function isUsableDirectory(aDirectory) {
   return (
     aDirectory.exists() && aDirectory.isDirectory() && aDirectory.isWritable()
   );
+}
+
+/**
+ * Resolves a private user-owned directory inside OS TmpD for viewing files
+ * internally from the "Always ask" dialog without saving copies into Downloads.
+ * Mirrors GetOsTmpDownloadDirectory() in nsExternalHelperAppService.cpp.
+ */
+function getInternalViewTempDirectory() {
+  let tmpDir = Services.dirsvc.get("TmpD", Ci.nsIFile);
+  if (AppConstants.platform == "win") {
+    return tmpDir;
+  }
+  if (
+    !tmpDir.isSymlink() &&
+    tmpDir.isDirectory() &&
+    tmpDir.permissions == 0o700 &&
+    tmpDir.isWritable()
+  ) {
+    return tmpDir;
+  }
+  let user = (
+    Services.env.get("USERNAME") ||
+    Services.env.get("USER") ||
+    Services.env.get("LOGNAME") ||
+    "mozillaUser"
+  ).replace(/[/\\:\0]/g, "_");
+  let baseName = `mozilla_${user}`;
+  for (let counter = 0; counter < 1000; counter++) {
+    let candidate = tmpDir.clone();
+    candidate.append(`${baseName}${counter}`);
+    if (candidate.exists()) {
+      if (
+        !candidate.isSymlink() &&
+        candidate.isDirectory() &&
+        candidate.permissions == 0o700 &&
+        candidate.isWritable()
+      ) {
+        return candidate;
+      }
+      continue;
+    }
+    try {
+      candidate.create(Ci.nsIFile.DIRECTORY_TYPE, 0o700);
+      return candidate;
+    } catch (ex) {
+      if (ex?.result == Cr.NS_ERROR_FILE_ALREADY_EXISTS) {
+        continue;
+      }
+      throw ex;
+    }
+  }
+  return null;
+}
+
+/**
+ * Builds an unsaved target nsIFile inside the OS temp directory for
+ * nsIHelperAppLauncher.setDownloadToLaunch(true, target), letting C++
+ * CreateUnique(0600) atomically allocate the final unique path.
+ */
+function buildInternalViewTempTarget(launcher) {
+  let dir = getInternalViewTempDirectory();
+  if (!dir) {
+    return null;
+  }
+  let rawName = launcher.suggestedFileName || "";
+  let sanitized = lazy.DownloadPaths.sanitize(rawName, {
+    compressWhitespaces: false,
+    allowInvalidFilenames: false,
+  });
+  // Strip any stray path separators defensively.
+  sanitized = sanitized.replace(/[/\\]/g, "_").trim();
+  if (!sanitized || sanitized == "." || sanitized == "..") {
+    let ext = "";
+    try {
+      ext = launcher.MIMEInfo?.primaryExtension || "";
+    } catch {}
+    ext = ext.replace(/[^a-zA-Z0-9_-]/g, "");
+    sanitized = ext ? `document.${ext}` : "document";
+  }
+  let target = dir.clone();
+  target.append(sanitized);
+  return target;
 }
 
 let gDownloadSavePickerQueues = new WeakMap();
@@ -1180,7 +1263,25 @@ export class nsUnknownContentTypeDialog {
         if (uri instanceof Ci.nsIFileURL) {
           this.mLauncher.launchLocalFile();
         } else {
-          this.mLauncher.setDownloadToLaunch(this.handleInternally, null);
+          let internalTempTarget = null;
+          if (
+            this.handleInternally &&
+            Services.prefs.getBoolPref(
+              "browser.download.alwaysAskOpenInternallyInTmp",
+              true
+            )
+          ) {
+            try {
+              internalTempTarget = buildInternalViewTempTarget(this.mLauncher);
+            } catch (ex) {
+              console.error(ex);
+              internalTempTarget = null;
+            }
+          }
+          this.mLauncher.setDownloadToLaunch(
+            this.handleInternally,
+            internalTempTarget
+          );
         }
       }
 

@@ -5,6 +5,7 @@
 "use strict";
 
 ChromeUtils.defineESModuleGetters(this, {
+  BackgroundTabDeferral: "resource:///modules/BackgroundTabDeferral.sys.mjs",
   BrowserUIUtils: "resource:///modules/BrowserUIUtils.sys.mjs",
   CustomizableUI:
     "moz-src:///browser/components/customizableui/CustomizableUI.sys.mjs",
@@ -807,6 +808,20 @@ this.tabs = class extends ExtensionAPIPersistent {
               return Promise.reject({
                 message: `Title may only be set for discarded tabs.`,
               });
+            } else if (
+              createProperties.discarded === null &&
+              !active &&
+              !createProperties.pinned &&
+              discardable &&
+              BackgroundTabDeferral.shouldDeferBackgroundLoad(url, {
+                inBackground: true,
+                fromExtension: true,
+                privateBrowsingId: PrivateBrowsingUtils.isWindowPrivate(window)
+                  ? 1
+                  : 0,
+              })
+            ) {
+              options.createLazyBrowser = true;
             }
 
             let nativeTab = window.gBrowser.addTab(url, options);

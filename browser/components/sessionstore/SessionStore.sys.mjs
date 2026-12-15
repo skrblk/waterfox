@@ -3382,6 +3382,7 @@ var SessionStoreInternal = {
 
     // Only restore if browser has been lazy.
     if (
+      !lazy.LinkedTabs.isAlias(aTab) &&
       TAB_LAZY_STATES.has(aTab) &&
       !TAB_STATE_FOR_BROWSER.has(browser) &&
       lazy.TabStateCache.get(browser.permanentKey)
@@ -3649,12 +3650,17 @@ var SessionStoreInternal = {
     }
 
     // Keep the initial requested page separate from an unsubmitted URL-bar edit.
-    let initialPendingURL =
+    let initialLoadingEntry =
       browser.currentURI.spec == "about:blank" &&
       browser.browsingContext?.sessionHistory?.count === 0
-        ? browser.browsingContext.mostRecentLoadingSessionHistoryEntry?.URI
-            ?.spec
+        ? browser.browsingContext.mostRecentLoadingSessionHistoryEntry
         : null;
+    let initialPendingURL = initialLoadingEntry?.URI?.spec || null;
+    let initialPendingTriggeringPrincipal =
+      initialLoadingEntry?.triggeringPrincipal || null;
+    let initialPendingReferrerInfo = initialLoadingEntry?.referrerInfo || null;
+    let initialPendingPolicyContainer =
+      initialLoadingEntry?.policyContainer || null;
 
     this.cleanUpRemovedBrowser(aTab);
 
@@ -3695,6 +3701,43 @@ var SessionStoreInternal = {
       lazy.TabStateCache.update(browser.permanentKey, {
         userTypedValue,
         userTypedClear: 1,
+      });
+    } else if (
+      initialPendingURL &&
+      initialPendingURL != "about:blank" &&
+      (!cacheState ||
+        (!cacheState.userTypedValue &&
+          (!Array.isArray(cacheState.entries) || !cacheState.entries.length)))
+    ) {
+      // Preserve an uncommitted initial navigation (e.g. slow redirect or PDF
+      // discarded before any history entry committed, Bug 1347495 / 1110297)
+      // so reactivating the tab loads the target instead of about:blank.
+      let pendingEntry = {
+        url: initialPendingURL,
+        triggeringPrincipal_base64: initialPendingTriggeringPrincipal
+          ? lazy.E10SUtils.serializePrincipal(initialPendingTriggeringPrincipal)
+          : lazy.E10SUtils.SERIALIZED_SYSTEMPRINCIPAL,
+      };
+      if (initialPendingReferrerInfo) {
+        let serializedReferrer = lazy.E10SUtils.serializeReferrerInfo(
+          initialPendingReferrerInfo
+        );
+        if (serializedReferrer) {
+          pendingEntry.referrerInfo = serializedReferrer;
+        }
+      }
+      if (initialPendingPolicyContainer) {
+        let serializedPolicy = lazy.E10SUtils.serializePolicyContainer(
+          initialPendingPolicyContainer
+        );
+        if (serializedPolicy) {
+          pendingEntry.policyContainer = serializedPolicy;
+        }
+      }
+      lazy.TabStateCache.update(browser.permanentKey, {
+        entries: [pendingEntry],
+        index: 1,
+        userContextId: aTab.userContextId || 0,
       });
     }
 

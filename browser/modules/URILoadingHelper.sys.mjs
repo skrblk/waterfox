@@ -10,6 +10,7 @@ const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
   AboutNewTab: "resource:///modules/AboutNewTab.sys.mjs",
+  BackgroundTabDeferral: "resource:///modules/BackgroundTabDeferral.sys.mjs",
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
   TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
 });
@@ -624,11 +625,32 @@ export const URILoadingHelper = {
           w.isBlankPageURL(url) &&
           !lazy.AboutNewTab.willNotifyUser;
 
+        let createLazyBrowser = params.createLazyBrowser;
+        if (
+          createLazyBrowser === undefined &&
+          loadInBackground &&
+          lazy.BackgroundTabDeferral.shouldDeferBackgroundLoad(url, {
+            inBackground: loadInBackground,
+            createLazyBrowser,
+            postData,
+            openWindowInfo: params.openWindowInfo,
+            forceNotRemote: params.forceNotRemote,
+            privateBrowsingId: PrivateBrowsingUtils.isWindowPrivate(w) ? 1 : 0,
+          })
+        ) {
+          createLazyBrowser = true;
+        }
+        let lazyTabTitle = createLazyBrowser
+          ? lazy.BackgroundTabDeferral.sanitizeLazyTitle(params.lazyTabTitle)
+          : params.lazyTabTitle;
+
         let tabUsedForLoad = w.gBrowser.addTab(url, {
           referrerInfo: params.referrerInfo,
           charset,
           postData,
           inBackground: loadInBackground,
+          createLazyBrowser,
+          lazyTabTitle,
           allowThirdPartyFixup,
           relatedToCurrent: params.relatedToCurrent,
           skipAnimation: skipTabAnimation,
