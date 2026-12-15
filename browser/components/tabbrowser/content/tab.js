@@ -225,9 +225,13 @@
         this.isOpen &&
         !this.hidden &&
         !this.hasAttribute("data-workspace-hidden") &&
-        // A collapsed tree subtree hides tabs only in vertical mode, like a
-        // collapsed tab group.
-        !(this.dataset.treeHidden == "true" && this.container.verticalMode) &&
+        // A collapsed tree subtree or focused-branch filter hides tabs only in
+        // vertical mode, like a collapsed tab group.
+        !(
+          (this.dataset.treeHidden == "true" ||
+            this.hasAttribute("data-tree-focus-hidden")) &&
+          this.container.verticalMode
+        ) &&
         (!this.group || this.group.isTabVisibleInGroup(this))
       );
     }

@@ -106,6 +106,18 @@ const TREE_CONTEXT_MENU = {
       l10nId: "waterfox-tab-context-stick-to-edges",
     },
     {
+      id: "context_focusBranch",
+      l10nId: "waterfox-tab-context-focus-branch",
+    },
+    {
+      id: "context_jumpToTreeParent",
+      l10nId: "waterfox-tab-context-jump-to-parent",
+    },
+    {
+      id: "context_reuniteTree",
+      l10nId: "waterfox-tab-context-reunite-tree",
+    },
+    {
       id: "context_outdentTree",
       l10nId: "waterfox-tab-context-outdent-tree",
     },
@@ -148,6 +160,10 @@ const TREE_CONTEXT_MENU = {
     {
       id: "context_expandTreeRecursively",
       l10nId: "waterfox-tab-context-expand-tree-recursively",
+    },
+    {
+      id: "context_collapseOtherBranches",
+      l10nId: "waterfox-tab-context-collapse-other-branches",
     },
     {
       id: "context_closeTree",
@@ -1848,6 +1864,9 @@ function createTreeTabsController(window) {
         if (node.sticky) {
           service.setSticky(newTab, true);
         }
+        if (node.color) {
+          service.setTabColor(newTab, node.color);
+        }
         if (node.collapsed) {
           service.collapseSubtree(newTab);
         } else {
@@ -1952,6 +1971,13 @@ function createTreeTabsController(window) {
           "tree-tabs-structure-changed"
         );
       }
+      for (const newTab of adoptedTabMap.values()) {
+        if (newTab?.isConnected && !newTab.closing) {
+          controller._updateUserStickyTab(newTab);
+          controller._updateTabColor(newTab);
+        }
+      }
+      controller._scheduleStickyTabs();
     },
   };
 
@@ -2005,7 +2031,10 @@ function createTreeTabsController(window) {
       if (!window.gBrowser?.tabContainer?.verticalMode) {
         return false;
       }
-      return tab?.dataset?.treeHidden == "true";
+      return (
+        tab?.dataset?.treeHidden == "true" ||
+        tab?.hasAttribute?.("data-tree-focus-hidden")
+      );
     },
   };
 
@@ -2074,6 +2103,7 @@ function createTreeTabsController(window) {
     _hoveredTreeTab: null,
     _parentWhisperEl: null,
     _parentWhisperTarget: null,
+    _focusBannerEl: null,
     _lineagePulseTimer: null,
     _lineagePulsedTab: null,
 
@@ -2103,6 +2133,8 @@ function createTreeTabsController(window) {
       Services.obs.addObserver(this, "tree-tabs-detached");
       Services.obs.addObserver(this, "tree-tabs-subtree-collapsed-changed");
       Services.obs.addObserver(this, "tree-tabs-sticky-changed");
+      Services.obs.addObserver(this, "tree-tabs-color-changed");
+      Services.obs.addObserver(this, "tree-tabs-focus-branch-changed");
       Services.obs.addObserver(this, "tree-tabs-structure-changed");
       Services.obs.addObserver(this, "tree-tabs-close-requested");
       Services.obs.addObserver(this, "tree-tabs-group-replace-requested");
@@ -2253,6 +2285,8 @@ function createTreeTabsController(window) {
       Services.obs.removeObserver(this, "tree-tabs-detached");
       Services.obs.removeObserver(this, "tree-tabs-subtree-collapsed-changed");
       Services.obs.removeObserver(this, "tree-tabs-sticky-changed");
+      Services.obs.removeObserver(this, "tree-tabs-color-changed");
+      Services.obs.removeObserver(this, "tree-tabs-focus-branch-changed");
       Services.obs.removeObserver(this, "tree-tabs-structure-changed");
       Services.obs.removeObserver(this, "tree-tabs-close-requested");
       Services.obs.removeObserver(this, "tree-tabs-group-replace-requested");
@@ -2291,6 +2325,10 @@ function createTreeTabsController(window) {
         this._parentWhisperEl.remove();
         this._parentWhisperEl = null;
         this._parentWhisperTarget = null;
+      }
+      if (this._focusBannerEl) {
+        this._focusBannerEl.remove();
+        this._focusBannerEl = null;
       }
       this._tabContainer?.removeEventListener("click", this, true);
       this._tabContainer?.removeEventListener("contextmenu", this);
@@ -2385,6 +2423,12 @@ function createTreeTabsController(window) {
           event.target,
           lazy.TreeTabsService.isSticky(event.detail.adoptedTab)
         );
+        const adoptedColor = lazy.TreeTabsService.getTabColor(
+          event.detail.adoptedTab
+        );
+        if (adoptedColor) {
+          lazy.TreeTabsService.setTabColor(event.target, adoptedColor);
+        }
       }
       const rendered = this._withFinalTreeRender(() => {
         if (this._maybeTryManualRestore()) {
@@ -2992,6 +3036,17 @@ function createTreeTabsController(window) {
           if (this._ownsTab(payload?.tab)) {
             this._updateUserStickyTab(payload.tab);
             this._scheduleStickyTabs();
+          }
+          break;
+        case "tree-tabs-color-changed":
+          if (this._ownsTab(payload?.tab)) {
+            this._updateTabColor(payload.tab);
+          }
+          break;
+        case "tree-tabs-focus-branch-changed":
+          if (!payload?.window || payload.window === window) {
+            this._updateHiddenTabs();
+            this._updateLineageHighlight();
           }
           break;
         case "tree-tabs-attached":
@@ -3758,6 +3813,16 @@ function createTreeTabsController(window) {
       if (!this._isEnabled()) {
         return;
       }
+      const focusRoot = lazy.TreeTabsService.getFocusedBranchRoot(window);
+      const selectedLogical = this._getLogicalTreeTab(event.target);
+      if (
+        focusRoot &&
+        selectedLogical &&
+        !selectedLogical.pinned &&
+        !lazy.TreeTabsService.isTabInFocusedBranch(selectedLogical)
+      ) {
+        lazy.TreeTabsService.exitBranchFocus(window);
+      }
       this._maybeAutoCollapseOnSelect(event);
       this._maybeScheduleSwitchingExpand(event.target);
       this._revealSelectedTab(event.target);
@@ -3782,6 +3847,9 @@ function createTreeTabsController(window) {
       }
       if (changed.includes("label") && this._isEnabled()) {
         this._updateTabDisclosureLabel(event.target);
+        if (lazy.TreeTabsService.getFocusedBranchRoot(window) === event.target) {
+          this._updateFocusBanner(event.target);
+        }
         for (const ancestor of lazy.TreeTabsService.getAncestors(
           event.target
         )) {
@@ -5631,6 +5699,9 @@ function createTreeTabsController(window) {
     _clearAllTabs() {
       this._clearStickyTabs();
       this._clearLineageHighlight();
+      if (this._focusBannerEl) {
+        this._focusBannerEl.hidden = true;
+      }
       for (const tab of window.gBrowser.tabs) {
         this._clearTab(tab);
       }
@@ -5638,6 +5709,7 @@ function createTreeTabsController(window) {
         setStylePropIfChanged(group, "--group-effective-indent", null);
         setAttrIfChanged(group, "data-group-tree-phase", null);
         group.removeAttribute("data-tree-hidden");
+        group.removeAttribute("data-tree-focus-hidden");
       }
       this._tabContainer?._invalidateCachedVisibleTabs?.();
     },
@@ -5754,6 +5826,7 @@ function createTreeTabsController(window) {
         setAttrIfChanged(tabContent, "data-tree-counter", null);
       }
       this._updateUserStickyTab(tab, snapshot);
+      this._updateTabColor(tab, snapshot);
       if (collapsed && !descendants && snapshot) {
         descendants = snapshot.getDescendants(tab);
       }
@@ -5781,6 +5854,102 @@ function createTreeTabsController(window) {
           tab.splitview.tabs.some(pane => lazy.TreeTabsService.isSticky(pane));
         toggleAttrIfChanged(tab.splitview, "data-tree-user-sticky", wrapperSticky);
       }
+    },
+
+    _updateTabColor(tab, snapshot = null) {
+      if (!tab) {
+        return;
+      }
+      const enabled = !!(
+        (snapshot ? snapshot.enabled : this._isEnabled()) &&
+        !tab.closing
+      );
+      const color = enabled ? lazy.TreeTabsService.getTabColor(tab) : null;
+      setAttrIfChanged(tab, "data-tree-tab-color", color);
+      if (tab.splitview) {
+        const wrapperColor = enabled
+          ? tab.splitview.tabs
+              .map(pane => lazy.TreeTabsService.getTabColor(pane))
+              .find(Boolean) || null
+          : null;
+        setAttrIfChanged(tab.splitview, "data-tree-tab-color", wrapperColor);
+      }
+    },
+
+    _ensureFocusBanner() {
+      if (this._focusBannerEl?.isConnected) {
+        return this._focusBannerEl;
+      }
+      if (!this._verticalTabsBox) {
+        return null;
+      }
+      const banner = document.createElementNS(
+        "http://www.w3.org/1999/xhtml",
+        "div"
+      );
+      banner.id = "waterfox-tree-focus-banner";
+      banner.hidden = true;
+      banner.setAttribute("role", "status");
+      const label = document.createElementNS(
+        "http://www.w3.org/1999/xhtml",
+        "span"
+      );
+      label.className = "waterfox-tree-focus-banner-label";
+      const exitBtn = document.createElementNS(
+        "http://www.w3.org/1999/xhtml",
+        "button"
+      );
+      exitBtn.type = "button";
+      exitBtn.className = "waterfox-tree-focus-banner-exit";
+      let exitText = "Exit Focus";
+      try {
+        exitText =
+          lazy.tabControlsL10n.formatValueSync("waterfox-tree-focus-banner-exit") ||
+          exitText;
+      } catch {}
+      exitBtn.textContent = exitText;
+      exitBtn.addEventListener("click", ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        lazy.TreeTabsService.exitBranchFocus(window);
+      });
+      banner.append(label, exitBtn);
+      if (
+        this._tabContainer &&
+        this._tabContainer.parentNode === this._verticalTabsBox
+      ) {
+        this._verticalTabsBox.insertBefore(banner, this._tabContainer);
+      } else {
+        this._verticalTabsBox.prepend(banner);
+      }
+      this._focusBannerEl = banner;
+      return banner;
+    },
+
+    _updateFocusBanner(focusRoot) {
+      if (
+        !focusRoot ||
+        !this._isEnabled() ||
+        !this._tabContainer?.verticalMode
+      ) {
+        if (this._focusBannerEl) {
+          this._focusBannerEl.hidden = true;
+        }
+        return;
+      }
+      const banner = this._ensureFocusBanner();
+      if (!banner) {
+        return;
+      }
+      const count = 1 + lazy.TreeTabsService.getDescendants(focusRoot).length;
+      const title = (focusRoot.label || "").trim() || "Branch";
+      const label = banner.querySelector(".waterfox-tree-focus-banner-label");
+      const text = `${title} (${count})`;
+      if (label && label.textContent !== text) {
+        label.textContent = text;
+      }
+      banner.title = `Focused branch: ${title} (${count} ${count === 1 ? "tab" : "tabs"})`;
+      banner.hidden = false;
     },
 
     _updateTabDisclosure(tab, hasChildren, collapsed, snapshot = null) {
@@ -5905,6 +6074,31 @@ function createTreeTabsController(window) {
         changed = true;
       };
 
+      let focusRoot = lazy.TreeTabsService.getFocusedBranchRoot(window);
+      if (
+        focusRoot &&
+        (focusRoot.hidden || focusRoot.hasAttribute("data-workspace-hidden"))
+      ) {
+        lazy.TreeTabsService.exitBranchFocus(window);
+        focusRoot = null;
+      }
+      const setFocusHidden = (el, hidden) => {
+        if (!el || typeof el.hasAttribute != "function") {
+          return;
+        }
+        if (el.hasAttribute("data-tree-focus-hidden") == hidden) {
+          return;
+        }
+        if (typeof el.toggleAttribute == "function") {
+          el.toggleAttribute("data-tree-focus-hidden", hidden);
+        } else if (hidden) {
+          el.setAttribute("data-tree-focus-hidden", "");
+        } else {
+          el.removeAttribute("data-tree-focus-hidden");
+        }
+        changed = true;
+      };
+
       for (const tab of window.gBrowser.tabs) {
         // A split pane row follows the visibility of its tree-bearing pane.
         const mainPane = tab.splitview?.tabs?.[0];
@@ -5917,6 +6111,12 @@ function createTreeTabsController(window) {
           !lazy.TreeTabsService.getParent(anchor) ||
           (stickyActiveTabEnabled && anchor == selectedLogicalTab);
         setHidden(tab, !shouldShow);
+        const focusHidden = Boolean(
+          focusRoot &&
+            !anchor.pinned &&
+            !lazy.TreeTabsService.isTabInFocusedBranch(anchor)
+        );
+        setFocusHidden(tab, focusHidden);
       }
       for (const wrapper of this._tabContainer?.allSplitViews || []) {
         const hidden = wrapper.tabs?.[0]?.dataset.treeHidden == "true";
@@ -5924,6 +6124,10 @@ function createTreeTabsController(window) {
           wrapper.toggleAttribute("data-tree-hidden", hidden);
           changed = true;
         }
+        const focusHidden = Boolean(
+          wrapper.tabs?.[0]?.hasAttribute("data-tree-focus-hidden")
+        );
+        setFocusHidden(wrapper, focusHidden);
       }
       for (const group of window.gBrowser.tabGroups || []) {
         const pTab = group.parentTab;
@@ -5938,7 +6142,19 @@ function createTreeTabsController(window) {
           group.toggleAttribute("data-tree-hidden", hidden);
           changed = true;
         }
+        const focusHidden = Boolean(
+          focusRoot &&
+            !(group.tabs || []).some(
+              t =>
+                !t.closing &&
+                lazy.TreeTabsService.isTabInFocusedBranch(
+                  this._getLogicalTreeTab(t)
+                )
+            )
+        );
+        setFocusHidden(group, focusHidden);
       }
+      this._updateFocusBanner?.(focusRoot);
 
       // data-tree-hidden affects tab.visible, so invalidate its dependent
       // caches.
@@ -6120,7 +6336,8 @@ function createTreeTabsController(window) {
           mainPane.pinned ||
           mainPane.closing ||
           mainPane.hidden ||
-          mainPane.dataset.treeHidden == "true"
+          mainPane.dataset.treeHidden == "true" ||
+          mainPane.hasAttribute("data-tree-focus-hidden")
         ) {
           continue;
         }
@@ -6205,6 +6422,8 @@ function createTreeTabsController(window) {
       tab.removeAttribute("data-tree-has-children");
       tab.removeAttribute("data-tree-collapsed");
       tab.removeAttribute("data-tree-user-sticky");
+      tab.removeAttribute("data-tree-tab-color");
+      tab.removeAttribute("data-tree-focus-hidden");
       tab.removeAttribute("data-tree-stuck");
       tab.removeAttribute("data-tree-stuck-edge");
       this._updateTabDisclosure(tab, false, false);
@@ -6469,6 +6688,7 @@ function createTreeTabsController(window) {
       );
       const treeMenu = document.getElementById("context_treeTabMenu");
       const treePopup = document.getElementById("context_treeTabMenuPopup");
+      const tabColorMenu = document.getElementById("context_tabColorMenu");
       const workspaceMenu = document.getElementById(
         "context_moveTabToWorkspace"
       );
@@ -6480,6 +6700,7 @@ function createTreeTabsController(window) {
         structureSeparator,
         treeMenu,
         treePopup,
+        tabColorMenu,
         workspaceMenu,
         items,
       };
@@ -6490,6 +6711,7 @@ function createTreeTabsController(window) {
         separator,
         structureSeparator,
         treeMenu,
+        tabColorMenu,
         workspaceMenu,
         items,
       } = this._getTreeContextMenuElements();
@@ -6501,6 +6723,9 @@ function createTreeTabsController(window) {
       }
       if (treeMenu) {
         treeMenu.hidden = hidden;
+      }
+      if (tabColorMenu) {
+        tabColorMenu.hidden = hidden;
       }
       if (workspaceMenu && hidden) {
         workspaceMenu.hidden = true;
@@ -6595,6 +6820,51 @@ function createTreeTabsController(window) {
       workspacePopup.append(createItem);
     },
 
+    _updateTabColorContextMenu(targetTabs) {
+      const colorMenu = document.getElementById("context_tabColorMenu");
+      const colorPopup = document.getElementById("context_tabColorMenuPopup");
+      if (!colorMenu || !colorPopup) {
+        return;
+      }
+      if (!targetTabs?.length) {
+        colorMenu.hidden = true;
+        return;
+      }
+      colorMenu.hidden = false;
+      colorPopup.textContent = "";
+      const service = lazy.TreeTabsService;
+      const colors = service.getTabColors();
+      const activeColors = new Set(
+        targetTabs.map(tab => service.getTabColor(tab))
+      );
+      const uniformColor =
+        activeColors.size === 1 ? [...activeColors][0] : undefined;
+      for (const color of colors) {
+        const item = document.createXULElement("menuitem");
+        item.setAttribute("type", "radio");
+        item.setAttribute("name", "waterfox-tree-tab-color");
+        item.dataset.treeTabColor = color;
+        document.l10n.setAttributes(
+          item,
+          `waterfox-tab-context-tab-color-${color}`
+        );
+        if (uniformColor === color) {
+          item.setAttribute("checked", "true");
+        }
+        colorPopup.append(item);
+      }
+      if ([...activeColors].some(Boolean)) {
+        colorPopup.append(document.createXULElement("menuseparator"));
+        const clearItem = document.createXULElement("menuitem");
+        clearItem.dataset.treeTabColor = "";
+        document.l10n.setAttributes(
+          clearItem,
+          "waterfox-tab-context-tab-color-clear"
+        );
+        colorPopup.append(clearItem);
+      }
+    },
+
     _updateTreeContextMenuVisibility() {
       const { separator, treeMenu, treePopup } =
         this._getTreeContextMenuElements();
@@ -6661,6 +6931,14 @@ function createTreeTabsController(window) {
       contextSticky.hidden = false;
       const contextOutdentTree = document.getElementById("context_outdentTree");
       const contextIndentTree = document.getElementById("context_indentTree");
+      const contextFocusBranch = document.getElementById("context_focusBranch");
+      const contextJumpToTreeParent = document.getElementById(
+        "context_jumpToTreeParent"
+      );
+      const contextReuniteTree = document.getElementById("context_reuniteTree");
+      const contextCollapseOtherBranches = document.getElementById(
+        "context_collapseOtherBranches"
+      );
       const contextFlattenTree = document.getElementById("context_flattenTree");
       const contextGroupUnderNewGroupTab = document.getElementById(
         "context_groupTabsUnderNewGroupTab"
@@ -6762,6 +7040,64 @@ function createTreeTabsController(window) {
       if (contextGroupUnderNewGroupTab) {
         contextGroupUnderNewGroupTab.hidden = !contextRoots.length;
       }
+      const focusRoot = treeService.getFocusedBranchRoot(window);
+      const primaryRoot = contextRoots[0] || null;
+      if (contextFocusBranch) {
+        const isExiting = Boolean(
+          focusRoot && (contextRoots.length !== 1 || focusRoot === primaryRoot)
+        );
+        document.l10n.setAttributes(
+          contextFocusBranch,
+          isExiting
+            ? "waterfox-tab-context-exit-branch-focus"
+            : "waterfox-tab-context-focus-branch"
+        );
+        contextFocusBranch.hidden = !(
+          (contextRoots.length === 1 && primaryRoot && !primaryRoot.pinned) ||
+          Boolean(focusRoot)
+        );
+      }
+      if (contextJumpToTreeParent) {
+        contextJumpToTreeParent.hidden = !(
+          contextRoots.length === 1 &&
+          primaryRoot &&
+          treeService.getParent(primaryRoot) != null
+        );
+      }
+      if (contextReuniteTree) {
+        contextReuniteTree.hidden = !contextRoots.some(root =>
+          treeService.hasSeparatedDescendants(root)
+        );
+      }
+      if (contextCollapseOtherBranches) {
+        let hasOtherCollapsible = false;
+        if (primaryRoot) {
+          const keep = new Set([
+            primaryRoot,
+            ...treeService.getAncestors(primaryRoot),
+            ...treeService.getDescendants(primaryRoot),
+          ]);
+          for (const tab of window.gBrowser.tabs) {
+            if (
+              tab.hidden ||
+              tab.closing ||
+              tab.hasAttribute("data-workspace-hidden") ||
+              keep.has(tab)
+            ) {
+              continue;
+            }
+            if (
+              treeService.getChildren(tab).length &&
+              !treeService.isCollapsed(tab)
+            ) {
+              hasOtherCollapsible = true;
+              break;
+            }
+          }
+        }
+        contextCollapseOtherBranches.hidden = !hasOtherCollapsible;
+      }
+      this._updateTabColorContextMenu(stickyTabs);
 
       contextReloadTree.hidden = !hasDescendants;
       contextToggleMuteTree.hidden = !hasDescendants;
@@ -6882,6 +7218,25 @@ function createTreeTabsController(window) {
         ctxMenu.contextTab.toggleMuteAudio();
         return;
       }
+      if (target?.dataset?.treeTabColor !== undefined) {
+        const treeService = window.gBrowser?.TreeTabsService;
+        if (
+          this._isEnabled() &&
+          this._tabContainer?.verticalMode &&
+          treeService
+        ) {
+          const color = target.dataset.treeTabColor || null;
+          const colorTabs = this._getStickyContextTabs().flatMap(root =>
+            this._getTreeNodeTabs(root)
+          );
+          for (const tab of colorTabs) {
+            treeService.setTabColor(tab, color);
+            lazy.TreeTabsStore.saveTabState(tab);
+          }
+        }
+        return;
+      }
+
       if (target?.dataset?.workspaceTarget || target?.dataset?.workspaceNew) {
         const movableTabs = this._getWorkspaceContextTabs();
         if (!movableTabs.length) {
@@ -6922,7 +7277,8 @@ function createTreeTabsController(window) {
       if (
         !contextRoots.length &&
         commandId != "context_collapseAll" &&
-        commandId != "context_expandAll"
+        commandId != "context_expandAll" &&
+        commandId != "context_focusBranch"
       ) {
         return;
       }
@@ -6946,6 +7302,52 @@ function createTreeTabsController(window) {
             )) {
               treeService.setSticky(tab, sticky);
               lazy.TreeTabsStore.saveTabState(tab);
+            }
+            break;
+          }
+          case "context_focusBranch": {
+            const focusRoot = treeService.getFocusedBranchRoot(window);
+            const primaryRoot = contextRoots[0] || null;
+            if (
+              focusRoot &&
+              (contextRoots.length !== 1 || focusRoot === primaryRoot)
+            ) {
+              treeService.exitBranchFocus(window);
+            } else if (primaryRoot && !primaryRoot.pinned) {
+              const selectedLogical = this._getLogicalTreeTab(
+                window.gBrowser.selectedTab
+              );
+              const selectedInTarget =
+                selectedLogical === primaryRoot ||
+                treeService.getAncestors(selectedLogical).includes(primaryRoot) ||
+                treeService.getAncestors(primaryRoot).includes(selectedLogical);
+              if (!selectedInTarget) {
+                window.gBrowser.selectedTab = primaryRoot;
+              }
+              treeService.focusBranch(primaryRoot);
+            }
+            break;
+          }
+          case "context_jumpToTreeParent": {
+            const parent = contextRoots[0]
+              ? treeService.getParent(contextRoots[0])
+              : null;
+            if (parent) {
+              this._jumpToAncestorTab(parent, { select: true });
+            }
+            break;
+          }
+          case "context_reuniteTree": {
+            for (const root of contextRoots) {
+              treeService.reuniteSubtree(root);
+            }
+            break;
+          }
+          case "context_collapseOtherBranches": {
+            if (contextRoots[0]) {
+              treeService.collapseOtherBranches(contextRoots[0], {
+                activeWorkspaceOnly: true,
+              });
             }
             break;
           }

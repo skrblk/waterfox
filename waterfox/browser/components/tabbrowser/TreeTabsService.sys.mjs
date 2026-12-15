@@ -30,6 +30,29 @@ const PREF_SUCCESSOR_CONTROL =
 const PREF_AUTO_GROUP_PINNED_OPENER =
   "browser.tabs.verticalTabs.tree.autoGroup.pinnedOpener";
 
+const TAB_COLORS = Object.freeze([
+  "red",
+  "orange",
+  "yellow",
+  "green",
+  "cyan",
+  "blue",
+  "purple",
+  "pink",
+  "gray",
+]);
+
+function normalizeTabColor(color) {
+  if (color == null || color === "") {
+    return null;
+  }
+  const normalized = String(color).trim().toLowerCase();
+  if (!normalized || normalized === "none" || normalized === "clear") {
+    return null;
+  }
+  return TAB_COLORS.includes(normalized) ? normalized : undefined;
+}
+
 function getBoolPref(name, fallback) {
   try {
     return Services.prefs.getBoolPref(name, fallback);
@@ -84,6 +107,7 @@ function withFinalTreeRender(window, callback) {
 export const TreeTabsService = {
   _windowStates: new Map(),
   _explicitCloseTabs: new WeakSet(),
+  _focusedBranches: new WeakMap(),
 
   get enabled() {
     return this._isEnabled();
@@ -105,6 +129,7 @@ export const TreeTabsService = {
     if (!window) {
       return;
     }
+    this._focusedBranches.delete(window);
     this._windowStates.delete(window);
   },
 
@@ -197,6 +222,128 @@ export const TreeTabsService = {
     }
     node.sticky = sticky;
     this._notify("tree-tabs-sticky-changed", { tab, sticky });
+  },
+
+  getTabColors() {
+    return TAB_COLORS;
+  },
+
+  getTabColor(tab) {
+    if (!this._isEnabled() || !tab) {
+      return null;
+    }
+    return this._getNode(tab)?.color || null;
+  },
+
+  setTabColor(tab, color) {
+    if (!this._isEnabled() || !tab) {
+      return false;
+    }
+    const normalized = normalizeTabColor(color);
+    if (normalized === undefined) {
+      return false;
+    }
+    const node = this._getNode(tab, { create: true });
+    if (!node) {
+      return false;
+    }
+    if (node.color === normalized) {
+      return true;
+    }
+    node.color = normalized;
+    this._notify("tree-tabs-color-changed", { tab, color: normalized });
+    return true;
+  },
+
+  getFocusedBranchRoot(window) {
+    if (!this._isEnabled() || !window) {
+      return null;
+    }
+    const root = this._focusedBranches.get(window) || null;
+    if (!root) {
+      return null;
+    }
+    const state = this._getWindowState(window);
+    if (
+      !state ||
+      !state.nodes.has(root) ||
+      root.closing ||
+      root.pinned ||
+      root.isConnected === false
+    ) {
+      this._focusedBranches.delete(window);
+      return null;
+    }
+    return root;
+  },
+
+  focusBranch(tab) {
+    if (!this._isEnabled() || !tab || tab.closing || tab.pinned) {
+      return null;
+    }
+    const { state, window } = this._getStateForTab(tab, { create: true });
+    if (!state || !window) {
+      return null;
+    }
+    this._ensureNode(state, tab);
+    withFinalTreeRender(window, () => {
+      for (const ancestor of this._getAncestorsFromState(state, tab).reverse()) {
+        if (this.isCollapsed(ancestor)) {
+          this.expandSubtree(ancestor);
+        }
+      }
+      if (this.isCollapsed(tab)) {
+        this.expandSubtree(tab);
+      }
+    });
+    const previous = this._focusedBranches.get(window) || null;
+    this._focusedBranches.set(window, tab);
+    if (previous !== tab) {
+      this._notify("tree-tabs-focus-branch-changed", { window, root: tab });
+    }
+    return tab;
+  },
+
+  exitBranchFocus(window) {
+    if (!window || !this._focusedBranches.has(window)) {
+      return false;
+    }
+    this._focusedBranches.delete(window);
+    this._notify("tree-tabs-focus-branch-changed", { window, root: null });
+    return true;
+  },
+
+  isTabInFocusedBranch(tab) {
+    if (!this._isEnabled() || !tab) {
+      return true;
+    }
+    const { state, window } = this._getStateForTab(tab);
+    const focusRoot = this.getFocusedBranchRoot(window);
+    if (!focusRoot || !state) {
+      return true;
+    }
+    if (tab.pinned || tab === focusRoot) {
+      return true;
+    }
+    // Descendant check (walk up from tab).
+    let cursor = state.nodes.get(tab)?.parent || null;
+    let guard = state.nodes.size + 1;
+    while (cursor && guard-- > 0) {
+      if (cursor === focusRoot) {
+        return true;
+      }
+      cursor = state.nodes.get(cursor)?.parent || null;
+    }
+    // Ancestor spine check (walk up from focusRoot so lineage context stays visible).
+    cursor = state.nodes.get(focusRoot)?.parent || null;
+    guard = state.nodes.size + 1;
+    while (cursor && guard-- > 0) {
+      if (cursor === tab) {
+        return true;
+      }
+      cursor = state.nodes.get(cursor)?.parent || null;
+    }
+    return false;
   },
 
   isSubtreeCollapsed(tab) {
@@ -1283,10 +1430,22 @@ export const TreeTabsService = {
         info.isUserTriggered !== false
       );
     }
+    const wasFocusedRoot = this._focusedBranches.get(window) === tab;
+    const promotedFocusCandidate =
+      wasFocusedRoot &&
+      behavior === 0 &&
+      node.children.length > 0 &&
+      !(node.parent && this._isLastChild(state, tab))
+        ? node.children.find(child => !child.closing && !child.pinned) || null
+        : null;
     if (behavior === 2) {
       const descendants = this._getDescendantsFromState(state, tab);
       this._detachChildrenToRoots(state, tab);
       this._removeNode(state, tab);
+      if (wasFocusedRoot) {
+        this._focusedBranches.delete(window);
+        this._notify("tree-tabs-focus-branch-changed", { window, root: null });
+      }
       this._notifyStructureChanged(window);
       if (descendants.length) {
         this._notify("tree-tabs-close-requested", {
@@ -1373,6 +1532,18 @@ export const TreeTabsService = {
     }
 
     this._removeNode(state, tab);
+    if (wasFocusedRoot) {
+      if (promotedFocusCandidate && state.nodes.has(promotedFocusCandidate)) {
+        this._focusedBranches.set(window, promotedFocusCandidate);
+        this._notify("tree-tabs-focus-branch-changed", {
+          window,
+          root: promotedFocusCandidate,
+        });
+      } else {
+        this._focusedBranches.delete(window);
+        this._notify("tree-tabs-focus-branch-changed", { window, root: null });
+      }
+    }
     if (!hadChildren) {
       this._notify("tree-tabs-structure-changed", {
         window,
@@ -1551,6 +1722,9 @@ export const TreeTabsService = {
         continue;
       }
       this.setSticky(tab, node.sticky);
+      if (node.color) {
+        this.setTabColor(tab, node.color);
+      }
       if (node.collapsed) {
         this.collapseSubtree(tab);
       } else {
@@ -1691,6 +1865,45 @@ export const TreeTabsService = {
     });
   },
 
+  collapseOtherBranches(tab, { activeWorkspaceOnly = true } = {}) {
+    if (!this._isEnabled() || !tab) {
+      return 0;
+    }
+    const { state, window } = this._getStateForTab(tab);
+    if (!state || !window) {
+      return 0;
+    }
+    const keep = new Set([
+      tab,
+      ...this._getAncestorsFromState(state, tab),
+      ...this._getDescendantsFromState(state, tab),
+    ]);
+    let collapsedCount = 0;
+    withFinalTreeRender(window, () => {
+      for (const node of state.nodes.values()) {
+        if (keep.has(node.tab)) {
+          continue;
+        }
+        if (
+          activeWorkspaceOnly &&
+          (node.tab.hidden || node.tab.hasAttribute?.("data-workspace-hidden"))
+        ) {
+          continue;
+        }
+        if (node.children.length && !node.collapsed) {
+          node.collapsed = true;
+          collapsedCount += 1;
+          this._notify("tree-tabs-subtree-collapsed-changed", {
+            tab: node.tab,
+            collapsed: true,
+            bulk: true,
+          });
+        }
+      }
+    });
+    return collapsedCount;
+  },
+
   _isEnabled() {
     return getBoolPref(PREF_ENABLED, false);
   },
@@ -1782,6 +1995,7 @@ export const TreeTabsService = {
         children: [],
         collapsed: false,
         sticky: false,
+        color: null,
       };
       state.nodes.set(tab, node);
       if (!state.roots.includes(tab)) {
@@ -2161,6 +2375,7 @@ export const TreeTabsService = {
         children: node.children.slice(),
         collapsed: node.collapsed,
         sticky: node.sticky,
+        color: node.color || null,
       });
       for (const child of node.children) {
         stack.push(child);
