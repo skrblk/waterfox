@@ -239,13 +239,14 @@ export function openOptionsInTab(optionsURL) {
 export function openAboutSettingsInTab() {
   let mainWindow = window.windowRoot.window;
   if ("switchToTabHavingURI" in mainWindow) {
-    let hasAboutSettings = mainWindow.switchToTabHavingURI(
-      "about:settings",
-      false,
-      {
+    // Only the original reuse mode should probe the alias. Lookup-only
+    // calls select another window before the normal opening policy runs.
+    const mode = Services.prefs.getIntPref("browser.tabs.disableSwitchToTab", 0);
+    const hasAboutSettings =
+      mode === 0 &&
+      mainWindow.switchToTabHavingURI("about:settings", false, {
         ignoreFragment: "whenComparing",
-      }
-    );
+      });
     if (!hasAboutSettings) {
       let systemPrincipal = Services.scriptSecurityManager.getSystemPrincipal();
       mainWindow.switchToTabHavingURI("about:preferences", true, {

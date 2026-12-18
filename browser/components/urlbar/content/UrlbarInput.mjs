@@ -797,8 +797,19 @@ ${
     this._suppressPrimaryAdjustment = false;
   }
 
+  #clearCustomNewTabState(state) {
+    if (!state) {
+      return;
+    }
+    delete state.customNewTabURL;
+    if (state.selection?.fromCustomNewTab) {
+      delete state.selection;
+    }
+  }
+
   saveSelectionStateForBrowser(browser) {
     let state = this.getBrowserState(browser);
+    delete state.customNewTabURL;
     state.selection = {
       // When the value is empty, we're either on a blank page, or the whole
       // text has been edited away. In the latter case we'll restore value to
@@ -814,6 +825,9 @@ ${
     // Address bar must be focused to untrim and for selection to make sense.
     this.focus();
     let state = this.getBrowserState(browser);
+    if (state.selection?.fromCustomNewTab && this.userTypedValue !== null) {
+      this.#clearCustomNewTabState(state);
+    }
     if (state.selection) {
       if (state.selection.shouldUntrim) {
         this.#maybeUntrimUrl();
@@ -823,6 +837,13 @@ ${
         // When selecting all the end value may be larger than the actual value.
         Math.min(state.selection.end, this.value.length)
       );
+    } else if (
+      state.customNewTabURL &&
+      state.customNewTabURL === this.window.BROWSER_NEW_TAB_URL &&
+      this.userTypedValue === null &&
+      this.value
+    ) {
+      this.setSelectionRange(0, this.value.length);
     }
   }
 
@@ -874,15 +895,13 @@ ${
 
     const browser = this.window.gBrowser.selectedBrowser;
     let state = this.getBrowserState(browser);
-    const customNewTabURL = state.customNewTabURL;
     if (
-      customNewTabURL &&
-      uri &&
-      uri.spec != "about:blank" &&
-      uri.spec != customNewTabURL
+      state.customNewTabURL &&
+      state.customNewTabURL !== this.window.BROWSER_NEW_TAB_URL
     ) {
-      delete state.customNewTabURL;
+      this.#clearCustomNewTabState(state);
     }
+    const customNewTabURL = state.customNewTabURL;
     this.#handlePersistedSearchTerms({
       state,
       uri,
@@ -954,7 +973,12 @@ ${
       valid = true;
     }
 
+    const previousValue = this.value;
     const previousUntrimmedValue = this.untrimmedValue;
+    const previousWasEmptyOrFullySelected =
+      previousValue === "" ||
+      (this.selectionStart === 0 &&
+        this.selectionEnd === previousValue.length);
     // When calculating the selection indices we must take into account a
     // trimmed protocol.
     let offset = this._protocolIsTrimmed
@@ -966,21 +990,32 @@ ${
     this._setValue(value, { allowTrim: true, valueIsTyped: !valid });
     this.toggleAttribute("usertyping", !valid && value);
 
-    if (this.focused && value != previousUntrimmedValue) {
-      if (
-        isSameDocument &&
-        valid &&
+    if (
+      this.focused &&
+      customNewTabURL &&
+      !dueToTabSwitch &&
+      !previousWasEmptyOrFullySelected
+    ) {
+      this.#clearCustomNewTabState(state);
+    }
+
+    const shouldSelectCustomNewTabURL = Boolean(
+      this.focused &&
         customNewTabURL &&
-        previousUntrimmedValue === "" &&
-        previousSelectionEnd === 0 &&
+        valid &&
+        !dueToSessionRestore &&
         this.userTypedValue === null &&
-        customNewTabURL === this.window.BROWSER_NEW_TAB_URL &&
-        customNewTabURL === browser.contentPrincipal?.spec &&
-        customNewTabURL === uri.prePath + uri.filePath
-      ) {
-        // The custom new-tab page revealed its URL before the first keystroke.
-        this.setSelectionRange(0, this.value.length);
-      } else if (
+        this.value !== "" &&
+        (dueToTabSwitch || previousWasEmptyOrFullySelected)
+    );
+
+    if (shouldSelectCustomNewTabURL) {
+      // The custom new-tab page revealed or redirected its URL before the user
+      // started typing or moved the caret. Select the full URL so immediate
+      // typing replaces it instead of prepending.
+      this.setSelectionRange(0, this.value.length);
+    } else if (this.focused && value != previousUntrimmedValue) {
+      if (
         previousSelectionStart != previousSelectionEnd &&
         value.substring(previousSelectionStart, previousSelectionEnd) ===
           previousUntrimmedValue.substring(
@@ -1197,6 +1232,11 @@ ${
    *   The principal that the action was triggered from.
    */
   handleNavigation({ event, oneOffParams, triggeringPrincipal }) {
+    if (this.#isAddressbar && this.window.gBrowser?.selectedBrowser) {
+      this.#clearCustomNewTabState(
+        this.getBrowserState(this.window.gBrowser.selectedBrowser)
+      );
+    }
     let element = this.view.selectedElement;
     let result = this.view.getResultFromElement(element);
     let openParams = oneOffParams?.openParams || { triggeringPrincipal };
@@ -1449,6 +1489,11 @@ ${
       this.value = "";
       this.toggleAttribute("usertyping", false);
       return;
+    }
+    if (this.window.gBrowser?.selectedBrowser) {
+      this.#clearCustomNewTabState(
+        this.getBrowserState(this.window.gBrowser.selectedBrowser)
+      );
     }
 
     this.setURI({
@@ -1741,6 +1786,7 @@ ${
           adoptIntoActiveWindow: lazy.UrlbarPrefs.get(
             "switchTabs.adoptIntoActiveWindow"
           ),
+          allowExistingTabSwitch: true,
         };
 
         // We cache the search string because switching tab may clear it.
@@ -4422,6 +4468,20 @@ ${
     // Notify about the start of navigation.
     this.#notifyStartNavigation(resultDetails);
 
+    const rootMouseEvent = lazy.BrowserUtils?.getRootEvent?.(event) || event;
+    if (
+      rootMouseEvent?.button === 1 &&
+      (openUILinkWhere == "tab" || openUILinkWhere == "tabshifted") &&
+      Services.prefs.getBoolPref(
+        "browser.tabs.verticalTabs.tree.middleClickOpenAsFirstChild",
+        true
+      )
+    ) {
+      params.relatedToCurrent = true;
+      params.treePlacement ??= "first-child";
+      params.treeAnchorTab ??= this.window.gBrowser?.selectedTab || null;
+    }
+
     try {
       this.window.openTrustedLinkIn(url, openUILinkWhere, params);
     } catch (ex) {
@@ -5290,6 +5350,15 @@ ${
     this._handoffSession = undefined;
     this._isHandoffSession = false;
     this.removeAttribute("focused");
+    if (
+      this.#isAddressbar &&
+      this.window.document.hasFocus?.() !== false &&
+      this.window.gBrowser?.selectedBrowser
+    ) {
+      this.#clearCustomNewTabState(
+        this.getBrowserState(this.window.gBrowser.selectedBrowser)
+      );
+    }
     // Reset this, so that it doesn't cause issues with different tests
     // when they focus and select the address bar.
     this.#preventClickSelectsAll = false;
@@ -5493,6 +5562,11 @@ ${
         ) {
           break;
         }
+        if (this.#isAddressbar && this.window.gBrowser?.selectedBrowser) {
+          this.#clearCustomNewTabState(
+            this.getBrowserState(this.window.gBrowser.selectedBrowser)
+          );
+        }
 
         this.focusedViaMousedown = !this.focused;
         this.#preventClickSelectsAll = this.focused;
@@ -5633,7 +5707,7 @@ ${
     }
 
     let state = this.getBrowserState(this.window.gBrowser.selectedBrowser);
-    delete state.customNewTabURL;
+    this.#clearCustomNewTabState(state);
     if (
       state.persist?.shouldPersist &&
       this.value !== state.persist.searchTerms
