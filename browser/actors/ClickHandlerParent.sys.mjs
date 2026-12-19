@@ -14,16 +14,47 @@ ChromeUtils.defineESModuleGetters(lazy, {
 
 let gContentClickListeners = new Set();
 
+function resolveClickOpenerURI(originPrincipal, browser) {
+  const browserSpec = browser?.currentURI?.spec || "";
+  if (
+    originPrincipal &&
+    !originPrincipal.isSystemPrincipal &&
+    !originPrincipal.isNullPrincipal
+  ) {
+    const pSpec = originPrincipal.URI?.spec || "";
+    if (/^https?:\/\/|^about:reader\?/i.test(pSpec)) {
+      return pSpec;
+    }
+    const pOrigin = originPrincipal.origin || "";
+    if (/^https?:\/\//i.test(pOrigin)) {
+      if (
+        /^https?:\/\//i.test(browserSpec) &&
+        (browserSpec === pOrigin || browserSpec.startsWith(`${pOrigin}/`))
+      ) {
+        return browserSpec;
+      }
+      return pOrigin;
+    }
+  }
+  return browserSpec || originPrincipal?.URI?.spec || undefined;
+}
+
 // Fill in fields which are not sent by the content process for the click event
 // based on known data in the parent process.
 function fillInClickEvent(actor, data) {
   const wgp = actor.manager;
+  const browser = wgp.browsingContext?.top?.embedderElement;
+  const tab = browser?.documentGlobal?.gBrowser?.getTabForBrowser?.(browser);
   data.frameID = lazy.WebNavigationFrames.getFrameId(wgp.browsingContext);
   data.triggeringPrincipal = wgp.documentPrincipal;
   data.originPrincipal = wgp.documentPrincipal;
   data.originStoragePrincipal = wgp.documentStoragePrincipal;
   data.originAttributes = wgp.documentPrincipal?.originAttributes ?? {};
-  data.isContentWindowPrivate = wgp.browsingContext.usePrivateBrowsing;
+  data.isContentWindowPrivate = Boolean(
+    wgp.browsingContext.usePrivateBrowsing ||
+      browser?.browsingContext?.usePrivateBrowsing ||
+      tab?.hasAttribute?.("waterfox-private-tab")
+  );
 }
 
 export class MiddleMousePasteHandlerParent extends JSWindowActorParent {
@@ -86,12 +117,22 @@ export class ClickHandlerParent extends JSWindowActorParent {
       return;
     }
 
+    const wgp = this.manager;
+    const tab = window.gBrowser?.getTabForBrowser?.(browser);
+    const isPrivate = Boolean(
+      data.isContentWindowPrivate ||
+        wgp?.browsingContext?.usePrivateBrowsing ||
+        browser?.browsingContext?.usePrivateBrowsing ||
+        tab?.hasAttribute?.("waterfox-private-tab") ||
+        lazy.PrivateBrowsingUtils.isWindowPrivate(window)
+    );
+
     // Mark the page as a user followed link.  This is done so that history can
     // distinguish automatic embed visits from user activated ones.  For example
     // pages loaded in frames are embed visits and lost with the session, while
     // visits across frames should be preserved.
     try {
-      if (!lazy.PrivateBrowsingUtils.isWindowPrivate(window)) {
+      if (!isPrivate) {
         lazy.PlacesUIUtils.markPageAsFollowedLink(data.href);
       }
     } catch (ex) {
@@ -109,7 +150,7 @@ export class ClickHandlerParent extends JSWindowActorParent {
     let params = {
       charset: browser.characterSet,
       referrerInfo: lazy.E10SUtils.deserializeReferrerInfo(data.referrerInfo),
-      isContentWindowPrivate: data.isContentWindowPrivate,
+      isContentWindowPrivate: isPrivate,
       originPrincipal: data.originPrincipal,
       originStoragePrincipal: data.originStoragePrincipal,
       triggeringPrincipal: data.triggeringPrincipal,
@@ -118,9 +159,11 @@ export class ClickHandlerParent extends JSWindowActorParent {
         : null,
       frameID: data.frameID,
       openerBrowser: browser,
+      openerURI: resolveClickOpenerURI(data.originPrincipal, browser),
       // The child ensures that untrusted events have a valid user activation.
       hasValidUserGestureActivation: true,
       textDirectiveUserActivation: true,
+      fromUserChromeAction: Boolean(data.isTrusted),
       triggeringRemoteType: this.manager.domProcess?.remoteType,
     };
 
@@ -139,6 +182,10 @@ export class ClickHandlerParent extends JSWindowActorParent {
     // The new tab/window must use the same userContextId.
     if (data.originAttributes.userContextId) {
       params.userContextId = data.originAttributes.userContextId;
+    }
+
+    if (data.title || data.linkText) {
+      params.lazyTabTitle = data.title || data.linkText;
     }
 
     params.allowInheritPrincipal = true;

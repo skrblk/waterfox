@@ -10,7 +10,11 @@ import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
 let lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
+  BackgroundTabDeferral: "resource:///modules/BackgroundTabDeferral.sys.mjs",
+  MiddleClickSmartOpenParent:
+    "resource:///modules/MiddleClickSmartOpenParent.sys.mjs",
   NimbusFeatures: "resource://nimbus/ExperimentAPI.sys.mjs",
+  TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
   TaskbarTabsUtils: "resource:///modules/taskbartabs/TaskbarTabsUtils.sys.mjs",
   URILoadingHelper: "resource:///modules/URILoadingHelper.sys.mjs",
 });
@@ -81,6 +85,7 @@ export class BrowserDOMWindow {
    * @param {nsIPolicyContainer} [aPolicyContainer=null]
    * @param {boolean} [skipLoad=false]
    * @param {i16} [aWhere=undefined]
+   * @param {string} [aPolicyURL=undefined]
    * @returns {nsIBrowser|null}
    */
   #openURIInNewTab(
@@ -96,7 +101,8 @@ export class BrowserDOMWindow {
     aName = "",
     aPolicyContainer = null,
     aSkipLoad = false,
-    aWhere = undefined
+    aWhere = undefined,
+    aPolicyURL = undefined
   ) {
     let win, needToFocusWin;
 
@@ -136,8 +142,50 @@ export class BrowserDOMWindow {
     } else {
       loadInBackground = lazy.loadDivertedInBackground;
     }
+    let divertedFromMiddleClick = false;
+    if (
+      !aIsExternal &&
+      aOpenerBrowser &&
+      (aWhere === Ci.nsIBrowserDOMWindow.OPEN_NEWTAB ||
+        aWhere === Ci.nsIBrowserDOMWindow.OPEN_NEWTAB_BACKGROUND ||
+        aWhere === Ci.nsIBrowserDOMWindow.OPEN_NEWTAB_FOREGROUND)
+    ) {
+      try {
+        const mmbHint =
+          lazy.MiddleClickSmartOpenParent?.consumeMiddleClickHint?.(
+            aOpenerBrowser
+          );
+        if (mmbHint) {
+          divertedFromMiddleClick = true;
+          const defaultInBackground = Services.prefs.getBoolPref(
+            "browser.tabs.loadInBackground",
+            true
+          );
+          loadInBackground = mmbHint.shiftKey
+            ? !defaultInBackground
+            : defaultInBackground;
+        }
+      } catch {}
+    }
 
     const uriString = aURI ? aURI.spec : "about:blank";
+    const subframePrincipal =
+      aOpenWindowInfo?.parent?.currentWindowGlobal?.documentPrincipal || null;
+    const openerURI =
+      lazy.BackgroundTabDeferral?.resolveOpenerURI?.({
+        originPrincipal: subframePrincipal,
+        triggeringPrincipal: aTriggeringPrincipal,
+        openerBrowser: aOpenerBrowser,
+        referrerInfo: aReferrerInfo,
+      }) || null;
+    const openerTab = aOpenerBrowser
+      ? win.gBrowser?.getTabForBrowser?.(aOpenerBrowser)
+      : null;
+    const effectiveIsPrivate = Boolean(
+      aIsPrivate ||
+        aOpenerBrowser?.browsingContext?.usePrivateBrowsing ||
+        openerTab?.hasAttribute?.("waterfox-private-tab")
+    );
     const tabOptions = {
       triggeringPrincipal: aTriggeringPrincipal,
       referrerInfo: aReferrerInfo,
@@ -147,10 +195,33 @@ export class BrowserDOMWindow {
       forceNotRemote: aForceNotRemote,
       openWindowInfo: aOpenWindowInfo,
       openerBrowser: aOpenerBrowser,
+      openerURI,
       name: aName,
       policyContainer: aPolicyContainer,
       skipLoad: aSkipLoad,
+      policyURL: aPolicyURL,
     };
+    if (
+      loadInBackground &&
+      !aOpenWindowInfo &&
+      !aSkipLoad &&
+      aURI &&
+      lazy.BackgroundTabDeferral.shouldDeferBackgroundLoad(uriString, {
+        inBackground: true,
+        fromExternal: Boolean(aIsExternal),
+        forceNotRemote: aForceNotRemote,
+        openWindowInfo: aOpenWindowInfo,
+        skipLoad: aSkipLoad,
+        privateBrowsingId: effectiveIsPrivate ? 1 : 0,
+        openerURI,
+        openerBrowser: aOpenerBrowser,
+        originPrincipal: subframePrincipal,
+        triggeringPrincipal: aTriggeringPrincipal,
+        referrerInfo: aReferrerInfo,
+      })
+    ) {
+      tabOptions.createLazyBrowser = true;
+    }
 
     let tab;
     if (aWhere == Ci.nsIBrowserDOMWindow.OPEN_NEWTAB_AFTER_CURRENT) {
@@ -164,6 +235,15 @@ export class BrowserDOMWindow {
     }
 
     let browser = win.gBrowser.getBrowserForTab(tab);
+    if (divertedFromMiddleClick) {
+      const trustedUntil = Date.now() + 5000;
+      if (tab) {
+        tab._wfTrustedUserOpenUntil = trustedUntil;
+      }
+      if (browser) {
+        browser._wfTrustedUserOpenUntil = trustedUntil;
+      }
+    }
 
     if (needToFocusWin || (!loadInBackground && aIsExternal)) {
       win.focus();
@@ -190,7 +270,8 @@ export class BrowserDOMWindow {
       aFlags,
       aTriggeringPrincipal,
       aPolicyContainer,
-      true
+      true,
+      aURI?.spec
     );
   }
 
@@ -228,6 +309,7 @@ export class BrowserDOMWindow {
    * @param {nsIPrincipal} aTriggeringPrincipal
    * @param {nsIPolicyContainer} aPolicyContainer
    * @param {boolean} aSkipLoad
+   * @param {string} [aPolicyURL=undefined]
    * @returns {BrowsingContext}
    */
   #getContentWindowOrOpenURI(
@@ -237,7 +319,8 @@ export class BrowserDOMWindow {
     aFlags,
     aTriggeringPrincipal,
     aPolicyContainer,
-    aSkipLoad
+    aSkipLoad,
+    aPolicyURL = undefined
   ) {
     var browsingContext = null;
     var isExternal = !!(aFlags & Ci.nsIBrowserDOMWindow.OPEN_EXTERNAL);
@@ -328,6 +411,19 @@ export class BrowserDOMWindow {
           ].createInstance(Ci.nsIWritablePropertyBag2);
           extraOptions.setPropertyAsBool("fromExternal", isExternal);
 
+          let newWindowUserContextId = isPrivate
+            ? Ci.nsIScriptSecurityManager.DEFAULT_USER_CONTEXT_ID
+            : aOpenWindowInfo
+              ? aOpenWindowInfo.originAttributes.userContextId
+              : (lazy.TabIsolation.resolveContext({
+                  userContextId: openingUserContextId || undefined,
+                  openerBrowser: aOpenWindowInfo?.parent?.top.embedderElement,
+                  triggeringPrincipal: aTriggeringPrincipal,
+                  selectedTab: this.win.gBrowser?.selectedTab,
+                  fromExternal: isExternal,
+                  isPrivate,
+                }) ?? openingUserContextId);
+
           this.win.openDialog(
             AppConstants.BROWSER_CHROME_URL,
             "_blank",
@@ -338,7 +434,7 @@ export class BrowserDOMWindow {
             null,
             null,
             null,
-            null,
+            newWindowUserContextId,
             null,
             null,
             aTriggeringPrincipal,
@@ -384,7 +480,8 @@ export class BrowserDOMWindow {
           "",
           aPolicyContainer,
           aSkipLoad,
-          aWhere
+          aWhere,
+          aPolicyURL
         );
         if (browser) {
           browsingContext = browser.browsingContext;
@@ -442,7 +539,8 @@ export class BrowserDOMWindow {
       aWhere,
       aFlags,
       aName,
-      true
+      true,
+      aURI?.spec
     );
   }
 
@@ -467,6 +565,7 @@ export class BrowserDOMWindow {
    * @param {i32} aFlags
    * @param {string} aName
    * @param {boolean} aSkipLoad
+   * @param {string} [aPolicyURL=undefined]
    * @returns {Element}
    */
   #getContentWindowOrOpenURIInFrame(
@@ -475,7 +574,8 @@ export class BrowserDOMWindow {
     aWhere,
     aFlags,
     aName,
-    aSkipLoad
+    aSkipLoad,
+    aPolicyURL = undefined
   ) {
     if (aWhere == Ci.nsIBrowserDOMWindow.OPEN_PRINT_BROWSER) {
       return this.win.PrintUtils.handleStaticCloneCreatedForPrint(
@@ -513,7 +613,8 @@ export class BrowserDOMWindow {
       aName,
       aParams.policyContainer,
       aSkipLoad,
-      aWhere
+      aWhere,
+      aPolicyURL
     );
   }
 

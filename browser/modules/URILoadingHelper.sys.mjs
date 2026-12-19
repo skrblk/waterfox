@@ -10,7 +10,9 @@ const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
   AboutNewTab: "resource:///modules/AboutNewTab.sys.mjs",
+  BackgroundTabDeferral: "resource:///modules/BackgroundTabDeferral.sys.mjs",
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
+  TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
 });
 
 ChromeUtils.defineLazyGetter(lazy, "ReferrerInfo", () =>
@@ -211,6 +213,7 @@ function openInWindow(url, params, sourceWindow) {
             createdTabBrowser: win.gBrowser.selectedBrowser,
             sourceTabBrowser,
             sourceFrameID: params.frameID,
+            fromUserChromeAction: Boolean(params.fromUserChromeAction),
           },
         },
         "webNavigation-createdNavigationTarget"
@@ -492,6 +495,16 @@ export const URILoadingHelper = {
     // We want to overwrite some things for convenience when passing it to other
     // methods. To avoid impacting callers, copy the params.
     params = Object.assign({}, params);
+    userContextId = params.userContextId = lazy.TabIsolation.resolveContext({
+      userContextId,
+      openerBrowser: params.openerBrowser,
+      originPrincipal,
+      triggeringPrincipal,
+      selectedTab: window?.gBrowser?.selectedTab,
+      fromExternal: params.fromExternal,
+      isPrivate: !!params.private,
+      window,
+    });
 
     if (!params.referrerInfo) {
       params.referrerInfo = new lazy.ReferrerInfo(
@@ -517,6 +530,10 @@ export const URILoadingHelper = {
       window,
       forceNonPrivate
     );
+    if (params.private || (w && PrivateBrowsingUtils.isWindowPrivate(w))) {
+      userContextId = params.userContextId =
+        Ci.nsIScriptSecurityManager.DEFAULT_USER_CONTEXT_ID;
+    }
 
     updatePrincipals(w, params);
 
@@ -548,6 +565,16 @@ export const URILoadingHelper = {
       // page. If a load request bounces off for the currently selected tab,
       // we'll open a new tab instead.
       let tab = w.gBrowser.getTabForBrowser(targetBrowser);
+      if (tab && w.gBrowser.LinkedTabs.isAlias(tab)) {
+        const typedValue = targetBrowser.userTypedValue;
+        const typedClear = targetBrowser.userTypedClear;
+        w.gBrowser.LinkedTabs.activate(tab);
+        targetBrowser = w.gBrowser.LinkedTabs.getContentBrowser(tab);
+        if (typedValue !== null && typedValue !== undefined) {
+          targetBrowser.userTypedValue = typedValue;
+          targetBrowser.userTypedClear = typedClear;
+        }
+      }
       if (tab == w.FirefoxViewHandler.tab) {
         where = "tab";
         targetBrowser = null;
@@ -599,11 +626,45 @@ export const URILoadingHelper = {
           w.isBlankPageURL(url) &&
           !lazy.AboutNewTab.willNotifyUser;
 
+        let createLazyBrowser = params.createLazyBrowser;
+        const openerURI =
+          lazy.BackgroundTabDeferral?.resolveOpenerURI?.({
+            openerURI: params.openerURI,
+            openerBrowser: params.openerBrowser,
+            originPrincipal,
+            triggeringPrincipal,
+            referrerInfo: params.referrerInfo,
+          }) || null;
+        if (
+          createLazyBrowser === undefined &&
+          loadInBackground &&
+          lazy.BackgroundTabDeferral.shouldDeferBackgroundLoad(url, {
+            inBackground: loadInBackground,
+            createLazyBrowser,
+            postData,
+            openWindowInfo: params.openWindowInfo,
+            forceNotRemote: params.forceNotRemote,
+            privateBrowsingId: PrivateBrowsingUtils.isWindowPrivate(w) ? 1 : 0,
+            openerURI,
+            openerBrowser: params.openerBrowser,
+            originPrincipal,
+            triggeringPrincipal,
+            referrerInfo: params.referrerInfo,
+          })
+        ) {
+          createLazyBrowser = true;
+        }
+        let lazyTabTitle = createLazyBrowser
+          ? lazy.BackgroundTabDeferral.sanitizeLazyTitle(params.lazyTabTitle)
+          : params.lazyTabTitle;
+
         let tabUsedForLoad = w.gBrowser.addTab(url, {
           referrerInfo: params.referrerInfo,
           charset,
           postData,
           inBackground: loadInBackground,
+          createLazyBrowser,
+          lazyTabTitle,
           allowThirdPartyFixup,
           relatedToCurrent: params.relatedToCurrent,
           skipAnimation: skipTabAnimation,
@@ -617,7 +678,14 @@ export const URILoadingHelper = {
           forceAllowDataURI,
           focusUrlBar,
           openerBrowser: params.openerBrowser,
+          openerURI,
           fromExternal: params.fromExternal,
+          ...(params.treePlacement
+            ? {
+                treePlacement: params.treePlacement,
+                treeAnchorTab: params.treeAnchorTab || null,
+              }
+            : {}),
           globalHistoryOptions,
           schemelessInput: params.schemelessInput,
           hasValidUserGestureActivation,
@@ -640,6 +708,7 @@ export const URILoadingHelper = {
                 createdTabBrowser: targetBrowser,
                 sourceTabBrowser: w.gBrowser.selectedBrowser,
                 sourceFrameID: params.frameID,
+                fromUserChromeAction: Boolean(params.fromUserChromeAction),
               },
             },
             "webNavigation-createdNavigationTarget"
@@ -793,6 +862,18 @@ export const URILoadingHelper = {
 
     let where = BrowserUtils.whereToOpenLink(event, aIgnoreButton, aIgnoreAlt);
     params.forceForeground ??= true;
+    if (
+      !params.treePlacement &&
+      event?.button === 1 &&
+      (where == "tab" || where == "tabshifted") &&
+      Services.prefs.getBoolPref(
+        "browser.tabs.verticalTabs.tree.middleClickOpenAsFirstChild",
+        false
+      )
+    ) {
+      params.treePlacement = "first-child";
+      params.treeAnchorTab ??= window?.gBrowser?.selectedTab || null;
+    }
     this.openLinkIn(window, url, where, params);
   },
 
@@ -857,6 +938,9 @@ export const URILoadingHelper = {
     for (let win of lazy.BrowserWindowTracker.orderedWindows) {
       for (let tab of win.gBrowser.visibleTabs) {
         let { userContextId } = tab;
+        if (lazy.TabIsolation.isIsolated(tab)) {
+          continue;
+        }
         let currentURIHost = null;
         try {
           currentURIHost = tab.linkedBrowser.currentURI.host;
@@ -930,6 +1014,8 @@ export const URILoadingHelper = {
 
     // These properties are only used by switchToTabHavingURI and should
     // not be used as a parameter for the new load.
+    const allowExistingTabSwitch = Boolean(aOpenParams.allowExistingTabSwitch);
+    delete aOpenParams.allowExistingTabSwitch;
     delete aOpenParams.ignoreFragment;
     delete aOpenParams.ignoreQueryString;
     delete aOpenParams.replaceQueryString;
@@ -1049,19 +1135,83 @@ export const URILoadingHelper = {
       aURI = Services.io.newURI(aURI);
     }
 
-    // Prioritise this window.
-    if (isBrowserWindow && switchIfURIInWindow(window)) {
-      return true;
+    const disableSwitchMode = Services.prefs.getIntPref(
+      "browser.tabs.disableSwitchToTab",
+      0
+    );
+    const shouldSkipSwitch =
+      !allowExistingTabSwitch &&
+      aOpenNew &&
+      (disableSwitchMode === 2 ||
+        (disableSwitchMode === 1 &&
+          (aURI.scheme === "about" || aURI.scheme === "moz-extension")));
+
+    if (shouldSkipSwitch && isBrowserWindow && window.gBrowser?.selectedBrowser) {
+      let ignoreFragmentWhenComparing =
+        typeof ignoreFragment == "string" &&
+        ignoreFragment.startsWith("whenComparing");
+      let stripCompareURL = (url, removeQuery, removeFragment) => {
+        let ret = url;
+        if (removeFragment) {
+          ret = ret.split("#")[0];
+          if (removeQuery) {
+            ret = ret.split("?")[0];
+          }
+        } else if (removeQuery) {
+          let fragment = ret.split("#")[1];
+          ret = ret
+            .split("?")[0]
+            .concat(fragment != undefined ? "#".concat(fragment) : "");
+        }
+        return ret;
+      };
+      let selectedBrowser = window.gBrowser.selectedBrowser;
+      let selectedUserContextId =
+        selectedBrowser.getAttribute("usercontextid") || "";
+      if (
+        (aUserContextId == null || aUserContextId == selectedUserContextId) &&
+        selectedBrowser.currentURI &&
+        stripCompareURL(
+          aURI.displaySpec,
+          ignoreQueryString || replaceQueryString,
+          ignoreFragmentWhenComparing
+        ) ==
+          stripCompareURL(
+            selectedBrowser.currentURI.displaySpec,
+            ignoreQueryString || replaceQueryString,
+            ignoreFragmentWhenComparing
+          )
+      ) {
+        window.focus();
+        if (
+          ignoreFragment == "whenComparingAndReplace" ||
+          replaceQueryString
+        ) {
+          selectedBrowser.loadURI(aURI, {
+            triggeringPrincipal:
+              aOpenParams.triggeringPrincipal ||
+              _createNullPrincipalFromTabUserContextId(),
+          });
+        }
+        return true;
+      }
     }
 
-    for (let browserWin of lazy.BrowserWindowTracker.orderedWindows) {
-      // Skip closed (but not yet destroyed) windows,
-      // and the current window (which was checked earlier).
-      if (browserWin.closed || browserWin == window) {
-        continue;
-      }
-      if (switchIfURIInWindow(browserWin)) {
+    if (!shouldSkipSwitch) {
+      // Prioritise this window.
+      if (isBrowserWindow && switchIfURIInWindow(window)) {
         return true;
+      }
+
+      for (let browserWin of lazy.BrowserWindowTracker.orderedWindows) {
+        // Skip closed (but not yet destroyed) windows,
+        // and the current window (which was checked earlier).
+        if (browserWin.closed || browserWin == window) {
+          continue;
+        }
+        if (switchIfURIInWindow(browserWin)) {
+          return true;
+        }
       }
     }
 

@@ -5,6 +5,7 @@
 "use strict";
 
 ChromeUtils.defineESModuleGetters(this, {
+  BackgroundTabDeferral: "resource:///modules/BackgroundTabDeferral.sys.mjs",
   BrowserUIUtils: "resource:///modules/BrowserUIUtils.sys.mjs",
   CustomizableUI:
     "moz-src:///browser/components/customizableui/CustomizableUI.sys.mjs",
@@ -451,10 +452,6 @@ this.tabs = class extends ExtensionAPIPersistent {
         let { gBrowser } = browser.documentGlobal;
         let tabElem = gBrowser.getTabForBrowser(browser);
         if (tabElem) {
-          if (!extension.canAccessWindow(tabElem.documentGlobal)) {
-            return;
-          }
-
           let changed = {};
           if (filter.properties.has("status")) {
             changed.status = status;
@@ -462,8 +459,11 @@ this.tabs = class extends ExtensionAPIPersistent {
           if (url && filter.properties.has("url")) {
             changed.url = url;
           }
-
-          fireForTab(tabManager.wrapTab(tabElem), changed, tabElem);
+          for (let entry of LinkedTabs.getEntries(tabElem)) {
+            if (extension.canAccessWindow(entry.documentGlobal)) {
+              fireForTab(tabManager.wrapTab(entry), { ...changed }, entry);
+            }
+          }
         }
       };
 
@@ -471,9 +471,13 @@ this.tabs = class extends ExtensionAPIPersistent {
         let { gBrowser } = message.target.documentGlobal;
         let nativeTab = gBrowser.getTabForBrowser(message.target);
 
-        if (nativeTab && extension.canAccessWindow(nativeTab.documentGlobal)) {
-          let tab = tabManager.getWrapper(nativeTab);
-          fireForTab(tab, { isArticle: message.data.isArticle }, nativeTab);
+        if (nativeTab) {
+          for (let entry of LinkedTabs.getEntries(nativeTab)) {
+            if (extension.canAccessWindow(entry.documentGlobal)) {
+              let tab = tabManager.getWrapper(entry);
+              fireForTab(tab, { isArticle: message.data.isArticle }, entry);
+            }
+          }
         }
       };
 
@@ -600,7 +604,7 @@ this.tabs = class extends ExtensionAPIPersistent {
         );
       }
 
-      await tabTracker.awaitTabReady(tab.nativeTab);
+      await tabTracker.awaitTabReady(getContentTabForTab(tab.nativeTab));
 
       return tab;
     }
@@ -778,6 +782,65 @@ this.tabs = class extends ExtensionAPIPersistent {
               options.pinned = createProperties.pinned;
             }
 
+            let explicitOpenerURI = null;
+            let callerTab = null;
+            let callerBrowser = null;
+            if (options.ownerTab) {
+              try {
+                const liveSpec = options.openerBrowser?.currentURI?.spec || "";
+                if (!/^https?:\/\/|^about:reader\?/i.test(liveSpec)) {
+                  const lazyUrl = SessionStore?.getLazyTabValue?.(
+                    options.ownerTab,
+                    "url"
+                  );
+                  if (/^https?:\/\/|^about:reader\?/i.test(lazyUrl || "")) {
+                    explicitOpenerURI = lazyUrl;
+                  }
+                }
+              } catch {}
+            } else {
+              // Never guess selectedTab for non-tab background opens; only
+              // attribute when the calling extension context itself lives in
+              // an HTTP(S) tab or carries an explicit HTTP(S) context URI.
+              try {
+                const candBrowser =
+                  context?.browsingContext?.top?.embedderElement ||
+                  context?.xulBrowser ||
+                  null;
+                const candTab =
+                  candBrowser && window.gBrowser?.getTabForBrowser
+                    ? window.gBrowser.getTabForBrowser(candBrowser)
+                    : null;
+                if (candTab) {
+                  callerTab = candTab;
+                  callerBrowser = candBrowser;
+                } else if (
+                  /^https?:\/\/|^about:reader\?/i.test(context?.uri?.spec || "")
+                ) {
+                  explicitOpenerURI = context.uri.spec;
+                }
+              } catch {}
+            }
+
+            const openerURI =
+              BackgroundTabDeferral?.resolveOpenerURI?.({
+                openerURI: explicitOpenerURI,
+                openerBrowser: options.openerBrowser || callerBrowser,
+                openerTab: options.ownerTab || callerTab,
+                originPrincipal: context?.principal,
+                triggeringPrincipal: options.triggeringPrincipal,
+              }) || null;
+            if (openerURI) {
+              options.openerURI = openerURI;
+            }
+
+            const isPrivateContext = Boolean(
+              PrivateBrowsingUtils.isWindowPrivate(window) ||
+                PrivateBrowsingUtils.isBrowserPrivate(window.gBrowser) ||
+                options.ownerTab?.hasAttribute?.("waterfox-private-tab") ||
+                callerTab?.hasAttribute?.("waterfox-private-tab")
+            );
+
             let active =
               createProperties.active !== null
                 ? createProperties.active
@@ -804,6 +867,22 @@ this.tabs = class extends ExtensionAPIPersistent {
               return Promise.reject({
                 message: `Title may only be set for discarded tabs.`,
               });
+            } else if (
+              createProperties.discarded === null &&
+              !active &&
+              !createProperties.pinned &&
+              discardable &&
+              BackgroundTabDeferral.shouldDeferBackgroundLoad(url, {
+                inBackground: true,
+                fromExtension: true,
+                openerURI,
+                openerBrowser: options.openerBrowser || callerBrowser,
+                openerTab: options.ownerTab || callerTab,
+                triggeringPrincipal: options.triggeringPrincipal,
+                privateBrowsingId: isPrivateContext ? 1 : 0,
+              })
+            ) {
+              options.createLazyBrowser = true;
             }
 
             let nativeTab = window.gBrowser.addTab(url, options);
@@ -891,18 +970,19 @@ this.tabs = class extends ExtensionAPIPersistent {
               }
             }
 
-            let browser = nativeTab.linkedBrowser;
-            if (nativeTab.linkedPanel) {
+            const contentTab = getContentTabForTab(nativeTab);
+            let browser = getContentBrowserForTab(nativeTab);
+            if (contentTab.linkedPanel) {
               browser.fixupAndLoadURIString(url, options);
             } else {
               // Shift to fully loaded browser and make
               // sure load handler is instantiated.
-              nativeTab.addEventListener(
+              contentTab.addEventListener(
                 "SSTabRestoring",
                 () => browser.fixupAndLoadURIString(url, options),
                 { once: true }
               );
-              tabbrowser._insertBrowser(nativeTab);
+              contentTab.documentGlobal.gBrowser._insertBrowser(contentTab);
             }
           }
 
@@ -972,7 +1052,7 @@ this.tabs = class extends ExtensionAPIPersistent {
           if (reloadProperties && reloadProperties.bypassCache) {
             flags |= Ci.nsIWebNavigation.LOAD_FLAGS_BYPASS_CACHE;
           }
-          nativeTab.linkedBrowser.reloadWithFlags(flags);
+          getContentBrowserForTab(nativeTab).reloadWithFlags(flags);
         },
 
         async warmup(tabId) {
@@ -1004,9 +1084,9 @@ this.tabs = class extends ExtensionAPIPersistent {
 
         async captureTab(tabId, options) {
           let nativeTab = getTabOrActive(tabId);
-          await tabTracker.awaitTabReady(nativeTab);
+          await tabTracker.awaitTabReady(getContentTabForTab(nativeTab));
 
-          let browser = nativeTab.linkedBrowser;
+          let browser = getContentBrowserForTab(nativeTab);
           let window = browser.documentGlobal;
           let zoom = window.ZoomManager.getZoomForBrowser(browser);
 
@@ -1027,10 +1107,10 @@ this.tabs = class extends ExtensionAPIPersistent {
           ) {
             throw new ExtensionError("Missing activeTab permission");
           }
-          await tabTracker.awaitTabReady(tab.nativeTab);
+          await tabTracker.awaitTabReady(getContentTabForTab(tab.nativeTab));
 
           let zoom = window.ZoomManager.getZoomForBrowser(
-            tab.nativeTab.linkedBrowser
+            getContentBrowserForTab(tab.nativeTab)
           );
           return tab.capture(context, zoom, options);
         },
@@ -1258,7 +1338,7 @@ this.tabs = class extends ExtensionAPIPersistent {
           let nativeTab = getTabOrActive(tabId);
 
           let { ZoomManager } = nativeTab.documentGlobal;
-          let zoom = ZoomManager.getZoomForBrowser(nativeTab.linkedBrowser);
+          let zoom = ZoomManager.getZoomForBrowser(getContentBrowserForTab(nativeTab));
 
           return Promise.resolve(zoom);
         },
@@ -1270,9 +1350,9 @@ this.tabs = class extends ExtensionAPIPersistent {
 
           if (zoom === 0) {
             // A value of zero means use the default zoom factor.
-            return FullZoom.reset(nativeTab.linkedBrowser);
+            return FullZoom.reset(getContentBrowserForTab(nativeTab));
           } else if (zoom >= ZoomManager.MIN && zoom <= ZoomManager.MAX) {
-            FullZoom.setZoom(zoom, nativeTab.linkedBrowser);
+            FullZoom.setZoom(zoom, getContentBrowserForTab(nativeTab));
           } else {
             return Promise.reject({
               message: `Zoom value ${zoom} out of range (must be between ${ZoomManager.MIN} and ${ZoomManager.MAX})`,
@@ -1332,13 +1412,13 @@ this.tabs = class extends ExtensionAPIPersistent {
                 continue;
               }
               for (let nativeTab of window.gBrowser.tabs) {
-                let browser = nativeTab.linkedBrowser;
+                let browser = getContentBrowserForTab(nativeTab);
                 zoomLevels.set(browser, getZoomLevel(browser));
               }
             }
 
             let tabCreated = (eventName, event) => {
-              let browser = event.nativeTab.linkedBrowser;
+              let browser = getContentBrowserForTab(event.nativeTab);
               if (!event.isPrivate || context.privateBrowsingAllowed) {
                 zoomLevels.set(browser, getZoomLevel(browser));
               }
@@ -1370,13 +1450,18 @@ this.tabs = class extends ExtensionAPIPersistent {
               if (oldZoomFactor != newZoomFactor) {
                 zoomLevels.set(browser, newZoomFactor);
 
-                let tabId = tabTracker.getId(nativeTab);
-                fire.async({
-                  tabId,
-                  oldZoomFactor,
-                  newZoomFactor,
-                  zoomSettings: await tabsApi.tabs.getZoomSettings(tabId),
-                });
+                for (let entry of LinkedTabs.getEntries(nativeTab)) {
+                  if (!context.canAccessWindow(entry.documentGlobal)) {
+                    continue;
+                  }
+                  let tabId = tabTracker.getId(entry);
+                  fire.async({
+                    tabId,
+                    oldZoomFactor,
+                    newZoomFactor,
+                    zoomSettings: await tabsApi.tabs.getZoomSettings(tabId),
+                  });
+                }
               }
             };
 
@@ -1398,7 +1483,9 @@ this.tabs = class extends ExtensionAPIPersistent {
         print() {
           let activeTab = getTabOrActive(null);
           let { PrintUtils } = activeTab.documentGlobal;
-          PrintUtils.startPrintWindow(activeTab.linkedBrowser.browsingContext);
+          PrintUtils.startPrintWindow(
+            getContentBrowserForTab(activeTab).browsingContext
+          );
         },
 
         // Legacy API
@@ -1408,6 +1495,7 @@ this.tabs = class extends ExtensionAPIPersistent {
 
         saveAsPDF(pageSettings) {
           let activeTab = getTabOrActive(null);
+          let contentBrowser = getContentBrowserForTab(activeTab);
           let picker = Cc["@mozilla.org/filepicker;1"].createInstance(
             Ci.nsIFilePicker
           );
@@ -1420,10 +1508,10 @@ this.tabs = class extends ExtensionAPIPersistent {
             pageSettings.toFileName != ""
           ) {
             filename = pageSettings.toFileName;
-          } else if (activeTab.linkedBrowser.contentTitle != "") {
-            filename = activeTab.linkedBrowser.contentTitle;
+          } else if (contentBrowser.contentTitle != "") {
+            filename = contentBrowser.contentTitle;
           } else {
-            let url = new URL(activeTab.linkedBrowser.currentURI.spec);
+            let url = new URL(contentBrowser.currentURI.spec);
             let path = decodeURIComponent(url.pathname);
             path = path.replace(/\/$/, "");
             filename = path.split("/").pop();
@@ -1547,7 +1635,7 @@ this.tabs = class extends ExtensionAPIPersistent {
                   printSettings.footerStrRight = pageSettings.footerRight;
                 }
 
-                activeTab.linkedBrowser.browsingContext
+                getContentBrowserForTab(activeTab).browsingContext
                   .print(printSettings)
                   .then(() => resolve(retval == 0 ? "saved" : "replaced"))
                   .catch(() =>
@@ -1570,7 +1658,7 @@ this.tabs = class extends ExtensionAPIPersistent {
           }
           let nativeTab = getTabOrActive(tabId);
 
-          nativeTab.linkedBrowser.sendMessageToActor(
+          getContentBrowserForTab(nativeTab).sendMessageToActor(
             "Reader:ToggleReaderMode",
             {},
             "AboutReader"
@@ -1705,12 +1793,12 @@ this.tabs = class extends ExtensionAPIPersistent {
 
         goForward(tabId) {
           let nativeTab = getTabOrActive(tabId);
-          nativeTab.linkedBrowser.goForward(false);
+          getContentBrowserForTab(nativeTab).goForward(false);
         },
 
         goBack(tabId) {
           let nativeTab = getTabOrActive(tabId);
-          nativeTab.linkedBrowser.goBack(false);
+          getContentBrowserForTab(nativeTab).goBack(false);
         },
 
         group(options) {
@@ -1749,7 +1837,7 @@ this.tabs = class extends ExtensionAPIPersistent {
             // needed (instead of always appending), simplify this logic.
             const tabInWin = nativeTabs.find(t => t.documentGlobal === window);
             let insertBefore = tabInWin;
-            if (tabInWin?.group) {
+            if (tabInWin?.group && !tabInWin.group.noncontiguous) {
               // When any of the tabs in a split view are grouped, the whole
               // split view is grouped, so check the split view's first tab.
               const maybeFirstTab = tabInWin.splitview?.tabs[0] || tabInWin;
@@ -1777,29 +1865,33 @@ this.tabs = class extends ExtensionAPIPersistent {
               throw new ExtensionError(`No group with id: ${options.groupId}`);
             }
             unpinTabsBeforeGrouping();
-            // When moving tabs within the same window, try to maintain their
-            // relative positions.
-            const tabsBefore = [];
-            const tabsAfter = [];
-            const firstTabInGroup = group.tabs[0];
-            for (const nativeTab of nativeTabs) {
-              if (
-                nativeTab.documentGlobal === window &&
-                nativeTab._tPos < firstTabInGroup._tPos
-              ) {
-                tabsBefore.push(nativeTab);
-              } else {
-                tabsAfter.push(nativeTab);
+            if (group.noncontiguous) {
+              group.addTabs(getNativeTabsOrSplitViews(nativeTabs));
+            } else {
+              // When moving tabs within the same window, try to maintain their
+              // relative positions.
+              const tabsBefore = [];
+              const tabsAfter = [];
+              const firstTabInGroup = group.tabs[0];
+              for (const nativeTab of nativeTabs) {
+                if (
+                  nativeTab.documentGlobal === window &&
+                  nativeTab._tPos < firstTabInGroup._tPos
+                ) {
+                  tabsBefore.push(nativeTab);
+                } else {
+                  tabsAfter.push(nativeTab);
+                }
               }
-            }
-            if (tabsBefore.length) {
-              window.gBrowser.moveTabsBefore(
-                getNativeTabsOrSplitViews(tabsBefore),
-                firstTabInGroup.splitview ?? firstTabInGroup
-              );
-            }
-            if (tabsAfter.length) {
-              group.addTabs(getNativeTabsOrSplitViews(tabsAfter));
+              if (tabsBefore.length) {
+                window.gBrowser.moveTabsBefore(
+                  getNativeTabsOrSplitViews(tabsBefore),
+                  firstTabInGroup.splitview ?? firstTabInGroup
+                );
+              }
+              if (tabsAfter.length) {
+                group.addTabs(getNativeTabsOrSplitViews(tabsAfter));
+              }
             }
           }
           return getExtTabGroupIdForInternalTabGroupId(group.id);
@@ -1820,6 +1912,17 @@ this.tabs = class extends ExtensionAPIPersistent {
             // Preserve original order of ungrouped tabs.
             tabs.sort((a, b) => a._tPos - b._tPos);
             tabs = getNativeTabsOrSplitViews(tabs);
+            if (group.noncontiguous) {
+              const gBrowser = group.documentGlobal.gBrowser;
+              for (const item of tabs) {
+                if (gBrowser.isSplitViewWrapper(item)) {
+                  gBrowser.ungroupSplitView(item);
+                } else {
+                  gBrowser.ungroupTab(item);
+                }
+              }
+              continue;
+            }
             let firstTab = tabs[0];
             if (group.documentGlobal.gBrowser.isSplitViewWrapper(firstTab)) {
               firstTab = firstTab.tabs[0];

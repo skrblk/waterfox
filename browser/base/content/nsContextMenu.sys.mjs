@@ -483,7 +483,12 @@ export class nsContextMenu {
 
     let { window, document } = this;
     var inContainer = false;
-    if (this.contentData.userContextId) {
+    if (
+      this.contentData.userContextId &&
+      lazy.ContextualIdentityService.getPublicIdentityFromId(
+        this.contentData.userContextId
+      )
+    ) {
       inContainer = true;
       var item = document.getElementById("context-openlinkincontainertab");
 
@@ -1442,6 +1447,33 @@ export class nsContextMenu {
     );
   }
 
+  _resolveOpenerURI() {
+    const principalUriSpec =
+      this.principal &&
+      !this.principal.isSystemPrincipal &&
+      !this.principal.isNullPrincipal
+        ? this.principal.URI?.spec || ""
+        : "";
+    const principalOrigin =
+      this.principal &&
+      !this.principal.isSystemPrincipal &&
+      !this.principal.isNullPrincipal
+        ? this.principal.origin || ""
+        : "";
+    const browserSpec = this.browser?.currentURI?.spec || "";
+    if (/^https?:\/\/|^about:reader\?/i.test(principalUriSpec)) {
+      return principalUriSpec;
+    }
+    if (/^https?:\/\//i.test(principalOrigin)) {
+      return /^https?:\/\//i.test(browserSpec) &&
+        (browserSpec === principalOrigin ||
+          browserSpec.startsWith(`${principalOrigin}/`))
+        ? browserSpec
+        : principalOrigin;
+    }
+    return browserSpec || this.principal?.URI?.spec || undefined;
+  }
+
   _openLinkInParameters(extra) {
     let params = {
       charset: this.contentData.charSet,
@@ -1453,6 +1485,8 @@ export class nsContextMenu {
       frameID: this.contentData.frameID,
       hasValidUserGestureActivation: true,
       textDirectiveUserActivation: true,
+      fromUserChromeAction: true,
+      openerURI: this._resolveOpenerURI(),
     };
     for (let p in extra) {
       params[p] = extra[p];
@@ -1537,6 +1571,7 @@ export class nsContextMenu {
   openLinkInTab(event) {
     let params = {
       userContextId: parseInt(event.target.getAttribute("data-usercontextid")),
+      lazyTabTitle: this.linkTextStr || undefined,
       ...this._getGlobalHistoryOptions(),
     };
 
@@ -1554,11 +1589,19 @@ export class nsContextMenu {
     let userContextId = currentTab ? currentTab.userContextId : 0;
     let params = {
       userContextId,
+      openerBrowser: this.browser,
       ...this._getGlobalHistoryOptions(),
       inBackground: false,
       resolveOnNewTabCreated: browser => {
         let linkTab = win.gBrowser.getTabForBrowser(browser);
         if (linkTab && currentTab) {
+          if (
+            currentTab.group &&
+            !currentTab.group.noncontiguous &&
+            linkTab.group != currentTab.group
+          ) {
+            currentTab.group.noncontiguous = true;
+          }
           win.gBrowser.addTabSplitView([currentTab, linkTab], {
             insertBefore: currentTab,
           });

@@ -13,6 +13,7 @@ var { XPCOMUtils } = ChromeUtils.importESModule(
 const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
+  BackgroundTabDeferral: "resource:///modules/BackgroundTabDeferral.sys.mjs",
   isTrailingDotPolicyDuplicate:
     "resource://gre/modules/PoliciesHelpers.sys.mjs",
 });
@@ -29,9 +30,9 @@ const permissionExceptionsL10n = {
     window: "permissions-exceptions-etp-window2",
     description: "permissions-exceptions-manage-etp-desc",
   },
-  "waterfox-blocker": {
-    window: "permissions-exceptions-waterfox-blocker-window2",
-    description: "permissions-exceptions-manage-waterfox-blocker-desc",
+  "bg-tab-autoload": {
+    window: "permissions-exceptions-bg-tab-autoload-window",
+    description: "permissions-exceptions-bg-tab-autoload-desc",
   },
   cookie: {
     window: "permissions-exceptions-cookie-window2",
@@ -68,10 +69,19 @@ function Permission(principal, type, capability) {
 
 var gPermissionManager = {
   _type: "",
+  _isBgDeferMatrix: false,
   _isObserving: false,
   _permissions: new Map(),
   _permissionsToAdd: new Map(),
   _permissionsToDelete: new Map(),
+  _matrixRules: new Map(),
+  _matrixDirty: false,
+  _bgDeferAdvancedDetails: null,
+  _bgDeferDirection: null,
+  _bgDeferRelation: null,
+  _bgDeferScope: null,
+  _bgDeferPreviewOpener: null,
+  _bgDeferActiveReadout: null,
   _bundle: null,
   _list: null,
   _removeButton: null,
@@ -106,6 +116,9 @@ var gPermissionManager = {
     document.addEventListener("dialogaccept", () => this.onApplyChanges());
 
     this._type = params.permissionType;
+    this._isBgDeferMatrix = this._type === "bg-tab-autoload";
+    this._matrixRules = new Map();
+    this._matrixDirty = false;
     this._list = document.getElementById("permissionsBox");
     this._removeButton = document.getElementById("removePermission");
     this._removeAllButton = document.getElementById("removeAllPermissions");
@@ -137,6 +150,10 @@ var gPermissionManager = {
     this._urlField = document.getElementById("url");
     this._urlField.value = params.prefilledHost;
     this._urlField.hidden = !urlFieldVisible;
+
+    if (this._isBgDeferMatrix) {
+      this._initBgDeferMatrixUI();
+    }
 
     this._forcedHTTP = params.forcedHTTP;
 
@@ -208,8 +225,215 @@ var gPermissionManager = {
 
     this._loadPermissions();
     this.buildPermissionsList();
+    if (this._isBgDeferMatrix) {
+      this._updateBgDeferAdvancedState();
+    }
 
     this._urlField.focus();
+  },
+
+  _matrixRuleKey(rule) {
+    return `${rule.target}|${rule.scope}|${rule.direction}|${rule.relation}`;
+  },
+
+  _initBgDeferMatrixUI() {
+    if (this._bgDeferAdvancedDetails) {
+      return;
+    }
+    const HTML_NS = "http://www.w3.org/1999/xhtml";
+    const mk = (tag, attrs = {}) => {
+      const el = document.createElementNS(HTML_NS, tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        el.setAttribute(k, v);
+      }
+      return el;
+    };
+
+    const details = mk("details", {
+      id: "bgDeferAdvancedDetails",
+      style:
+        "margin: 6px 0; padding: 6px 8px; border: 1px solid var(--border-color, ThreeDShadow); border-radius: 4px;",
+    });
+    const summary = mk("summary", {
+      style: "cursor: pointer; font-weight: 600; user-select: none;",
+    });
+    summary.textContent =
+      "Advanced rules (TO / FROM, same-site / cross-site, *.domain)";
+    details.appendChild(summary);
+
+    const grid = mk("div", {
+      style:
+        "display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 8px;",
+    });
+
+    const addSelectField = (id, labelText, options) => {
+      const wrap = mk("label", {
+        style: "display: flex; flex-direction: column; gap: 2px; font-size: 0.92em;",
+      });
+      const caption = mk("span");
+      caption.textContent = labelText;
+      const select = mk("select", { id });
+      for (const [value, text] of options) {
+        const opt = mk("option", { value });
+        opt.textContent = text;
+        select.appendChild(opt);
+      }
+      wrap.appendChild(caption);
+      wrap.appendChild(select);
+      grid.appendChild(wrap);
+      return select;
+    };
+
+    this._bgDeferDirection = addSelectField("bgDeferDirection", "Direction", [
+      ["to", "Opening TO site"],
+      ["from", "Opening FROM site"],
+      ["both", "Both (TO & FROM)"],
+    ]);
+    this._bgDeferRelation = addSelectField("bgDeferRelation", "Site relation", [
+      ["any", "Any navigation"],
+      ["same-site", "Same-site only"],
+      ["cross-site", "Cross-site only"],
+    ]);
+    this._bgDeferScope = addSelectField("bgDeferScope", "Host scope", [
+      ["host", "Exact host"],
+      ["domain", "Entire domain (*.domain)"],
+    ]);
+    details.appendChild(grid);
+
+    const previewWrap = mk("div", {
+      style: "display: flex; flex-direction: column; gap: 4px; margin-top: 8px;",
+    });
+    const previewOpener = mk("input", {
+      id: "bgDeferPreviewOpener",
+      type: "text",
+      placeholder:
+        "Optional opener URL for active-match preview (e.g. https://news.example.org)",
+      style: "width: 100%; box-sizing: border-box;",
+    });
+    const readout = mk("div", {
+      id: "bgDeferActiveReadout",
+      style:
+        "font-size: 0.9em; opacity: 0.85; padding: 4px 6px; border-radius: 3px; background: color-mix(in srgb, currentColor 6%, transparent);",
+    });
+    readout.textContent = "Active: Enter a site address above to preview matching rule";
+    previewWrap.appendChild(previewOpener);
+    previewWrap.appendChild(readout);
+    details.appendChild(previewWrap);
+
+    this._bgDeferAdvancedDetails = details;
+    this._bgDeferPreviewOpener = previewOpener;
+    this._bgDeferActiveReadout = readout;
+
+    const urlRow = this._urlField?.parentElement;
+    if (urlRow?.parentElement) {
+      urlRow.parentElement.insertBefore(details, urlRow.nextSibling);
+    }
+
+    const refresh = () => this._updateBgDeferAdvancedState();
+    this._bgDeferDirection.addEventListener("change", refresh);
+    this._bgDeferRelation.addEventListener("change", refresh);
+    this._bgDeferScope.addEventListener("change", refresh);
+    this._bgDeferPreviewOpener.addEventListener("input", refresh);
+  },
+
+  _updateBgDeferAdvancedState() {
+    if (!this._isBgDeferMatrix || !this._bgDeferScope) {
+      return;
+    }
+    const btd = lazy.BackgroundTabDeferral;
+    const raw = (this._urlField?.value || "").trim();
+    const hasWildcard = raw.startsWith("*.");
+    const host = btd.normalizeHost(raw);
+    const domainTarget = host
+      ? hasWildcard
+        ? host
+        : btd.getBaseDomain(host)
+      : "";
+    const domainValid = Boolean(
+      domainTarget && btd.isValidDomainScopeTarget(domainTarget)
+    );
+
+    const hostOpt = this._bgDeferScope.querySelector('option[value="host"]');
+    const domainOpt = this._bgDeferScope.querySelector('option[value="domain"]');
+    if (hostOpt) {
+      hostOpt.textContent = host ? `Exact host (${host})` : "Exact host";
+    }
+    if (domainOpt) {
+      domainOpt.textContent = domainValid
+        ? `Entire domain (*.${domainTarget})`
+        : "Entire domain (*.domain)";
+      domainOpt.disabled = Boolean(host && !domainValid);
+      if (domainOpt.disabled && this._bgDeferScope.value === "domain") {
+        this._bgDeferScope.value = "host";
+      }
+    }
+    if (hasWildcard && domainValid) {
+      this._bgDeferScope.value = "domain";
+    }
+
+    const dir = this._bgDeferDirection?.value || "to";
+    const rel = this._bgDeferRelation?.value || "any";
+    if (this._bgDeferPreviewOpener) {
+      this._bgDeferPreviewOpener.placeholder =
+        dir === "from"
+          ? "Optional destination URL for active-match preview (e.g. https://drive.example.com)"
+          : "Optional opener URL for active-match preview (e.g. https://news.example.org)";
+    }
+
+    if (this._bgDeferActiveReadout) {
+      if (!host) {
+        this._bgDeferActiveReadout.textContent =
+          "Active: Enter a site address above to preview matching rule";
+        return;
+      }
+      const formatUrlHost = h =>
+        btd.formatHostForURL
+          ? btd.formatHostForURL(h)
+          : h.includes(":") && !h.startsWith("[")
+            ? `[${h}]`
+            : h;
+      const siteUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw)
+        ? raw
+        : `https://${formatUrlHost(host)}/`;
+      const rawOpener = (this._bgDeferPreviewOpener?.value || "").trim();
+      const counterpartHost = btd.normalizeHost(rawOpener);
+      const counterpartUrl = counterpartHost
+        ? /^[a-z][a-z0-9+.-]*:\/\//i.test(rawOpener)
+          ? rawOpener
+          : `https://${formatUrlHost(counterpartHost)}/`
+        : null;
+
+      let previewTargetUrl;
+      let previewOpenerUrl;
+      const crossSiteSynthetic = host.endsWith(".invalid")
+        ? "https://preview-peer.example/"
+        : "https://preview-peer.invalid/";
+      if (dir === "from") {
+        previewOpenerUrl = siteUrl;
+        previewTargetUrl =
+          counterpartUrl ||
+          (rel === "same-site" ? siteUrl : crossSiteSynthetic);
+      } else {
+        previewTargetUrl = siteUrl;
+        previewOpenerUrl =
+          counterpartUrl ||
+          (rel === "same-site"
+            ? siteUrl
+            : rel === "cross-site"
+              ? crossSiteSynthetic
+              : null);
+      }
+
+      const decision = btd.explainDeferralDecision(
+        previewTargetUrl,
+        previewOpenerUrl,
+        {
+          rulesOverride: [...this._matrixRules.values()],
+          permsOverride: [...this._permissions.values()],
+        }
+      );
+      this._bgDeferActiveReadout.textContent = `Active: ${decision.summary}`;
+    }
   },
 
   addCommandListeners() {
@@ -405,6 +629,61 @@ var gPermissionManager = {
   addPermission(capability) {
     let textbox = document.getElementById("url");
     let input_url = textbox.value.trim(); // trim any leading and trailing space
+    if (this._isBgDeferMatrix) {
+      const useMatrix =
+        this._bgDeferAdvancedDetails?.open ||
+        input_url.startsWith("*.") ||
+        (this._bgDeferDirection && this._bgDeferDirection.value !== "to") ||
+        (this._bgDeferRelation && this._bgDeferRelation.value !== "any") ||
+        (this._bgDeferScope && this._bgDeferScope.value === "domain");
+      if (useMatrix) {
+        const btd = lazy.BackgroundTabDeferral;
+        const hasWildcard = input_url.startsWith("*.");
+        const host = btd.normalizeHost(input_url);
+        const scope = hasWildcard
+          ? btd.SCOPE_DOMAIN
+          : this._bgDeferScope?.value || btd.SCOPE_HOST;
+        const target =
+          scope === btd.SCOPE_DOMAIN
+            ? hasWildcard
+              ? host
+              : btd.getBaseDomain(host)
+            : host;
+        const direction = this._bgDeferDirection?.value || btd.DIR_TO;
+        const relation = this._bgDeferRelation?.value || btd.REL_ANY;
+        const action =
+          capability == Ci.nsIPermissionManager.DENY_ACTION
+            ? btd.ACTION_DEFER
+            : btd.ACTION_EAGER;
+        const normalized = btd.normalizeRule({
+          target,
+          scope,
+          direction,
+          relation,
+          action,
+        });
+        if (!normalized) {
+          document.l10n
+            .formatValues([
+              { id: "permissions-invalid-uri-title" },
+              { id: "permissions-invalid-uri-label" },
+            ])
+            .then(([title, message]) => {
+              Services.prompt.alert(window, title, message);
+            });
+          return;
+        }
+        this._matrixRules.set(this._matrixRuleKey(normalized), normalized);
+        this._matrixDirty = true;
+        this.buildPermissionsList();
+        textbox.value = "";
+        textbox.focus();
+        this.onHostInput(textbox);
+        this._setRemoveButtonState();
+        this._updateBgDeferAdvancedState();
+        return;
+      }
+    }
     let principals = [];
     try {
       // The origin accessor on the principal object will throw if the
@@ -459,13 +738,7 @@ var gPermissionManager = {
         });
       return;
     }
-    // In case of an ETP or Waterfox blocker exception we compute the
-    // contentBlockingAllowList principal to align with the allow list behavior
-    // triggered by the protections panel.
-    if (
-      this._type == "trackingprotection" ||
-      this._type == "waterfox-blocker"
-    ) {
+    if (this._type == "trackingprotection") {
       principals = principals.map(
         lazy.contentBlockingAllowList.computeContentBlockingAllowListPrincipal
       );
@@ -512,6 +785,54 @@ var gPermissionManager = {
     for (let nextPermission of Services.perms.all) {
       this._addPermissionToList(nextPermission);
     }
+    if (this._isBgDeferMatrix) {
+      this._matrixRules.clear();
+      for (const rule of lazy.BackgroundTabDeferral.getMatrixRules()) {
+        this._matrixRules.set(this._matrixRuleKey(rule), rule);
+      }
+    }
+  },
+
+  _createMatrixRuleListItem(rule) {
+    const key = this._matrixRuleKey(rule);
+    const richlistitem = document.createXULElement("richlistitem");
+    richlistitem.setAttribute("origin", `matrix:${key}`);
+    richlistitem.setAttribute("data-matrix-key", key);
+    const row = document.createXULElement("hbox");
+    row.setAttribute("style", "flex: 1");
+
+    let hbox = document.createXULElement("hbox");
+    const website = document.createXULElement("label");
+    website.setAttribute("class", "website-name-value");
+    website.setAttribute(
+      "value",
+      lazy.BackgroundTabDeferral.formatRuleLabel(rule)
+    );
+    hbox.setAttribute("class", "website-name");
+    hbox.setAttribute("style", "flex: 3 3; width: 0");
+    hbox.appendChild(website);
+    row.appendChild(hbox);
+
+    if (!this._hideStatusColumn) {
+      hbox = document.createXULElement("hbox");
+      const capability = document.createXULElement("label");
+      capability.setAttribute("class", "website-capability-value");
+      document.l10n.setAttributes(
+        capability,
+        this._getCapabilityL10nId(
+          rule.action === lazy.BackgroundTabDeferral.ACTION_DEFER
+            ? Ci.nsIPermissionManager.DENY_ACTION
+            : Ci.nsIPermissionManager.ALLOW_ACTION
+        )
+      );
+      hbox.setAttribute("class", "website-name");
+      hbox.setAttribute("style", "flex: 1; width: 0");
+      hbox.appendChild(capability);
+      row.appendChild(hbox);
+    }
+
+    richlistitem.appendChild(row);
+    return richlistitem;
   },
 
   _createPermissionListItem(permission) {
@@ -604,6 +925,9 @@ var gPermissionManager = {
       this._btnDisableETP.hidden || !siteField.value;
     this._btnAllow.disabled = this._btnAllow.hidden || !siteField.value;
     this._btnAdd.disabled = this._btnAdd.hidden || !siteField.value;
+    if (this._isBgDeferMatrix) {
+      this._updateBgDeferAdvancedState();
+    }
   },
 
   _setRemoveButtonState() {
@@ -616,9 +940,8 @@ var gPermissionManager = {
     let disabledByPolicy = false;
     if (Services.policies.status === Services.policies.ACTIVE && hasSelection) {
       let origin = this._list.selectedItem.getAttribute("origin");
-      disabledByPolicy = this._permissionDisabledByPolicy(
-        this._permissions.get(origin)
-      );
+      let perm = this._permissions.get(origin);
+      disabledByPolicy = perm ? this._permissionDisabledByPolicy(perm) : false;
     }
 
     this._removeButton.disabled = !hasSelection || disabledByPolicy;
@@ -632,6 +955,15 @@ var gPermissionManager = {
 
   onPermissionDelete() {
     let richlistitem = this._list.selectedItem;
+    let matrixKey = richlistitem?.getAttribute("data-matrix-key");
+    if (this._isBgDeferMatrix && matrixKey) {
+      this._matrixRules.delete(matrixKey);
+      this._matrixDirty = true;
+      richlistitem.remove();
+      this._setRemoveButtonState();
+      this._updateBgDeferAdvancedState();
+      return;
+    }
     let origin = richlistitem.getAttribute("origin");
     let permission = this._permissions.get(origin);
     if (this._permissionDisabledByPolicy(permission)) {
@@ -641,6 +973,9 @@ var gPermissionManager = {
     this._removePermission(permission);
 
     this._setRemoveButtonState();
+    if (this._isBgDeferMatrix) {
+      this._updateBgDeferAdvancedState();
+    }
   },
 
   onAllPermissionsDelete() {
@@ -649,6 +984,16 @@ var gPermissionManager = {
         continue;
       }
       this._removePermission(permission);
+    }
+    if (this._isBgDeferMatrix && this._matrixRules.size) {
+      this._matrixRules.clear();
+      this._matrixDirty = true;
+      for (const item of this._list.querySelectorAll(
+        "richlistitem[data-matrix-key]"
+      )) {
+        item.remove();
+      }
+      this._updateBgDeferAdvancedState();
     }
 
     this._setRemoveButtonState();
@@ -685,6 +1030,12 @@ var gPermissionManager = {
         Services.perms.addFromPrincipal(p.principal, p.type, p.capability);
       }
     }
+    if (this._isBgDeferMatrix && this._matrixDirty) {
+      lazy.BackgroundTabDeferral.replaceMatrixRules([
+        ...this._matrixRules.values(),
+      ]);
+      this._matrixDirty = false;
+    }
   },
 
   buildPermissionsList(sortCol) {
@@ -700,6 +1051,11 @@ var gPermissionManager = {
     for (let permission of permissions) {
       let richlistitem = this._createPermissionListItem(permission);
       frag.appendChild(richlistitem);
+    }
+    if (this._isBgDeferMatrix) {
+      for (const rule of this._matrixRules.values()) {
+        frag.appendChild(this._createMatrixRuleListItem(rule));
+      }
     }
 
     // Sort permissions.

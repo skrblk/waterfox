@@ -3,6 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 ChromeUtils.defineESModuleGetters(this, {
+  BackgroundTabDeferral: "resource:///modules/BackgroundTabDeferral.sys.mjs",
   PermissionUI: "resource:///modules/PermissionUI.sys.mjs",
 });
 
@@ -192,7 +193,11 @@ var gPermissionPanel = {
     let permissions = SitePermissions.getAllForBrowser(
       gBrowser.selectedBrowser
     );
+    let sawBgTabAutoload = false;
     for (let permission of permissions) {
+      if (permission.id == "bg-tab-autoload") {
+        sawBgTabAutoload = true;
+      }
       // Don't show persisted PROMPT permissions (unless a pref says to).
       // These would appear as "Always Ask ✖" which have utility, but might confuse
       if (
@@ -212,6 +217,44 @@ var gPermissionPanel = {
           icon.setAttribute("showing", "true");
         }
       }
+    }
+
+    if (!sawBgTabAutoload && typeof BackgroundTabDeferral !== "undefined") {
+      try {
+        const isPrivate = PrivateBrowsingUtils.isWindowPrivate(window);
+        const siteRule = BackgroundTabDeferral.getSiteRule(
+          gBrowser.selectedBrowser.contentPrincipal,
+          { privateBrowsingId: isPrivate ? 1 : 0 }
+        );
+        const normHost = BackgroundTabDeferral.normalizeHost(siteRule.host);
+        const siteMatrixRules = siteRule.supported
+          ? BackgroundTabDeferral.getMatrixRules({
+              includePrivate: isPrivate,
+            }).filter(
+              r =>
+                r.target === normHost ||
+                (siteRule.baseDomain && r.target === siteRule.baseDomain)
+            )
+          : [];
+        const hasMatrixForSite =
+          siteRule.supported &&
+          (siteRule.explicitState !== BackgroundTabDeferral.STATE_DEFAULT ||
+            siteMatrixRules.length > 0);
+        if (hasMatrixForSite) {
+          hasPermissions = true;
+          if (
+            siteRule.effectiveState == SitePermissions.BLOCK ||
+            siteMatrixRules.some(
+              r => r.action === BackgroundTabDeferral.ACTION_DEFER
+            )
+          ) {
+            let icon = permissionAnchors["bg-tab-autoload"];
+            if (icon) {
+              icon.setAttribute("showing", "true");
+            }
+          }
+        }
+      } catch {}
     }
 
     // Show blocked popup icon in the identity-box if popups or a
@@ -458,6 +501,39 @@ var gPermissionPanel = {
     let permissions = SitePermissions.getAllPermissionDetailsForBrowser(
       this.browser
     );
+    if (
+      typeof BackgroundTabDeferral !== "undefined" &&
+      !permissions.some(p => p.id === "bg-tab-autoload")
+    ) {
+      try {
+        const isPrivate = PrivateBrowsingUtils.isWindowPrivate(window);
+        const siteRule = BackgroundTabDeferral.getSiteRule(
+          this.browser.contentPrincipal,
+          { privateBrowsingId: isPrivate ? 1 : 0 }
+        );
+        const normHost = BackgroundTabDeferral.normalizeHost(siteRule.host);
+        const hasMatrixForSite =
+          siteRule.supported &&
+          (siteRule.explicitState !== BackgroundTabDeferral.STATE_DEFAULT ||
+            BackgroundTabDeferral.getMatrixRules({
+              includePrivate: isPrivate,
+            }).some(
+              r =>
+                r.target === normHost ||
+                (siteRule.baseDomain && r.target === siteRule.baseDomain)
+            ));
+        if (hasMatrixForSite) {
+          permissions.push({
+            id: "bg-tab-autoload",
+            state: siteRule.effectiveState,
+            scope:
+              siteRule.scope === "session"
+                ? SitePermissions.SCOPE_SESSION
+                : SitePermissions.SCOPE_PERSISTENT,
+          });
+        }
+      } catch {}
+    }
 
     // Don't display origin-keyed 3rdPartyStorage permissions that are covered by
     // site-keyed 3rdPartyFrameStorage permissions.
@@ -738,7 +814,8 @@ var gPermissionPanel = {
 
     if (
       (idNoSuffix == "popup" && !isPolicyPermission) ||
-      idNoSuffix == "autoplay-media"
+      idNoSuffix == "autoplay-media" ||
+      (idNoSuffix == "bg-tab-autoload" && !isPolicyPermission)
     ) {
       let menulist = document.createXULElement("menulist");
       let menupopup = document.createXULElement("menupopup");
@@ -755,43 +832,101 @@ var gPermissionPanel = {
         menulist.setAttribute("disabled", "true");
       }
 
-      for (let state of SitePermissions.getAvailableStates(idNoSuffix)) {
-        let menuitem = document.createXULElement("menuitem");
-        // We need to correctly display the default/unknown state, which has its
-        // own integer value (0) but represents one of the other states.
-        if (state == SitePermissions.getDefault(idNoSuffix)) {
-          menuitem.setAttribute("value", "0");
-        } else {
-          menuitem.setAttribute("value", state);
+      if (idNoSuffix == "bg-tab-autoload") {
+        let defaultState = SitePermissions.getDefault(idNoSuffix);
+        let defaultLabel = SitePermissions.getMultichoiceStateLabel(
+          idNoSuffix,
+          defaultState
+        );
+        let defaultItem = document.createXULElement("menuitem");
+        defaultItem.setAttribute("value", "0");
+        defaultItem.setAttribute("label", `Default (${defaultLabel})`);
+        menupopup.appendChild(defaultItem);
+
+        for (let state of SitePermissions.getAvailableStates(idNoSuffix)) {
+          let menuitem = document.createXULElement("menuitem");
+          menuitem.setAttribute("value", String(state));
+          menuitem.setAttribute(
+            "label",
+            SitePermissions.getMultichoiceStateLabel(idNoSuffix, state)
+          );
+          menupopup.appendChild(menuitem);
         }
 
-        menuitem.setAttribute(
-          "label",
-          SitePermissions.getMultichoiceStateLabel(idNoSuffix, state)
-        );
-        menupopup.appendChild(menuitem);
-      }
+        menulist.appendChild(menupopup);
 
-      menulist.appendChild(menupopup);
+        const isPrivate = PrivateBrowsingUtils.isWindowPrivate(window);
+        const targetPrincipal =
+          this.browser?.contentPrincipal || gBrowser.contentPrincipal;
+        const siteRule = BackgroundTabDeferral.getSiteRule(targetPrincipal, {
+          privateBrowsingId: isPrivate ? 1 : 0,
+        });
+        menulist.value = String(siteRule.exactState);
 
-      if (permission.state == SitePermissions.getDefault(idNoSuffix)) {
-        menulist.value = "0";
+        menulist.addEventListener("command", () => {
+          let chosen = Number(menulist.selectedItem.value);
+          const currentPrincipal =
+            this.browser?.contentPrincipal || gBrowser.contentPrincipal;
+          const pb = PrivateBrowsingUtils.isWindowPrivate(window);
+          if (chosen === SitePermissions.UNKNOWN) {
+            BackgroundTabDeferral.clearMatrixRulesForSite(currentPrincipal, {
+              isPrivate: pb,
+              includeBaseDomain: true,
+            });
+          }
+          BackgroundTabDeferral.setSiteRule(currentPrincipal, chosen, {
+            isPrivate: pb,
+          });
+          this.refreshPermissionIcons();
+        });
       } else {
-        menulist.value = permission.state;
-      }
+        for (let state of SitePermissions.getAvailableStates(idNoSuffix)) {
+          let menuitem = document.createXULElement("menuitem");
+          // We need to correctly display the default/unknown state, which has its
+          // own integer value (0) but represents one of the other states.
+          if (state == SitePermissions.getDefault(idNoSuffix)) {
+            menuitem.setAttribute("value", "0");
+          } else {
+            menuitem.setAttribute("value", state);
+          }
 
-      // Avoiding listening to the "select" event on purpose. See Bug 1404262.
-      menulist.addEventListener("command", () => {
-        SitePermissions.setForPrincipal(
-          gBrowser.contentPrincipal,
-          permission.id,
-          menulist.selectedItem.value
-        );
-      });
+          menuitem.setAttribute(
+            "label",
+            SitePermissions.getMultichoiceStateLabel(idNoSuffix, state)
+          );
+          menupopup.appendChild(menuitem);
+        }
+
+        menulist.appendChild(menupopup);
+
+        if (permission.state == SitePermissions.getDefault(idNoSuffix)) {
+          menulist.value = "0";
+        } else {
+          menulist.value = permission.state;
+        }
+
+        // Avoiding listening to the "select" event on purpose. See Bug 1404262.
+        menulist.addEventListener("command", () => {
+          SitePermissions.setForPrincipal(
+            gBrowser.contentPrincipal,
+            permission.id,
+            menulist.selectedItem.value
+          );
+        });
+      }
 
       container.appendChild(img);
       container.appendChild(nameLabel);
       container.appendChild(menulist);
+      if (idNoSuffix == "bg-tab-autoload" && permClearButton) {
+        let button = this._createPermissionClearButton({
+          permission,
+          container: block,
+          idNoSuffix,
+          clearCallback,
+        });
+        container.appendChild(button);
+      }
       container.setAttribute("aria-labelledby", nameLabelId);
       block.appendChild(container);
 
@@ -954,11 +1089,30 @@ var gPermissionPanel = {
         }
       }
 
+      if (
+        idNoSuffix === "bg-tab-autoload" &&
+        typeof BackgroundTabDeferral !== "undefined"
+      ) {
+        const isPrivate = PrivateBrowsingUtils.isWindowPrivate(window);
+        BackgroundTabDeferral.clearMatrixRulesForSite(contentPrincipal, {
+          isPrivate,
+          includeBaseDomain: true,
+        });
+        BackgroundTabDeferral.setSiteRule(
+          contentPrincipal,
+          BackgroundTabDeferral.STATE_DEFAULT,
+          { isPrivate }
+        );
+      }
+
       SitePermissions.removeFromPrincipal(
         contentPrincipal,
         permission.id,
         browser
       );
+      if (idNoSuffix === "bg-tab-autoload") {
+        this.refreshPermissionIcons();
+      }
 
       // Record telemetry for notification permission revocation via toolbar
       if (idNoSuffix === "desktop-notification") {
