@@ -106,13 +106,19 @@ export var WebNavigationManager = {
       // The observed notification is coming from privileged JavaScript components running
       // in the main process (e.g. when a new tab or window is opened using the context menu
       // or Ctrl/Shift + click on a link).
-      const { createdTabBrowser, url, sourceFrameID, sourceTabBrowser } =
-        subject.wrappedJSObject;
+      const {
+        createdTabBrowser,
+        url,
+        sourceFrameID,
+        sourceTabBrowser,
+        fromUserChromeAction,
+      } = subject.wrappedJSObject;
 
       this.fire("onCreatedNavigationTarget", createdTabBrowser, null, {
         sourceTabBrowser,
         sourceFrameId: sourceFrameID,
         url,
+        fromUserChromeAction: Boolean(fromUserChromeAction),
       });
     }
   },
@@ -264,16 +270,22 @@ export var WebNavigationManager = {
   },
 
   onCreatedNavigationTarget(bc, sourceBC, url) {
+    let browser = getBrowser(bc);
+    let fromUserChromeAction = false;
+    if (browser && browser._wfTrustedUserOpenUntil) {
+      fromUserChromeAction = Date.now() <= browser._wfTrustedUserOpenUntil;
+      delete browser._wfTrustedUserOpenUntil;
+    }
+
     if (!this.listeners.size) {
       return;
     }
-
-    let browser = getBrowser(bc);
 
     this.fire("onCreatedNavigationTarget", browser, null, {
       sourceTabBrowser: getBrowser(sourceBC),
       sourceFrameId: lazy.WebNavigationFrames.getFrameId(sourceBC),
       url,
+      fromUserChromeAction,
     });
   },
 

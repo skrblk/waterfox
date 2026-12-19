@@ -115,6 +115,22 @@ this.webNavigation = class extends ExtensionAPIPersistent {
         if (!data.browser) {
           return;
         }
+        const isTrustedUserOpen = Boolean(
+          data.fromUserChromeAction ||
+            (data.browser._wfTrustedUserOpenUntil &&
+              Date.now() <= data.browser._wfTrustedUserOpenUntil)
+        );
+        if (
+          event == "onCreatedNavigationTarget" &&
+          isTrustedUserOpen &&
+          extension.id == "uBlock0@raymondhill.net" &&
+          Services.prefs.getBoolPref(
+            "browser.tabs.protectUserOpensFromUboNoPopups",
+            true
+          )
+        ) {
+          return;
+        }
         if (
           !extension.privateBrowsingAllowed &&
           PrivateBrowsingUtils.isBrowserPrivate(data.browser)
