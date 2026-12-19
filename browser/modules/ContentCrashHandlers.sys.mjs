@@ -303,7 +303,9 @@ export var TabCrashHandler = {
       remoteType: lazy.E10SUtils.NOT_REMOTE,
     });
 
-    lazy.SessionStore.reviveCrashedTab(tab);
+    lazy.SessionStore.reviveCrashedTab(tab, {
+      preserveCrashedState: !restartRequired,
+    });
   },
 
   /**
@@ -538,19 +540,55 @@ export var TabCrashHandler = {
    * @param browser (<xul:browser>)
    *        The browser that has recently crashed.
    */
-  sendToTabCrashedPage(browser) {
-    let title = browser.contentTitle;
-    let uri = browser.currentURI;
+  sendToTabCrashedPage(browser, { title, uri } = {}) {
     let gBrowser = browser.getTabBrowser();
     let tab = gBrowser.getTabForBrowser(browser);
+    let fallbackInfo = null;
+    let getFallbackInfo = () => {
+      if (!fallbackInfo && tab) {
+        fallbackInfo =
+          lazy.SessionStore.getCrashedTabDisplayInfo?.(tab) || {};
+      }
+      return fallbackInfo || {};
+    };
+
+    let crashedTitle = title ?? browser.contentTitle;
+    if (!crashedTitle) {
+      crashedTitle = getFallbackInfo().title || "";
+    }
+
+    let crashedURI = uri ?? browser.currentURI;
+    if (
+      !crashedURI ||
+      (typeof crashedURI != "string" && crashedURI.spec == "about:blank") ||
+      crashedURI == "about:blank"
+    ) {
+      let fallbackURL = getFallbackInfo().url;
+      if (fallbackURL) {
+        crashedURI = fallbackURL;
+      }
+    }
+    if (typeof crashedURI == "string") {
+      try {
+        crashedURI = Services.io.newURI(crashedURI);
+      } catch {
+        crashedURI = browser.currentURI;
+      }
+    }
+
     // The tab crashed page is non-remote by default.
     gBrowser.updateBrowserRemoteness(browser, {
       remoteType: lazy.E10SUtils.NOT_REMOTE,
     });
 
-    browser.setAttribute("crashedPageTitle", title);
-    browser.docShell.displayLoadError(Cr.NS_ERROR_CONTENT_CRASHED, uri, null);
+    browser.setAttribute("crashedPageTitle", crashedTitle);
+    browser.docShell.displayLoadError(
+      Cr.NS_ERROR_CONTENT_CRASHED,
+      crashedURI,
+      null
+    );
     browser.removeAttribute("crashedPageTitle");
+    tab.removeAttribute("pending");
     tab.setAttribute("crashed", true);
   },
 

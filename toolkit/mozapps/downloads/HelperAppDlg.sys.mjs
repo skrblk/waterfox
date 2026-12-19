@@ -9,6 +9,7 @@ import { BrowserUtils } from "resource://gre/modules/BrowserUtils.sys.mjs";
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
+  DownloadPaths: "resource://gre/modules/DownloadPaths.sys.mjs",
   EnableDelayHelper: "resource://gre/modules/PromptUtils.sys.mjs",
 });
 
@@ -47,6 +48,112 @@ function isUsableDirectory(aDirectory) {
   return (
     aDirectory.exists() && aDirectory.isDirectory() && aDirectory.isWritable()
   );
+}
+
+/**
+ * Resolves a private user-owned directory inside OS TmpD for viewing files
+ * internally from the "Always ask" dialog without saving copies into Downloads.
+ * Mirrors GetOsTmpDownloadDirectory() in nsExternalHelperAppService.cpp.
+ */
+function getInternalViewTempDirectory() {
+  let tmpDir = Services.dirsvc.get("TmpD", Ci.nsIFile);
+  if (AppConstants.platform == "win") {
+    return tmpDir;
+  }
+  if (
+    !tmpDir.isSymlink() &&
+    tmpDir.isDirectory() &&
+    (tmpDir.permissions & 0o1777) == 0o700 &&
+    tmpDir.isWritable()
+  ) {
+    return tmpDir;
+  }
+  let user = (
+    Services.env?.get?.("USERNAME") ||
+    Services.env?.get?.("USER") ||
+    Services.env?.get?.("LOGNAME") ||
+    "mozillaUser"
+  ).replace(/[/\\:\0]/g, "_");
+  let baseName = `mozilla_${user}`;
+  for (let counter = 0; counter < 1000; counter++) {
+    let candidate = tmpDir.clone();
+    candidate.append(`${baseName}${counter}`);
+    if (candidate.exists()) {
+      if (
+        !candidate.isSymlink() &&
+        candidate.isDirectory() &&
+        (candidate.permissions & 0o777) == 0o700 &&
+        candidate.isWritable()
+      ) {
+        return candidate;
+      }
+      continue;
+    }
+    try {
+      candidate.create(Ci.nsIFile.DIRECTORY_TYPE, 0o700);
+      return candidate;
+    } catch (ex) {
+      if (ex?.result == Cr.NS_ERROR_FILE_ALREADY_EXISTS) {
+        continue;
+      }
+      throw ex;
+    }
+  }
+  return null;
+}
+
+/**
+ * Builds an unsaved target nsIFile inside the OS temp directory for
+ * nsIHelperAppLauncher.setDownloadToLaunch(true, target), letting C++
+ * CreateUnique(0600) atomically allocate the final unique path.
+ */
+function buildInternalViewTempTarget(launcher) {
+  let dir = getInternalViewTempDirectory();
+  if (!dir) {
+    return null;
+  }
+  let rawName = launcher.suggestedFileName || "";
+  let sanitized = lazy.DownloadPaths.sanitize(rawName, {
+    compressWhitespaces: false,
+    allowInvalidFilenames: false,
+  });
+  // Strip any stray path separators defensively.
+  sanitized = sanitized.replace(/[/\\]/g, "_").trim();
+  let ext = "";
+  try {
+    ext = launcher.MIMEInfo?.primaryExtension || "";
+  } catch {}
+  ext = ext.replace(/[^a-zA-Z0-9_-]/g, "");
+  if (!sanitized || sanitized == "." || sanitized == "..") {
+    sanitized = ext ? `document.${ext}` : "document";
+  } else if (ext && !sanitized.includes(".")) {
+    sanitized = `${sanitized}.${ext}`;
+  }
+  let target = dir.clone();
+  target.append(sanitized);
+  return target;
+}
+
+function snapshotLauncherRealTempPath(launcher) {
+  try {
+    const tf = launcher?.targetFile;
+    if (!tf?.path) {
+      return "";
+    }
+    const parent = tf.parent;
+    if (parent?.isSymlink?.() && parent.target) {
+      const base = parent.target.startsWith("/")
+        ? parent.target.replace(/\/+$/, "")
+        : `${(parent.parent?.path || "").replace(/\/+$/, "")}/${parent.target}`;
+      const leaf = tf.leafName || PathUtils.filename(tf.path);
+      if (base && leaf) {
+        return `${base}/${leaf}`;
+      }
+    }
+    return tf.path;
+  } catch {
+    return "";
+  }
 }
 
 let gDownloadSavePickerQueues = new WeakMap();
@@ -188,6 +295,7 @@ export class nsUnknownContentTypeDialog {
     this.mLauncher = aLauncher;
     this.mContext = aContext;
     this.mReason = aReason;
+    this._initialTempFilePath = snapshotLauncherRealTempPath(aLauncher);
 
     // Cache some information in case this context goes away:
     try {
@@ -997,8 +1105,11 @@ export class nsUnknownContentTypeDialog {
 
   updateOKButton() {
     var ok = false;
-    if (this.dialogElement("save").selected) {
-      // This is always OK.
+    if (
+      this.dialogElement("save").selected ||
+      this.dialogElement("handleInternally")?.selected
+    ) {
+      // Saving or viewing internally in Waterfox requires no external helper app.
       ok = true;
     } else if (this.dialogElement("open").selected) {
       switch (this.dialogElement("openHandler").selectedIndex) {
@@ -1180,7 +1291,25 @@ export class nsUnknownContentTypeDialog {
         if (uri instanceof Ci.nsIFileURL) {
           this.mLauncher.launchLocalFile();
         } else {
-          this.mLauncher.setDownloadToLaunch(this.handleInternally, null);
+          let internalTempTarget = null;
+          if (
+            this.handleInternally &&
+            Services.prefs.getBoolPref(
+              "browser.download.alwaysAskOpenInternallyInTmp",
+              true
+            )
+          ) {
+            try {
+              internalTempTarget = buildInternalViewTempTarget(this.mLauncher);
+            } catch (ex) {
+              console.error(ex);
+              internalTempTarget = null;
+            }
+          }
+          this.mLauncher.setDownloadToLaunch(
+            this.handleInternally,
+            internalTempTarget
+          );
         }
       }
 
@@ -1211,6 +1340,18 @@ export class nsUnknownContentTypeDialog {
       this.mLauncher.cancel(Cr.NS_BINDING_ABORTED);
     } catch (e) {
       console.error(e);
+    }
+
+    // If C++ pre-staged mTempFile through a symlinked download directory before
+    // midnight rollover, mLauncher.cancel() may miss the Day-1 `.part` file.
+    if (this._initialTempFilePath) {
+      try {
+        const leftover = new FileUtils.File(this._initialTempFilePath);
+        if (leftover.exists()) {
+          leftover.remove(false);
+        }
+      } catch {}
+      this._initialTempFilePath = "";
     }
 
     this.onUnload();
