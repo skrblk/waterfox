@@ -423,7 +423,14 @@ export const TreeTabsService = {
     if (!child || !parent || child === parent) {
       return false;
     }
-    if (parent.pinned || child.pinned) {
+    if (
+      parent.pinned ||
+      child.pinned ||
+      parent.closing ||
+      child.closing ||
+      parent.isConnected === false ||
+      child.isConnected === false
+    ) {
       return false;
     }
     const { state, window } = this._getStateForTab(child, { create: true });

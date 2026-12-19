@@ -797,15 +797,23 @@ export const TreeTabsStore = {
       return;
     }
     const force = options.force === true;
+    const closing = options.closing === true;
     const window = this._getWindowForTab(tab);
+    const hasLiveTreeLinks =
+      closing &&
+      Boolean(
+        lazy.TreeTabsService.getParent(tab) ||
+          lazy.TreeTabsService.getChildren(tab).length
+      );
     if (
       this._sessionRestoringWindows.has(window) ||
-      this._pendingWindowRestores.has(window) ||
-      (!force && this._restoringWindows.has(window))
+      (!hasLiveTreeLinks && this._pendingWindowRestores.has(window)) ||
+      (!force && !closing && this._restoringWindows.has(window))
     ) {
       return;
     }
 
+    this._getTabGuid(tab, { create: true });
     const ancestors = lazy.TreeTabsService.getAncestors(tab)
       .map(ancestor => this._toReference(ancestor))
       .filter(Boolean);
@@ -821,7 +829,7 @@ export const TreeTabsStore = {
       specialStates.push("sticky");
     }
 
-    const { insertBefore, insertAfter } = this._getSiblingHints(
+    const { insertBefore, insertAfter, siblingIndex } = this._getSiblingHints(
       tab,
       options.siblingHints
     );
@@ -831,6 +839,11 @@ export const TreeTabsStore = {
     this._writeTabJSON(tab, "special-tab-states", specialStates);
     this._writeTabJSON(tab, "insert-before", insertBefore);
     this._writeTabJSON(tab, "insert-after", insertAfter);
+    if (Number.isInteger(siblingIndex) && siblingIndex >= 0) {
+      this._writeTabJSON(tab, "sibling-index", siblingIndex);
+    } else {
+      this._deleteTabJSON(tab, "sibling-index");
+    }
     const tabColor = lazy.TreeTabsService.getTabColor(tab);
     if (tabColor) {
       this._writeTabJSON(tab, "tab-color", tabColor);
@@ -893,6 +906,7 @@ export const TreeTabsStore = {
       tab,
       "special-tab-states"
     );
+    const rawSiblingIndex = this._readTabJSON(tab, "sibling-index");
     const state = {
       ancestors: parseJSON(rawAncestors) || [],
       // Distinguishes "saved as a root" from "no tree data at all".
@@ -900,6 +914,10 @@ export const TreeTabsStore = {
       children: this._readTabJSON(tab, "children") || [],
       insertBefore: this._readTabJSON(tab, "insert-before"),
       insertAfter: this._readTabJSON(tab, "insert-after"),
+      siblingIndex:
+        Number.isInteger(rawSiblingIndex) && rawSiblingIndex >= 0
+          ? rawSiblingIndex
+          : null,
       specialStates: parseJSON(rawSpecialStates) || [],
       hasSpecialStateData: rawSpecialStates != null,
       tabColor: this._readTabJSON(tab, "tab-color") || null,
@@ -948,7 +966,7 @@ export const TreeTabsStore = {
   },
 
   onTabRestoring(tab) {
-    if (!tab) {
+    if (!tab || this._treeRestoredTabs.has(tab)) {
       return;
     }
     const window = this._getWindowForTab(tab);
@@ -1021,7 +1039,225 @@ export const TreeTabsStore = {
     return true;
   },
 
-  onTabRestored(tab, { structureEntries = null } = {}) {
+  resolveUndoCloseInsertIndex(window, closedState, fallbackIndex) {
+    if (
+      !this._isEnabled() ||
+      !window?.gBrowser?.tabs ||
+      !closedState ||
+      closedState.pinned
+    ) {
+      return fallbackIndex;
+    }
+    const extData = closedState.extData;
+    if (!extData) {
+      return fallbackIndex;
+    }
+    const state = this._getWindowState(window);
+    const rawAncestors =
+      extData["treeTabs:ancestors"] ??
+      extData["extension:sidebar@waterfox.net:ancestors"] ??
+      null;
+    const ancestors = parseJSON(rawAncestors);
+    const insertBeforeRef = parseJSON(
+      extData["treeTabs:insert-before"] ??
+        extData["extension:sidebar@waterfox.net:insert-before"] ??
+        null
+    );
+    const insertAfterRef = parseJSON(
+      extData["treeTabs:insert-after"] ??
+        extData["extension:sidebar@waterfox.net:insert-after"] ??
+        null
+    );
+    const childrenRefs = parseJSON(
+      extData["treeTabs:children"] ??
+        extData["extension:sidebar@waterfox.net:children"] ??
+        null
+    );
+    const rawSiblingIndex = parseJSON(
+      extData["treeTabs:sibling-index"] ?? null
+    );
+    const siblingIndex =
+      Number.isInteger(rawSiblingIndex) && rawSiblingIndex >= 0
+        ? rawSiblingIndex
+        : null;
+
+    let resolvedParent = null;
+    if (Array.isArray(ancestors) && ancestors.length) {
+      for (const candidate of ancestors) {
+        const match = this._findTabByReference(window, candidate, state);
+        if (match && !match.pinned && !match.closing) {
+          resolvedParent = match;
+          break;
+        }
+      }
+    }
+
+    // If this tab was a parent whose surviving children were promoted in place,
+    // inserting right before the first reclaimable child lands directly at the
+    // head of its former subtree.
+    if (Array.isArray(childrenRefs) && childrenRefs.length) {
+      const parentAncestors = new Set(
+        resolvedParent
+          ? [
+              resolvedParent,
+              ...(lazy.TreeTabsService.getAncestors(resolvedParent) || []),
+            ]
+          : []
+      );
+      for (const childRef of childrenRefs) {
+        const childTab = this._findTabByReference(window, childRef, state);
+        if (!childTab || childTab.pinned || childTab.closing) {
+          continue;
+        }
+        const curParent = lazy.TreeTabsService.getParent(childTab);
+        const isReplacementGroup = Boolean(
+          curParent &&
+            lazy.TreeTabsGroups.isGroupTab(curParent) &&
+            lazy.TreeTabsGroups.getReplacedParentCount(curParent)
+        );
+        if (
+          !curParent ||
+          isReplacementGroup ||
+          parentAncestors.has(curParent)
+        ) {
+          const headTab = childTab.splitview?.tabs?.[0] || childTab;
+          if (Number.isInteger(headTab._tPos)) {
+            return headTab._tPos;
+          }
+          break;
+        }
+      }
+    }
+
+    if (resolvedParent) {
+      const candBefore = this._findTabByReference(
+        window,
+        insertBeforeRef,
+        state
+      );
+      if (
+        candBefore &&
+        !candBefore.pinned &&
+        !candBefore.closing &&
+        lazy.TreeTabsService.getParent(candBefore) === resolvedParent
+      ) {
+        const headTab = candBefore.splitview?.tabs?.[0] || candBefore;
+        if (Number.isInteger(headTab._tPos)) {
+          return headTab._tPos;
+        }
+      }
+      const candAfter = this._findTabByReference(window, insertAfterRef, state);
+      if (
+        candAfter &&
+        !candAfter.pinned &&
+        !candAfter.closing &&
+        lazy.TreeTabsService.getParent(candAfter) === resolvedParent
+      ) {
+        const anchor = this._getSubtreeEndInStrip(candAfter);
+        if (anchor && Number.isInteger(anchor._tPos)) {
+          return anchor._tPos + 1;
+        }
+      }
+      const siblings = (
+        lazy.TreeTabsService.getChildren(resolvedParent) || []
+      ).filter(child => child && !child.closing && !child.pinned);
+      if (siblingIndex !== null && siblingIndex <= siblings.length) {
+        if (siblingIndex === 0) {
+          const parentEnd =
+            resolvedParent.splitview?.tabs?.at(-1) || resolvedParent;
+          if (Number.isInteger(parentEnd._tPos)) {
+            return parentEnd._tPos + 1;
+          }
+        } else {
+          const anchor = this._getSubtreeEndInStrip(siblings[siblingIndex - 1]);
+          if (anchor && Number.isInteger(anchor._tPos)) {
+            return anchor._tPos + 1;
+          }
+        }
+      }
+      const anchor = this._getSubtreeEndInStrip(resolvedParent);
+      if (anchor && Number.isInteger(anchor._tPos)) {
+        return anchor._tPos + 1;
+      }
+    } else if (rawAncestors != null && Array.isArray(ancestors) && !ancestors.length) {
+      const candBefore = this._findTabByReference(
+        window,
+        insertBeforeRef,
+        state
+      );
+      if (
+        candBefore &&
+        !candBefore.pinned &&
+        !candBefore.closing &&
+        !lazy.TreeTabsService.getParent(candBefore)
+      ) {
+        const headTab = candBefore.splitview?.tabs?.[0] || candBefore;
+        if (Number.isInteger(headTab._tPos)) {
+          return headTab._tPos;
+        }
+      }
+      const candAfter = this._findTabByReference(window, insertAfterRef, state);
+      if (
+        candAfter &&
+        !candAfter.pinned &&
+        !candAfter.closing &&
+        !lazy.TreeTabsService.getParent(candAfter)
+      ) {
+        const anchor = this._getSubtreeEndInStrip(candAfter);
+        if (anchor && Number.isInteger(anchor._tPos)) {
+          return anchor._tPos + 1;
+        }
+      }
+      const tabs = this._getWindowTabs(window);
+      if (
+        Number.isInteger(fallbackIndex) &&
+        fallbackIndex > 0 &&
+        fallbackIndex < tabs.length
+      ) {
+        const nextTab = tabs[fallbackIndex];
+        if (
+          nextTab &&
+          !nextTab.pinned &&
+          lazy.TreeTabsService.getParent(nextTab)
+        ) {
+          const nextAncestors = lazy.TreeTabsService.getAncestors(nextTab) || [];
+          const enclosingRoot = nextAncestors.at(-1) || null;
+          if (enclosingRoot && tabs.indexOf(enclosingRoot) < fallbackIndex) {
+            const anchor = this._getSubtreeEndInStrip(enclosingRoot);
+            if (anchor && Number.isInteger(anchor._tPos)) {
+              return anchor._tPos + 1;
+            }
+          }
+        }
+      }
+    }
+
+    return fallbackIndex;
+  },
+
+  onUndoCloseTabRestored(tab) {
+    if (!this._isEnabled() || !tab || tab.closing) {
+      return;
+    }
+    const window = this._getWindowForTab(tab);
+    if (!window || this._sessionRestoringWindows.has(window)) {
+      return;
+    }
+    const tabState = this.loadTabState(tab);
+    this._resetDuplicateGuid(window, tab, tabState);
+    this._recordTabRestoreState(window, tab, tabState);
+    if (this._closedSetRestoringTabs.has(tab)) {
+      const pending = this._pendingClosedTreeRestores.get(window);
+      if (pending) {
+        pending.requestedTab = tab;
+      }
+      return;
+    }
+    this.onTabRestored(tab, { fromUndoClose: true });
+    this._treeRestoredTabs.add(tab);
+  },
+
+  onTabRestored(tab, { structureEntries = null, fromUndoClose = false } = {}) {
     if (!this._isEnabled() || !tab) {
       this._treeRestoredTabs.delete(tab);
       return;
@@ -1070,6 +1306,7 @@ export const TreeTabsStore = {
           lazy.TreeTabsService.moveTabSubtree(tab, rootIndex);
         } else {
           this._repositionRestoredRootTab(window, state, tab, tabData);
+          lazy.TreeTabsService.syncTabOrder?.(window);
         }
       }
     } else if (
@@ -1117,11 +1354,21 @@ export const TreeTabsStore = {
             insertAfter = candAfter;
           }
         }
-        lazy.TreeTabsService.attachTab(tab, parent, {
+        const attachOpts = {
           insertBefore,
           insertAfter,
           suppressAutoExpand: true,
-        });
+        };
+        if (
+          !insertBefore &&
+          !insertAfter &&
+          !structureEntry &&
+          Number.isInteger(tabData?.siblingIndex) &&
+          tabData.siblingIndex >= 0
+        ) {
+          attachOpts.index = tabData.siblingIndex;
+        }
+        lazy.TreeTabsService.attachTab(tab, parent, attachOpts);
         if (
           !structureEntry ||
           (this._getTabIndex(window, tab) >= 0 &&
@@ -1133,7 +1380,8 @@ export const TreeTabsStore = {
             tab,
             parent,
             insertBefore,
-            insertAfter
+            insertAfter,
+            !structureEntry ? tabData?.siblingIndex : null
           );
         }
       }
@@ -1152,6 +1400,13 @@ export const TreeTabsStore = {
       lazy.TreeTabsService.expandSubtree(tab);
     }
     state.collapseStates.delete(tab);
+    if (fromUndoClose && lazy.TreeTabsService.isSubtreeCollapsed(tab)) {
+      for (const ancestor of lazy.TreeTabsService.getAncestors(tab).reverse()) {
+        if (lazy.TreeTabsService.isCollapsed(ancestor)) {
+          lazy.TreeTabsService.expandSubtree(ancestor);
+        }
+      }
+    }
   },
 
   _trackClosedTreeSetRestore(window, tab, guid, setId) {
@@ -1285,12 +1540,50 @@ export const TreeTabsStore = {
         return;
       }
 
+      const moveOpts = {
+        preserveTreeParents: true,
+        preserveGroupMembership: true,
+      };
+      const rootEntry = snapshot.entries[0];
+      const extParent = rootEntry?.parentGuid
+        ? guidToTab.get(rootEntry.parentGuid)
+        : null;
       const before = guidToTab.get(snapshot.beforeGuid);
       const after = guidToTab.get(snapshot.afterGuid);
-      if (after && !restoredTabs.includes(after)) {
-        window.gBrowser.moveTabsBefore(restoredTabs, after);
+      if (extParent && !extParent.pinned && !restoredTabs.includes(extParent)) {
+        const extBefore = rootEntry.insertBeforeGuid
+          ? guidToTab.get(rootEntry.insertBeforeGuid)
+          : null;
+        const extAfter = rootEntry.insertAfterGuid
+          ? guidToTab.get(rootEntry.insertAfterGuid)
+          : null;
+        if (
+          extBefore &&
+          !restoredTabs.includes(extBefore) &&
+          lazy.TreeTabsService.getParent(extBefore) === extParent
+        ) {
+          window.gBrowser.moveTabsBefore(restoredTabs, extBefore, moveOpts);
+        } else if (
+          extAfter &&
+          !restoredTabs.includes(extAfter) &&
+          lazy.TreeTabsService.getParent(extAfter) === extParent
+        ) {
+          window.gBrowser.moveTabsAfter(
+            restoredTabs,
+            this._getSubtreeEndInStrip(extAfter),
+            moveOpts
+          );
+        } else {
+          window.gBrowser.moveTabsAfter(
+            restoredTabs,
+            this._getSubtreeEndInStrip(extParent),
+            moveOpts
+          );
+        }
+      } else if (after && !restoredTabs.includes(after)) {
+        window.gBrowser.moveTabsBefore(restoredTabs, after, moveOpts);
       } else if (before && !restoredTabs.includes(before)) {
-        window.gBrowser.moveTabsAfter(restoredTabs, before);
+        window.gBrowser.moveTabsAfter(restoredTabs, before, moveOpts);
       } else {
         let index = Math.min(
           snapshot.entries[0].stripIndex,
@@ -1326,9 +1619,6 @@ export const TreeTabsStore = {
         }
       }
 
-      if (requestedTab?.isConnected && !requestedTab.closing) {
-        window.gBrowser.selectedTab = requestedTab;
-      }
       for (const entry of snapshot.entries) {
         const tab = guidToTab.get(entry.guid);
         if (!tab) {
@@ -1343,6 +1633,21 @@ export const TreeTabsStore = {
         } else {
           lazy.TreeTabsService.expandSubtree(tab);
         }
+      }
+      if (requestedTab?.isConnected && !requestedTab.closing) {
+        if (
+          requestedTab !== restoredTabs[0] &&
+          lazy.TreeTabsService.isSubtreeCollapsed(requestedTab)
+        ) {
+          for (const ancestor of lazy.TreeTabsService
+            .getAncestors(requestedTab)
+            .reverse()) {
+            if (lazy.TreeTabsService.isCollapsed(ancestor)) {
+              lazy.TreeTabsService.expandSubtree(ancestor);
+            }
+          }
+        }
+        window.gBrowser.selectedTab = requestedTab;
       }
     } finally {
       if (this._pendingClosedTreeRestores.get(window) === restore) {
@@ -1681,9 +1986,11 @@ export const TreeTabsStore = {
             requireRestoredLink: hasParentRelationships && !resolved,
           });
     if (pendingParentLinks || !completeTabRestore) {
+      state.structure = null;
       return false;
     }
 
+    state.structure = null;
     this._manualRestoreCompleted.add(window);
     this._pendingWindowRestores.delete(window);
 
@@ -2123,23 +2430,35 @@ export const TreeTabsStore = {
 
   _getSubtreeEndInStrip(tab) {
     const descendants = lazy.TreeTabsService.getDescendants(tab) || [];
-    let endTab = tab;
-    let endPos = Number.isInteger(tab?._tPos) ? tab._tPos : -1;
+    const baseEnd = tab?.splitview?.tabs?.at(-1) || tab;
+    let endTab = baseEnd;
+    let endPos = Number.isInteger(baseEnd?._tPos) ? baseEnd._tPos : -1;
     for (const d of descendants) {
-      if (d && !d.closing && Number.isInteger(d._tPos) && d._tPos > endPos) {
-        endTab = d;
-        endPos = d._tPos;
+      const dEnd = d?.splitview?.tabs?.at(-1) || d;
+      if (dEnd && !dEnd.closing && Number.isInteger(dEnd._tPos) && dEnd._tPos > endPos) {
+        endTab = dEnd;
+        endPos = dEnd._tPos;
       }
     }
     return endTab;
   },
 
-  _repositionRestoredChildTab(window, tab, parent, insertBefore, insertAfter) {
+  _repositionRestoredChildTab(
+    window,
+    tab,
+    parent,
+    insertBefore,
+    insertAfter,
+    siblingIndex = null
+  ) {
     const gBrowser = window?.gBrowser;
     if (!gBrowser || !tab || tab.pinned || tab.closing || !parent) {
       return;
     }
-    const moveOpts = { preserveTreeParents: true };
+    const moveOpts = {
+      preserveTreeParents: true,
+      preserveGroupMembership: true,
+    };
     if (insertBefore && insertBefore !== tab && !insertBefore.closing && !insertBefore.pinned) {
       if (typeof gBrowser.moveTabBefore === "function") {
         gBrowser.moveTabBefore(tab, insertBefore, moveOpts);
@@ -2153,15 +2472,30 @@ export const TreeTabsStore = {
       }
       return;
     }
-    // No surviving sibling hint: place at the end of parent's current subtree
-    // (excluding `tab` itself so we never anchor onto ourselves).
     const siblings = (lazy.TreeTabsService.getChildren(parent) || []).filter(
       child => child && child !== tab && !child.closing && !child.pinned
     );
+    if (
+      Number.isInteger(siblingIndex) &&
+      siblingIndex >= 0 &&
+      siblingIndex <= siblings.length &&
+      typeof gBrowser.moveTabAfter === "function"
+    ) {
+      const anchor =
+        siblingIndex === 0
+          ? parent.splitview?.tabs?.at(-1) || parent
+          : this._getSubtreeEndInStrip(siblings[siblingIndex - 1]);
+      if (anchor && anchor !== tab) {
+        gBrowser.moveTabAfter(tab, anchor, moveOpts);
+      }
+      return;
+    }
+    // No surviving sibling hint: place at the end of parent's current subtree
+    // (excluding `tab` itself so we never anchor onto ourselves).
     const prevSibling = siblings.at(-1) || null;
     const anchor = prevSibling
       ? this._getSubtreeEndInStrip(prevSibling)
-      : parent;
+      : parent.splitview?.tabs?.at(-1) || parent;
     if (anchor && anchor !== tab && typeof gBrowser.moveTabAfter === "function") {
       gBrowser.moveTabAfter(tab, anchor, moveOpts);
     }
@@ -2369,10 +2703,11 @@ export const TreeTabsStore = {
 
   _getSiblingHints(tab, cache) {
     if (cache?.has(tab)) {
-      const { before, after } = cache.get(tab);
+      const { before, after, siblingIndex } = cache.get(tab);
       return {
         insertBefore: before ? this._toReference(before) : null,
         insertAfter: after ? this._toReference(after) : null,
+        siblingIndex: Number.isInteger(siblingIndex) ? siblingIndex : -1,
       };
     }
     const parent = lazy.TreeTabsService.getParent(tab);
@@ -2384,6 +2719,7 @@ export const TreeTabsStore = {
         cache.set(siblings[index], {
           before: siblings[index + 1] ?? null,
           after: siblings[index - 1] ?? null,
+          siblingIndex: index,
         });
       }
     }
@@ -2394,7 +2730,7 @@ export const TreeTabsStore = {
         : null;
     const insertAfter =
       index > 0 ? this._toReference(siblings[index - 1]) : null;
-    return { insertBefore, insertAfter };
+    return { insertBefore, insertAfter, siblingIndex: index };
   },
 
   _readTabJSON(tab, key) {

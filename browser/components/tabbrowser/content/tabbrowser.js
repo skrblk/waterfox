@@ -62,7 +62,7 @@
     }
 
     let identity =
-      ContextualIdentityService.getPublicIdentityFromId(userContextId);
+      ContextualIdentityService.getIdentityForDisplay(userContextId);
     if (!identity) {
       replaceContainerClass("color", hbox, "");
       hbox.hidden = true;
@@ -195,6 +195,8 @@
         ASRouter: "resource:///modules/asrouter/ASRouter.sys.mjs",
         AsyncTabSwitcher:
           "moz-src:///browser/components/tabbrowser/AsyncTabSwitcher.sys.mjs",
+        BackgroundTabDeferral:
+          "resource:///modules/BackgroundTabDeferral.sys.mjs",
         OpenInTabsUtils:
           "moz-src:///browser/components/tabbrowser/OpenInTabsUtils.sys.mjs",
         PictureInPicture: "resource://gre/modules/PictureInPicture.sys.mjs",
@@ -206,11 +208,17 @@
           "moz-src:///browser/components/tabbrowser/TabMetrics.sys.mjs",
         TabStateFlusher:
           "resource:///modules/sessionstore/TabStateFlusher.sys.mjs",
+        TabFeatures: "resource:///modules/TabFeatures.sys.mjs",
+        TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
+        TabGroupPolicy: "resource:///modules/TabGroupPolicy.sys.mjs",
+        LinkedTabs: "resource:///modules/LinkedTabs.sys.mjs",
         TaskbarTabsUtils:
           "resource:///modules/taskbartabs/TaskbarTabsUtils.sys.mjs",
         TaskbarTabs: "resource:///modules/taskbartabs/TaskbarTabs.sys.mjs",
         TreeTabsService: "resource:///modules/TreeTabsService.sys.mjs",
         TreeTabsStore: "resource:///modules/TreeTabsStore.sys.mjs",
+        TreeTabsUI: "resource:///modules/TreeTabsUI.sys.mjs",
+        TreeTabsWorkspaces: "resource:///modules/TreeTabsWorkspaces.sys.mjs",
         UrlbarUtils: "moz-src:///browser/components/urlbar/UrlbarUtils.sys.mjs",
         UrlbarProviderOpenTabs:
           "moz-src:///browser/components/urlbar/UrlbarProviderOpenTabs.sys.mjs",
@@ -590,7 +598,438 @@
       return i;
     }
 
+    #quietOpenerBrowsers = new WeakMap();
+
+    beginQuietOpenerBrowser(browser) {
+      if (!browser || typeof browser !== "object") {
+        return;
+      }
+      this.#quietOpenerBrowsers.set(
+        browser,
+        (this.#quietOpenerBrowsers.get(browser) || 0) + 1
+      );
+    }
+
+    endQuietOpenerBrowser(browser) {
+      if (!browser || typeof browser !== "object") {
+        return;
+      }
+      const next = (this.#quietOpenerBrowsers.get(browser) || 0) - 1;
+      if (next > 0) {
+        this.#quietOpenerBrowsers.set(browser, next);
+      } else {
+        this.#quietOpenerBrowsers.delete(browser);
+      }
+    }
+
+    isQuietOpenerBrowser(browser) {
+      return Boolean(
+        browser &&
+          typeof browser === "object" &&
+          (this.#quietOpenerBrowsers.get(browser) || 0) > 0
+      );
+    }
+
+    #captureTabStripViewportAnchor() {
+      const container = this.tabContainer;
+      const scrollbox = container?.arrowScrollbox?.scrollbox;
+      if (!scrollbox || !scrollbox.isConnected) {
+        return null;
+      }
+      const vertical = Boolean(container.verticalMode);
+      const rtl = !vertical && typeof RTL_UI !== "undefined" && RTL_UI;
+      const scrollProp = vertical ? "scrollTop" : "scrollLeft";
+      const maxProp = vertical ? "scrollTopMax" : "scrollLeftMax";
+      const minProp = vertical ? "scrollTopMin" : "scrollLeftMin";
+      const startProp = vertical ? "top" : rtl ? "right" : "left";
+      const endProp = vertical ? "bottom" : rtl ? "left" : "right";
+      const scrollStart = scrollbox[scrollProp];
+      const getRect = el =>
+        window.windowUtils?.getBoundsWithoutFlushing?.(el) ||
+        el.getBoundingClientRect();
+      const vp = getRect(scrollbox);
+      if (!vp || (vertical ? vp.height : vp.width) <= 0) {
+        return {
+          scrollbox,
+          vertical,
+          rtl,
+          scrollProp,
+          maxProp,
+          minProp,
+          startProp,
+          scrollStart,
+          anchorTab: null,
+          anchorOffset: 0,
+        };
+      }
+      const visibleTabs = container.visibleTabs || [];
+      let lo = Math.min(this.pinnedTabCount || 0, visibleTabs.length);
+      let hi = visibleTabs.length - 1;
+      const isCandidate = tab =>
+        tab &&
+        !tab.pinned &&
+        !tab.closing &&
+        tab.visible &&
+        !tab.hasAttribute("data-tree-sticky");
+      const overlapsViewport = rect => {
+        if (!rect || (vertical ? rect.height : rect.width) <= 0) {
+          return false;
+        }
+        return rtl
+          ? rect.left < vp.right - 1 && rect.right > vp.left + 1
+          : rect[endProp] > vp[startProp] + 1 &&
+              rect[startProp] < vp[endProp] - 1;
+      };
+      const isBeforeViewport = rect => {
+        if (!rect || (vertical ? rect.height : rect.width) <= 0) {
+          return false;
+        }
+        return rtl
+          ? rect.left >= vp.right - 1
+          : rect[endProp] <= vp[startProp] + 1;
+      };
+      let anchorTab = null;
+      let anchorOffset = 0;
+      if (lo <= hi) {
+        let left = lo;
+        let right = hi;
+        while (left < right) {
+          const mid = (left + right) >> 1;
+          let probe = mid;
+          while (probe <= right && !isCandidate(visibleTabs[probe])) {
+            probe++;
+          }
+          if (probe > right) {
+            right = mid;
+            continue;
+          }
+          const rect = getRect(visibleTabs[probe]);
+          if (isBeforeViewport(rect)) {
+            left = probe + 1;
+          } else {
+            right = mid;
+          }
+        }
+        const scanEnd = Math.min(hi, left + 24);
+        for (let i = Math.max(lo, left - 2); i <= scanEnd; i++) {
+          const tab = visibleTabs[i];
+          if (!isCandidate(tab)) {
+            continue;
+          }
+          const rect = getRect(tab);
+          if (overlapsViewport(rect)) {
+            anchorTab = tab;
+            anchorOffset = rect[startProp] - vp[startProp];
+            break;
+          }
+        }
+      }
+      return {
+        scrollbox,
+        vertical,
+        rtl,
+        scrollProp,
+        maxProp,
+        minProp,
+        startProp,
+        scrollStart,
+        anchorTab,
+        anchorOffset,
+      };
+    }
+
+    #restoreTabStripViewportAnchor(snapshot, { useLiveRect = false } = {}) {
+      if (!snapshot?.scrollbox?.isConnected) {
+        return;
+      }
+      const {
+        scrollbox,
+        vertical,
+        rtl,
+        scrollProp,
+        maxProp,
+        minProp,
+        startProp,
+        scrollStart,
+        anchorTab,
+        anchorOffset,
+      } = snapshot;
+      const setScrollInstant = value => {
+        const axis = vertical ? "top" : "left";
+        if (typeof scrollbox.scrollTo === "function") {
+          scrollbox.scrollTo({ [axis]: value, behavior: "instant" });
+        } else {
+          scrollbox[scrollProp] = value;
+        }
+      };
+      const maxVal =
+        typeof scrollbox[maxProp] === "number" ? scrollbox[maxProp] : Infinity;
+      const resolvedMinProp = minProp || (vertical ? "scrollTopMin" : "scrollLeftMin");
+      const minVal =
+        typeof scrollbox[resolvedMinProp] === "number"
+          ? scrollbox[resolvedMinProp]
+          : rtl
+            ? -maxVal
+            : 0;
+      const clampScroll = value =>
+        rtl
+          ? Math.max(minVal, Math.min(0, value))
+          : Math.max(0, Math.min(value, maxVal));
+      if (
+        useLiveRect &&
+        anchorTab?.isConnected &&
+        !anchorTab.closing &&
+        anchorTab.visible &&
+        !anchorTab.hasAttribute("data-tree-sticky")
+      ) {
+        const vp = scrollbox.getBoundingClientRect();
+        const ar = anchorTab.getBoundingClientRect();
+        if ((vertical ? ar.height : ar.width) > 0) {
+          const delta = ar[startProp] - vp[startProp] - anchorOffset;
+          if (Math.abs(delta) > 0.5) {
+            setScrollInstant(clampScroll(scrollbox[scrollProp] + delta));
+          }
+          return;
+        }
+      }
+      const target = clampScroll(scrollStart);
+      if (Math.abs(scrollbox[scrollProp] - target) > 0.5) {
+        setScrollInstant(target);
+      }
+    }
+
+    /**
+     * Captures the current pre-flush viewport anchor and restores it over 2
+     * animation frames without interfering with human scrolling. Used both by
+     * withDecoupledTabStrip() and by late TabOpen guards (e.g. noopener popups).
+     */
+    preserveTabStripViewportAfterCurrentFrame(existingSnapshot = null) {
+      const container = this.tabContainer;
+      if (!container) {
+        return;
+      }
+      const snapshot = existingSnapshot || this.#captureTabStripViewportAnchor();
+      if (!snapshot?.scrollbox?.isConnected) {
+        return;
+      }
+      const scrollbox = snapshot.scrollbox;
+      const arrowScrollbox = container.arrowScrollbox || null;
+      const scrollTargets =
+        arrowScrollbox && arrowScrollbox !== scrollbox
+          ? [scrollbox, arrowScrollbox]
+          : [scrollbox];
+      const token = (container._quietTabStripRestoreToken || 0) + 1;
+      container._quietTabStripRestoreToken = token;
+      container._quietTabStripSettling =
+        (container._quietTabStripSettling || 0) + 1;
+
+      let finished = false;
+      let userScrolled = false;
+      let fallbackTimer = null;
+      const scrollboxEvents = [
+        "wheel",
+        "mousedown",
+        "pointerdown",
+        "touchstart",
+      ];
+      const onUserInput = () => {
+        userScrolled = true;
+        finish();
+      };
+      const finish = () => {
+        if (finished) {
+          return;
+        }
+        finished = true;
+        if (fallbackTimer !== null) {
+          try {
+            window.clearTimeout?.(fallbackTimer);
+          } catch {}
+          fallbackTimer = null;
+        }
+        container._quietTabStripSettling = Math.max(
+          0,
+          (container._quietTabStripSettling || 1) - 1
+        );
+        for (const target of scrollTargets) {
+          for (const ev of scrollboxEvents) {
+            target.removeEventListener?.(ev, onUserInput, { capture: true });
+          }
+        }
+        window.removeEventListener("keydown", onUserInput, { capture: true });
+      };
+      for (const target of scrollTargets) {
+        for (const ev of scrollboxEvents) {
+          target.addEventListener?.(ev, onUserInput, {
+            passive: true,
+            capture: true,
+          });
+        }
+      }
+      window.addEventListener("keydown", onUserInput, {
+        passive: true,
+        capture: true,
+      });
+
+      try {
+        this.#restoreTabStripViewportAnchor(snapshot, { useLiveRect: false });
+      } catch {
+        finish();
+        return;
+      }
+      let settledFrames = 0;
+      const step = () => {
+        if (
+          finished ||
+          userScrolled ||
+          !scrollbox.isConnected ||
+          container._quietTabStripRestoreToken !== token
+        ) {
+          finish();
+          return;
+        }
+        try {
+          this.#restoreTabStripViewportAnchor(snapshot, { useLiveRect: true });
+        } catch {
+          finish();
+          return;
+        }
+        settledFrames += 1;
+        if (
+          settledFrames < 2 &&
+          typeof window.requestAnimationFrame === "function"
+        ) {
+          window.requestAnimationFrame(step);
+        } else {
+          finish();
+        }
+      };
+      if (typeof window.requestAnimationFrame === "function") {
+        // Safety fallback for minimized/occluded windows where Gecko suppresses
+        // the refresh driver and requestAnimationFrame never fires.
+        if (typeof window.setTimeout === "function") {
+          fallbackTimer = window.setTimeout(() => {
+            fallbackTimer = null;
+            if (
+              !finished &&
+              !userScrolled &&
+              scrollbox.isConnected &&
+              container._quietTabStripRestoreToken === token
+            ) {
+              try {
+                this.#restoreTabStripViewportAnchor(snapshot, {
+                  useLiveRect: true,
+                });
+              } catch {}
+            }
+            finish();
+          }, 250);
+        }
+        window.requestAnimationFrame(step);
+      } else {
+        try {
+          this.#restoreTabStripViewportAnchor(snapshot, { useLiveRect: true });
+        } catch {}
+        finish();
+      }
+    }
+
+    /**
+     * Runs a programmatic tab-strip mutation while decoupling the human's
+     * tab-strip scroll viewport, background-tab scroll notifications, and
+     * TreeTabs auto-expand/scroll-into-view side effects.
+     */
+    withDecoupledTabStrip(fn, { preserveViewport = true } = {}) {
+      const container = this.tabContainer;
+      if (!container) {
+        return fn();
+      }
+      const outermost = (container._quietTabStripDepth || 0) === 0;
+      const snapshot =
+        outermost && preserveViewport
+          ? this.#captureTabStripViewportAnchor()
+          : null;
+      let userScrolled = false;
+      const onUserInput = () => {
+        userScrolled = true;
+      };
+      const scrollbox = snapshot?.scrollbox || null;
+      const scrollboxEvents = ["wheel", "pointerdown", "touchstart"];
+      if (scrollbox) {
+        for (const ev of scrollboxEvents) {
+          scrollbox.addEventListener(ev, onUserInput, {
+            passive: true,
+            capture: true,
+          });
+        }
+        window.addEventListener("keydown", onUserInput, {
+          passive: true,
+          capture: true,
+        });
+      }
+      const detachInputListeners = () => {
+        if (!scrollbox) {
+          return;
+        }
+        for (const ev of scrollboxEvents) {
+          scrollbox.removeEventListener(ev, onUserInput, { capture: true });
+        }
+        window.removeEventListener("keydown", onUserInput, { capture: true });
+      };
+
+      container._quietTabStripDepth = (container._quietTabStripDepth || 0) + 1;
+      const finalize = () => {
+        container._quietTabStripDepth = Math.max(
+          0,
+          (container._quietTabStripDepth || 1) - 1
+        );
+        detachInputListeners();
+        if (!outermost || !snapshot || userScrolled) {
+          return;
+        }
+        this.preserveTabStripViewportAfterCurrentFrame(snapshot);
+      };
+
+      let result;
+      try {
+        result = fn();
+      } catch (error) {
+        finalize();
+        throw error;
+      }
+      if (result && typeof result.then === "function") {
+        return result.then(
+          value => {
+            finalize();
+            return value;
+          },
+          error => {
+            finalize();
+            throw error;
+          }
+        );
+      }
+      finalize();
+      return result;
+    }
+
     set selectedTab(val) {
+      if (val?.hasAttribute?.("data-tab-separator")) {
+        const hasRealTab =
+          (this._selectedTab &&
+            !this._selectedTab.closing &&
+            !this._selectedTab.hasAttribute?.("data-tab-separator")) ||
+          this.tabs?.some?.(
+            tab =>
+              tab &&
+              !tab.closing &&
+              !tab.hidden &&
+              !tab.hasAttribute?.("data-tab-separator")
+          );
+        if (hasRealTab) {
+          return;
+        }
+      }
       if (
         gSharedTabWarning.willShowSharedTabWarning(val) ||
         document.documentElement.hasAttribute("window-modal-open") ||
@@ -808,33 +1247,33 @@
      * MAKE SURE TO ADD IT HERE AS WELL.
      */
     get canGoBack() {
-      return this.selectedBrowser.canGoBack;
+      return this.LinkedTabs.getContentBrowser(this.selectedTab).canGoBack;
     }
 
     get canGoBackIgnoringUserInteraction() {
-      return this.selectedBrowser.canGoBackIgnoringUserInteraction;
+      return this.LinkedTabs.getContentBrowser(this.selectedTab).canGoBackIgnoringUserInteraction;
     }
 
     get canGoForward() {
-      return this.selectedBrowser.canGoForward;
+      return this.LinkedTabs.getContentBrowser(this.selectedTab).canGoForward;
     }
 
     goBack(requireUserInteraction) {
-      return this.selectedBrowser.goBack(requireUserInteraction);
+      return this.LinkedTabs.getContentBrowser(this.selectedTab).goBack(requireUserInteraction);
     }
 
     goForward(requireUserInteraction) {
-      return this.selectedBrowser.goForward(requireUserInteraction);
+      return this.LinkedTabs.getContentBrowser(this.selectedTab).goForward(requireUserInteraction);
     }
 
     reload() {
-      return this.selectedBrowser.reload();
+      return this.LinkedTabs.getContentBrowser(this.selectedTab).reload();
     }
 
     reloadWithFlags(reloadFlags) {
       const unchangedRemoteness = [];
 
-      for (const tab of this.selectedTabs) {
+      for (const tab of new Set(this.selectedTabs.map(entry => this.LinkedTabs.getOwner(entry)))) {
         const browser = tab.linkedBrowser;
         const url = browser.currentURI;
         const urlSpec = url.spec;
@@ -842,7 +1281,7 @@
         // reconstructed when the remoteness changes and the content prinicpal will
         // be cleared after reconstruction.
         const principal = tab.linkedBrowser.contentPrincipal;
-        if (this.updateBrowserRemotenessByURL(browser, urlSpec)) {
+        if (tab.documentGlobal.gBrowser.updateBrowserRemotenessByURL(browser, urlSpec)) {
           // If the remoteness has changed, the new browser doesn't have any
           // information of what was loaded before, so we need to load the previous
           // URL again.
@@ -919,32 +1358,38 @@
     }
 
     stop() {
-      return this.selectedBrowser.stop();
+      return this.LinkedTabs.getContentBrowser(this.selectedTab).stop();
     }
 
     /**
      * throws exception for unknown schemes
      */
     loadURI(uri, params) {
-      return this.selectedBrowser.loadURI(uri, params);
+      this.LinkedTabs.activate(this.selectedTab);
+      return this.LinkedTabs.getContentBrowser(this.selectedTab).loadURI(uri, params);
     }
     /**
      * throws exception for unknown schemes
      */
     fixupAndLoadURIString(uriString, params) {
-      return this.selectedBrowser.fixupAndLoadURIString(uriString, params);
+      this.LinkedTabs.activate(this.selectedTab);
+      return this.getTabContentBrowser(this.selectedTab).fixupAndLoadURIString(
+        uriString,
+        params
+      );
     }
 
     gotoIndex(aIndex) {
-      return this.selectedBrowser.gotoIndex(aIndex);
+      this.LinkedTabs.activate(this.selectedTab);
+      return this.getTabContentBrowser(this.selectedTab).gotoIndex(aIndex);
     }
 
     get currentURI() {
-      return this.selectedBrowser.currentURI;
+      return this.getTabContentBrowser(this.selectedTab).currentURI;
     }
 
     get finder() {
-      return this.selectedBrowser.finder;
+      return this.getTabContentBrowser(this.selectedTab).finder;
     }
 
     get docShell() {
@@ -952,7 +1397,7 @@
     }
 
     get webNavigation() {
-      return this.selectedBrowser.webNavigation;
+      return this.getTabContentBrowser(this.selectedTab).webNavigation;
     }
 
     get webProgress() {
@@ -964,7 +1409,7 @@
     }
 
     get sessionHistory() {
-      return this.selectedBrowser.sessionHistory;
+      return this.getTabContentBrowser(this.selectedTab).sessionHistory;
     }
 
     get contentDocument() {
@@ -972,11 +1417,11 @@
     }
 
     get contentTitle() {
-      return this.selectedBrowser.contentTitle;
+      return this.getTabContentBrowser(this.selectedTab).contentTitle;
     }
 
     get contentPrincipal() {
-      return this.selectedBrowser.contentPrincipal;
+      return this.getTabContentBrowser(this.selectedTab).contentPrincipal;
     }
 
     get securityUI() {
@@ -1643,7 +2088,19 @@
       // Note that empty/falsy bits get filtered below.
 
       let taskbarTabTitle = this.#determineTaskbarTabTitle(profileIdentifier);
-      let parts = [contentTitle, taskbarTabTitle ?? profileIdentifier];
+      let wsInfo = this.TreeTabsWorkspaces?.getWorkspaces?.(window);
+      let wsActive = wsInfo?.workspaces?.find(w => w.active);
+      let wsPrefix =
+        wsInfo &&
+        wsActive &&
+        (wsInfo.workspaces.length > 1 || Boolean(wsActive.name))
+          ? `[${wsActive.name || wsActive.id}]`
+          : "";
+      let titledContent =
+        wsPrefix && contentTitle
+          ? `${wsPrefix} ${contentTitle}`
+          : wsPrefix || contentTitle;
+      let parts = [titledContent, taskbarTabTitle ?? profileIdentifier];
 
       // On macOS PB windows, add the private window suffix if we have a content
       // title. We'll add the brand name and private window suffix for all other
@@ -1678,6 +2135,7 @@
     }
 
     updateCurrentBrowser(aForceUpdate) {
+      this.LinkedTabs.activate(this.tabContainer.allTabs[this.tabContainer.selectedIndex]);
       let newBrowser = this.getBrowserAtIndex(this.tabContainer.selectedIndex);
       if (this.selectedBrowser == newBrowser && !aForceUpdate) {
         return;
@@ -1944,12 +2402,12 @@
       const LIMIT_FOR_TRIGGER = 3;
       const now = Date.now();
 
-      const oldTabSpec = oldTab.linkedBrowser.currentURI.spec;
-      const newTabSpec = newTab.linkedBrowser.currentURI.spec;
+      const oldTabSpec = this.getTabContentBrowser(oldTab).currentURI.spec;
+      const newTabSpec = this.getTabContentBrowser(newTab).currentURI.spec;
 
       if (
         [oldTab, newTab].some(
-          tab => tab.linkedBrowser.currentURI.scheme === "about"
+          tab => this.getTabContentBrowser(tab).currentURI.scheme === "about"
         )
       ) {
         return;
@@ -2233,6 +2691,10 @@
     }
 
     setInitialTabTitle(aTab, aTitle, aOptions = {}) {
+      if (aTab.hasAttribute("waterfox-custom-title")) {
+        aTitle = aTab.getAttribute("waterfox-custom-title");
+        aOptions = { ...aOptions, isContentTitle: true, isURL: false };
+      }
       // Convert some non-content title (actually a url) to human readable title
       if (!aOptions.isContentTitle && isBlankPageURL(aTitle)) {
         aTitle = this.tabContainer.emptyTabTitle;
@@ -2266,7 +2728,20 @@
       /^[\p{Z}\p{C}\p{M}\u{115f}\u{1160}\u{2800}\u{3164}\u{ffa0}]*$/u;
 
     setTabTitle(aTab) {
-      var browser = this.getBrowserForTab(aTab);
+      var browser = this.LinkedTabs.getContentBrowser(aTab);
+      if (
+        aTab.hasAttribute("waterfox-custom-title") &&
+        !aTab.hasAttribute("customizemode") &&
+        !browser?.currentAuthPromptURI
+      ) {
+        return this._setTabLabel(
+          aTab,
+          aTab.getAttribute("waterfox-custom-title"),
+          {
+            isContentTitle: true,
+          }
+        );
+      }
       var title = browser.contentTitle;
 
       if (aTab.hasAttribute("customizemode")) {
@@ -2417,12 +2892,19 @@
         postDatas,
         replace,
         tabGroup,
+        preserveGroupMembership = false,
         targetTab,
         triggeringPrincipal,
         policyContainer,
         userContextId,
         fromExternal,
         newWindowLoad,
+        openerURI,
+        openerBrowser,
+        referrerInfo,
+        relatedToCurrent,
+        treePlacement = null,
+        treeAnchorTab = null,
       } = {}
     ) {
       if (!aURIs.length) {
@@ -2446,6 +2928,18 @@
       var owner = multiple || inBackground ? null : this.selectedTab;
       var firstTabAdded = null;
       var targetTabIndex = -1;
+      const privateBrowsingId =
+        typeof PrivateBrowsingUtils !== "undefined" &&
+        PrivateBrowsingUtils.isWindowPrivate(window)
+          ? 1
+          : 0;
+      const resolvedOpenerURI =
+        this.BackgroundTabDeferral?.resolveOpenerURI?.({
+          openerURI,
+          openerBrowser,
+          triggeringPrincipal,
+          referrerInfo,
+        }) || null;
 
       if (typeof elementIndex == "number") {
         newIndex = this.#elementIndexToTabIndex(elementIndex);
@@ -2460,6 +2954,7 @@
       if (
         multiple &&
         newIndex < 0 &&
+        !treePlacement &&
         Services.prefs.getBoolPref("browser.tabs.insertAfterCurrent")
       ) {
         newIndex = this.selectedTab._tPos + 1;
@@ -2506,47 +3001,99 @@
         }
         tabs.push(targetTab || this.selectedTab);
       } else {
+        let firstPostData = postDatas && postDatas[0];
         let params = {
           allowInheritPrincipal,
           ownerTab: owner,
           skipAnimation: multiple,
           allowThirdPartyFixup,
-          postData: postDatas && postDatas[0],
+          postData: firstPostData,
           userContextId,
           triggeringPrincipal,
-          bulkOrderedOpen: multiple,
+          bulkOrderedOpen: multiple && !treePlacement,
           policyContainer,
           fromExternal,
           tabGroup,
+          preserveGroupMembership,
+          openerURI: resolvedOpenerURI,
+          openerBrowser,
+          referrerInfo,
+          ...(relatedToCurrent !== undefined ? { relatedToCurrent } : {}),
+          ...(treePlacement ? { treePlacement, treeAnchorTab } : {}),
         };
+        if (
+          inBackground &&
+          this.BackgroundTabDeferral?.shouldDeferBackgroundLoad?.(aURIs[0], {
+            inBackground: true,
+            postData: firstPostData,
+            privateBrowsingId,
+            openerURI: resolvedOpenerURI,
+            openerBrowser,
+            triggeringPrincipal,
+            referrerInfo,
+          })
+        ) {
+          params.createLazyBrowser = true;
+          params.deferredBackgroundLoad = true;
+        }
         if (newIndex > -1) {
           params.tabIndex = newIndex;
         }
         firstTabAdded = this.addTab(aURIs[0], params);
         tabs.push(firstTabAdded);
-        if (newIndex > -1) {
+        if ((newIndex > -1 || treePlacement) && Number.isInteger(firstTabAdded?._tPos)) {
           targetTabIndex = firstTabAdded._tPos;
         }
       }
 
       let tabNum = targetTabIndex;
+      let prevOpenedTab = firstTabAdded;
       for (let i = 1; i < aURIs.length; ++i) {
+        let postData = postDatas && postDatas[i];
         let params = {
           allowInheritPrincipal,
           skipAnimation: true,
           allowThirdPartyFixup,
-          postData: postDatas && postDatas[i],
+          postData,
           userContextId,
           triggeringPrincipal,
           bulkOrderedOpen: true,
           policyContainer,
           fromExternal,
           tabGroup,
+          preserveGroupMembership,
+          openerURI: resolvedOpenerURI,
+          openerBrowser,
+          referrerInfo,
+          ...(relatedToCurrent !== undefined ? { relatedToCurrent } : {}),
+          ...(treePlacement === "first-child" && prevOpenedTab
+            ? {
+                treePlacement: "next-sibling",
+                treeAnchorTab: prevOpenedTab,
+              }
+            : treePlacement
+              ? { treePlacement, treeAnchorTab }
+              : {}),
         };
+        if (
+          this.BackgroundTabDeferral?.shouldDeferBackgroundLoad?.(aURIs[i], {
+            inBackground: true,
+            postData,
+            privateBrowsingId,
+            openerURI: resolvedOpenerURI,
+            openerBrowser,
+            triggeringPrincipal,
+            referrerInfo,
+          })
+        ) {
+          params.createLazyBrowser = true;
+          params.deferredBackgroundLoad = true;
+        }
         if (targetTabIndex > -1) {
           params.tabIndex = ++tabNum;
         }
         let tab = this.addTab(aURIs[i], params);
+        prevOpenedTab = tab || prevOpenedTab;
         tabs.push(tab);
       }
 
@@ -2893,16 +3440,27 @@
           case "reload":
           case "reloadWithFlags":
             getter = () => params => {
-              // Wait for load handler to be instantiated before
-              // initializing the reload.
-              aTab.addEventListener(
-                "SSTabRestoring",
-                () => {
-                  browser[name](params);
-                },
-                { once: true }
-              );
+              const wasCrashed = aTab.hasAttribute("crashed");
+              if (wasCrashed) {
+                SessionStore.reviveCrashedTab(aTab, { skipLazyInsert: true });
+              } else {
+                // Wait for load handler to be instantiated before
+                // initializing the reload.
+                aTab.addEventListener(
+                  "SSTabRestoring",
+                  () => {
+                    browser[name](params);
+                  },
+                  { once: true }
+                );
+              }
               gBrowser._insertBrowser(aTab);
+              if (
+                !aTab.selected &&
+                typeof SessionStore.maybeRestoreTabContent === "function"
+              ) {
+                SessionStore.maybeRestoreTabContent(aTab);
+              }
             };
             break;
           case "remoteType":
@@ -2963,9 +3521,44 @@
         }
       }
 
-      let { uriIsAboutBlank, usingPreloadedContent } = aTab._browserParams;
+      let {
+        uriIsAboutBlank,
+        usingPreloadedContent,
+        forceNotRemote,
+      } = aTab._browserParams || {};
       delete aTab._browserParams;
       delete browser._cachedCurrentURI;
+      aTab.removeAttribute?.("data-deferred-bg");
+
+      if (
+        (typeof gMultiProcessBrowser === "undefined" || gMultiProcessBrowser) &&
+        !forceNotRemote &&
+        !browser.hasAttribute?.("remote") &&
+        !aTab.hasAttribute?.("crashed")
+      ) {
+        let lazyUrl =
+          SessionStore.getLazyTabValue?.(aTab, "url") || "about:blank";
+        let predictedRemoteType =
+          ChromeUtils.predictRemoteTypeForURI?.(lazyUrl, {
+            window,
+            userContextId: aTab.userContextId || 0,
+          }) ??
+          (typeof E10SUtils !== "undefined"
+            ? E10SUtils.getRemoteTypeForURI?.(
+                lazyUrl,
+                true,
+                false,
+                E10SUtils.DEFAULT_REMOTE_TYPE,
+                null,
+                { userContextId: aTab.userContextId || 0 }
+              )
+            : null);
+        if (predictedRemoteType) {
+          browser.setAttribute("remoteType", predictedRemoteType);
+          browser.setAttribute("remote", "true");
+          browser.setAttribute("maychangeremoteness", "true");
+        }
+      }
 
       let panel = this.getPanel(browser);
       let uniqueId = this._generateUniquePanelID();
@@ -3087,6 +3680,7 @@
     }
 
     async prepareDiscardBrowser(aTab) {
+      aTab = this.LinkedTabs.getOwner(aTab);
       let browser = aTab.linkedBrowser;
       // This is similar to the checks in _mayDiscardBrowser, but
       // doesn't have to be complete (and we want to be sure not to
@@ -3102,6 +3696,10 @@
 
     discardBrowser(aTab, aForceDiscard) {
       "use strict";
+      const owner = this.LinkedTabs.getOwner(aTab);
+      if (owner != aTab) {
+        return owner.documentGlobal.gBrowser.discardBrowser(owner, aForceDiscard);
+      }
       let browser = aTab.linkedBrowser;
 
       if (!this._mayDiscardBrowser(aTab, aForceDiscard)) {
@@ -3208,31 +3806,121 @@
      *   New tab will be the `Tabbrowser.selectedTab` or the subject of a
      *   notification on the `browser-open-newtab-start` topic.
      */
-    addAdjacentNewTab(tab) {
+    addAdjacentNewTab(
+      tab,
+      { preserveGroupMembership = false, treePlacement = null } = {}
+    ) {
       Services.obs.notifyObservers(
         {
           wrappedJSObject: new Promise(resolve => {
             const treeTabs = this.TreeTabsService;
-            // The new tab becomes the base tab's next sibling, so it goes
-            // after the base tab's whole subtree.
+            const openInfo = treePlacement
+              ? { nextSiblingOf: tab, anchor: tab, treePlacement }
+              : { nextSiblingOf: tab };
             const treeAnchor = treeTabs.enabled
-              ? treeTabs.getSubtreeEndAnchor(tab)
-              : null;
+              ? treeTabs.getTriggerStripAnchor(null, tab, openInfo)
+              : undefined;
+            const tabIndex =
+              treeAnchor === null
+                ? this.tabs.length
+                : (treeAnchor || tab)._tPos + 1;
             const newTab = this.addTrustedTab(BROWSER_NEW_TAB_URL, {
-              tabIndex: (treeAnchor || tab)._tPos + 1,
+              tabIndex,
               userContextId: tab.userContextId,
               tabGroup: tab.group,
+              preserveGroupMembership: preserveGroupMembership && !!tab.group,
               focusUrlBar: true,
+              ...(treePlacement
+                ? { treePlacement, treeAnchorTab: tab }
+                : {}),
             });
             this.selectedTab = newTab;
             if (treeTabs.enabled) {
-              treeTabs.onTabOpened(newTab, { nextSiblingOf: tab });
+              treeTabs.onTabOpened(newTab, openInfo);
             }
             resolve(this.selectedBrowser);
           }),
         },
         "browser-open-newtab-start"
       );
+    }
+
+    /**
+     * Opens a new tab explicitly as a child of `tab` in vertical tree tabs.
+     *
+     * @param {MozTabbrowserTab} tab
+     * @param {object} [options]
+     * @returns {void}
+     */
+    addChildNewTab(tab, { preserveGroupMembership = false } = {}) {
+      Services.obs.notifyObservers(
+        {
+          wrappedJSObject: new Promise(resolve => {
+            const treeTabs = this.TreeTabsService;
+            const openInfo = {
+              anchor: tab,
+              treePlacement: "child",
+            };
+            const treeAnchor = treeTabs.enabled
+              ? treeTabs.getTriggerStripAnchor(tab, tab, openInfo)
+              : undefined;
+            const tabIndex =
+              treeAnchor === null
+                ? this.tabs.length
+                : (treeAnchor || tab)._tPos + 1;
+            const newTab = this.addTrustedTab(BROWSER_NEW_TAB_URL, {
+              tabIndex,
+              userContextId: tab.userContextId,
+              tabGroup: tab.group,
+              preserveGroupMembership: preserveGroupMembership && !!tab.group,
+              focusUrlBar: true,
+              treePlacement: "child",
+              treeAnchorTab: tab,
+            });
+            this.selectedTab = newTab;
+            if (treeTabs.enabled) {
+              treeTabs.onTabOpened(newTab, openInfo);
+            }
+            resolve(this.selectedBrowser);
+          }),
+        },
+        "browser-open-newtab-start"
+      );
+    }
+
+    /**
+     * Opens an independent, ungrouped root tab at the end of the tab strip.
+     *
+     * @param {object} [options]
+     * @returns {MozTabbrowserTab|null}
+     */
+    addNewTabAtEnd({
+      url = BROWSER_NEW_TAB_URL,
+      allowThirdPartyFixup = false,
+      inBackground = false,
+    } = {}) {
+      let createdTab = null;
+      Services.obs.notifyObservers(
+        {
+          wrappedJSObject: new Promise(resolve => {
+            createdTab = this.addTrustedTab(url, {
+              tabIndex: this.tabs.length,
+              tabGroup: null,
+              forceRootEnd: true,
+              treePlacement: "root-end",
+              allowThirdPartyFixup,
+              inBackground,
+              focusUrlBar: !inBackground && url === BROWSER_NEW_TAB_URL,
+            });
+            if (createdTab && !inBackground) {
+              this.selectedTab = createdTab;
+            }
+            resolve(createdTab?.linkedBrowser || this.selectedBrowser);
+          }),
+        },
+        "browser-open-newtab-start"
+      );
+      return createdTab;
     }
 
     /**
@@ -3244,17 +3932,32 @@
      *   Options from `Tabbrowser.addTab`.
      */
     addAdjacentTab(adjacentTab, uriString, options = {}) {
-      // If the caller opted out of tab group membership but `tab` is in a
-      // tab group, insert the tab after `tab`'s group. Otherwise, insert the
-      // new tab right after `tab`.
-      const tabIndex =
-        !options.tabGroup && adjacentTab.group
-          ? adjacentTab.group.tabs.at(-1)._tPos + 1
-          : adjacentTab._tPos + 1;
+      // Groups are logical membership overlays and never push adjacent tabs
+      // past the rest of a group; #insertTabAtIndex unwraps in place if needed.
+      // When the caller did not explicitly specify `tabGroup`, inherit the
+      // adjacent tab's group (subject to TabGroupPolicy admission) so external
+      // links opened next to an active grouped tab stay inside its group.
+      const treeAnchor =
+        options.fromExternal && this.TreeTabsService?.isActive?.(window)
+          ? this.TreeTabsService.getNewTabAnchor(null, adjacentTab, {
+              url: options.policyURL ?? uriString,
+              fromExternal: true,
+            })
+          : null;
+      const anchor = treeAnchor || adjacentTab;
+      const anchorEnd = anchor?.splitview?.tabs?.at(-1) || anchor;
+      const tabIndex = Number.isInteger(anchorEnd?._tPos)
+        ? anchorEnd._tPos + 1
+        : this.tabs.length;
+      const tabGroup =
+        options.tabGroup === undefined
+          ? (adjacentTab?.group ?? null)
+          : options.tabGroup;
 
       return this.addTab(uriString, {
         ...options,
         tabIndex,
+        tabGroup,
       });
     }
 
@@ -3299,11 +4002,16 @@
         bulkOrderedOpen,
         charset,
         createLazyBrowser,
+        deferredBackgroundLoad = false,
         eventDetail,
         focusUrlBar,
         forceNotRemote,
         forceAllowDataURI,
+        forceRootEnd = false,
         fromExternal,
+        skipTreeAutoAttach = false,
+        treePlacement = null,
+        treeAnchorTab = null,
         inBackground = true,
         isCaptivePortalTab,
         elementIndex,
@@ -3313,6 +4021,7 @@
         noInitialLabel,
         openWindowInfo,
         openerBrowser,
+        openerURI,
         originPrincipal,
         originStoragePrincipal,
         ownerTab,
@@ -3324,7 +4033,11 @@
         initialBrowsingContextGroupId,
         skipAnimation,
         skipBackgroundNotify,
+        quiet = false,
+        skipSessionStoreInit = false,
         tabGroup,
+        policyURL,
+        preserveGroupMembership = false,
         triggeringPrincipal,
         userContextId,
         policyContainer,
@@ -3343,6 +4056,35 @@
         throw new Error(
           "Required argument triggeringPrincipal missing within addTab"
         );
+      }
+
+      const quietFromOpener = Boolean(
+        openerBrowser &&
+          this.isQuietOpenerBrowser(openerBrowser) &&
+          !window.windowUtils?.isHandlingUserInput
+      );
+      if (quietFromOpener && !this.tabContainer.isQuietTabStrip) {
+        return this.withDecoupledTabStrip(() =>
+          this.addTab(uriString, {
+            ...(arguments[1] || {}),
+            inBackground: true,
+            skipBackgroundNotify: true,
+            skipAnimation: true,
+            quiet: true,
+          })
+        );
+      }
+      const isQuietAdd = Boolean(
+        quiet || quietFromOpener || this.tabContainer.isQuietTabStrip
+      );
+      if (isQuietAdd) {
+        if (quietFromOpener) {
+          inBackground = true;
+        }
+        if (inBackground) {
+          skipBackgroundNotify = true;
+          skipAnimation = true;
+        }
       }
 
       if (!UserInteraction.running("browser.tabs.opening", window)) {
@@ -3379,6 +4121,17 @@
         (relatedToCurrent && this.selectedTab) ||
         null;
 
+      userContextId = this.TabIsolation.resolveContext({
+        userContextId,
+        openerTab,
+        openerBrowser,
+        originPrincipal,
+        triggeringPrincipal,
+        selectedTab: this.selectedTab,
+        fromExternal,
+        skipLoad,
+      });
+
       // When overflowing, new tabs are scrolled into view smoothly, which
       // doesn't go well together with the width transition. So we skip the
       // transition in that case.
@@ -3398,6 +4151,15 @@
       let usingPreloadedContent = false;
       let b, t;
 
+      const resolvedDeferralOpenerURI =
+        this.BackgroundTabDeferral?.resolveOpenerURI?.({
+          openerURI,
+          openerBrowser,
+          originPrincipal,
+          triggeringPrincipal,
+          referrerInfo,
+        }) || null;
+
       try {
         t = this._createTab({
           uriString,
@@ -3408,6 +4170,30 @@
           noInitialLabel,
           skipBackgroundNotify,
         });
+        if (resolvedDeferralOpenerURI) {
+          t._deferralOpenerURI = resolvedDeferralOpenerURI;
+        }
+        if (
+          createLazyBrowser &&
+          uriString &&
+          uriString !== "about:blank" &&
+          (deferredBackgroundLoad ||
+            this.BackgroundTabDeferral?.shouldDeferBackgroundLoad?.(uriString, {
+              inBackground: Boolean(inBackground),
+              postData,
+              privateBrowsingId:
+                typeof PrivateBrowsingUtils !== "undefined" &&
+                PrivateBrowsingUtils.isWindowPrivate(window)
+                  ? 1
+                  : 0,
+              openerURI: resolvedDeferralOpenerURI,
+              openerBrowser,
+              triggeringPrincipal,
+              referrerInfo,
+            }))
+        ) {
+          t.setAttribute("data-deferred-bg", "true");
+        }
         if (insertTab) {
           // Insert the tab into the tab container in the correct position.
           this.#insertTabAtIndex(t, {
@@ -3417,9 +4203,15 @@
             openerTab,
             pinned,
             bulkOrderedOpen,
-            tabGroup: tabGroup ?? openerTab?.group,
-            uriString,
+            tabGroup,
+            skipGroupPolicy: preserveGroupMembership || !!eventDetail?.adoptedTab,
+            uriString: policyURL ?? uriString,
+            loadedURIString: uriString,
+            hasExplicitPolicyURL: Boolean(policyURL),
             fromExternal,
+            forceRootEnd,
+            treePlacement,
+            treeAnchorTab,
           });
         }
 
@@ -3461,16 +4253,29 @@
           // state meaningfully. Session restore (the only caller who does this)
           // will have to do this work itself later, when the tabs have been
           // inserted.
-          if (insertTab) {
+          if (insertTab && !skipSessionStoreInit) {
+            let initialEntry = {
+              url: lazyBrowserURI?.spec || "about:blank",
+              title: lazyTabTitle,
+              triggeringPrincipal_base64:
+                E10SUtils.serializePrincipal(triggeringPrincipal),
+            };
+            if (referrerInfo) {
+              let serializedReferrer =
+                E10SUtils.serializeReferrerInfo(referrerInfo);
+              if (serializedReferrer) {
+                initialEntry.referrerInfo = serializedReferrer;
+              }
+            }
+            if (policyContainer) {
+              let serializedPolicy =
+                E10SUtils.serializePolicyContainer(policyContainer);
+              if (serializedPolicy) {
+                initialEntry.policyContainer = serializedPolicy;
+              }
+            }
             SessionStore.setTabState(t, {
-              entries: [
-                {
-                  url: lazyBrowserURI?.spec || "about:blank",
-                  title: lazyTabTitle,
-                  triggeringPrincipal_base64:
-                    E10SUtils.serializePrincipal(triggeringPrincipal),
-                },
-              ],
+              entries: [initialEntry],
               // Make sure to store the userContextId associated to the lazy tab
               // otherwise it would be created as a default tab when recreated on a
               // session restore (See Bug 1819794).
@@ -3507,13 +4312,21 @@
         this._fireTabOpen(t, tabOpenDetail);
 
         const treeTabs = this.TreeTabsService;
-        if (treeTabs.enabled) {
+        if (treeTabs.enabled && !skipTreeAutoAttach) {
           treeTabs.onTabOpened(t, {
-            opener: t.openerTab,
+            opener: forceRootEnd ? null : t.openerTab,
             currentTab: this.selectedTab,
             url: uriString,
             fromExternal,
             bulk: bulkOrderedOpen,
+            ...(isQuietAdd && inBackground
+              ? { quiet: true, suppressAutoExpand: true }
+              : {}),
+            ...(forceRootEnd
+              ? { treePlacement: "root-end" }
+              : treePlacement
+                ? { treePlacement, anchor: treeAnchorTab }
+                : {}),
           });
         }
 
@@ -3578,7 +4391,8 @@
 
       gSharedTabWarning.tabAdded(t);
 
-      if (!inBackground) {
+      const keepBackground = false;
+      if (!inBackground && !keepBackground) {
         this.selectedTab = t;
       }
       return t;
@@ -3760,9 +4574,25 @@
      * @param {boolean} [isAdoptingGroup=false]
      * @returns {MozTabbrowserTabGroup}
      */
-    _createTabGroup(id, color, collapsed, label = "", isAdoptingGroup = false) {
+    _createTabGroup(id, color, collapsed, label = "", isAdoptingGroup = false, properties = {}) {
       let group = document.createXULElement("tab-group", { is: "tab-group" });
       group.id = id;
+      if (properties.persistent === false) {
+        group.persistent = false;
+      }
+      group.noncontiguous = !!properties.noncontiguous;
+      group.strict = !!properties.strict;
+      group.allowlist = [...(properties.allowlist ?? [])];
+      group.blocklist = [...(properties.blocklist ?? [])];
+      if (properties.parentGroupId) {
+        group.setAttribute("parentgroupid", String(properties.parentGroupId));
+      }
+      if (properties.parentTabId) {
+        group.setAttribute("parenttabid", String(properties.parentTabId));
+      }
+      if (properties.workspaceId) {
+        group.workspaceId = properties.workspaceId;
+      }
       group.collapsed = collapsed;
       group.color = color;
       group.label = label;
@@ -3798,6 +4628,9 @@
      *   for technical reasons, such as when an already existing group
      *   switches windows).
      *   Causes the group create UI to be displayed and telemetry events to be fired.
+     * @param {boolean} [options.noncontiguous]
+     *   Keep members in their current positions. Defaults to true for groups
+     *   created through the group editor.
      * @param {string} [options.telemetryUserCreateSource]
      *   The means by which the tab group was created.
      *   @see TabMetrics.METRIC_SOURCE for possible values.
@@ -3813,11 +4646,21 @@
         isAdoptingGroup = false,
         isUserTriggered = false,
         telemetryUserCreateSource = "unknown",
+        noncontiguous = isUserTriggered,
+        collapsed = false,
+        persistent = true,
+        strict = false,
+        allowlist = [],
+        blocklist = [],
+        parentGroupId = null,
+        parentTabId = null,
+        workspaceId = null,
+        childGroups = [],
       } = {}
     ) {
       if (
-        !tabsAndSplitViews?.length ||
-        tabsAndSplitViews.some(
+        (!tabsAndSplitViews?.length && !childGroups?.length) ||
+        (tabsAndSplitViews || []).some(
           tabOrSplitView =>
             !this.isTab(tabOrSplitView) &&
             !this.isSplitViewWrapper(tabOrSplitView)
@@ -3842,22 +4685,44 @@
       let group = this._createTabGroup(
         id,
         color,
-        false,
+        collapsed,
         label,
-        isAdoptingGroup
+        isAdoptingGroup,
+        {
+          noncontiguous: noncontiguous || isUserTriggered,
+          persistent,
+          strict,
+          allowlist,
+          blocklist,
+          parentGroupId,
+          parentTabId,
+          workspaceId,
+        }
       );
+      // Wait for the creation panel to commit before gathering any tabs.
+      group._pendingContiguousCreation = isUserTriggered && !noncontiguous;
       this.tabContainer.insertBefore(
         group,
         insertBefore?.group ?? insertBefore
       );
-      group.addTabs(tabsAndSplitViews);
+      if (tabsAndSplitViews?.length) {
+        group.addTabs(tabsAndSplitViews);
+      }
+      if (childGroups?.length) {
+        for (const cg of childGroups) {
+          if (this.isTabGroup(cg) && cg !== group) {
+            cg.nestIntoGroup(group);
+          }
+        }
+      }
 
       // Bail out if the group is empty at this point. This can happen if all
       // provided tabs are pinned and therefore cannot be grouped.
-      if (!group.tabs.length) {
+      if (!group.tabs.length && !group.childGroups.length) {
         group.remove();
         return null;
       }
+      window.MozTabbrowserTabGroup?.refreshHierarchy?.(window);
 
       if (isUserTriggered) {
         group.dispatchEvent(
@@ -3901,6 +4766,91 @@
      *   @see TabMetrics.METRIC_SOURCE for possible values.
      *   Defaults to "unknown".
      */
+    isTabSeparator(tab) {
+      return Boolean(
+        tab && this.isTab(tab) && tab.hasAttribute?.("data-tab-separator")
+      );
+    }
+
+    addTabSeparator({
+      index,
+      beforeTab = null,
+      afterTab = null,
+      tabGroup = undefined,
+      parentTab = undefined,
+      sepId = null,
+    } = {}) {
+      let resolvedTabIndex = typeof index === "number" ? index : undefined;
+      if (resolvedTabIndex === undefined) {
+        if (beforeTab && Number.isInteger(beforeTab._tPos)) {
+          const targetFirst = beforeTab.splitview?.tabs?.[0] || beforeTab;
+          resolvedTabIndex = targetFirst._tPos;
+        } else if (afterTab && Number.isInteger(afterTab._tPos)) {
+          const targetEnd = afterTab.splitview?.tabs?.at(-1) || afterTab;
+          resolvedTabIndex = targetEnd._tPos + 1;
+        }
+      }
+      const contextRefTab = afterTab || beforeTab || null;
+      const effectiveGroup =
+        tabGroup !== undefined ? tabGroup : contextRefTab?.group ?? null;
+      const resolvedSepId =
+        sepId ||
+        Services.uuid?.generateUUID?.().toString().slice(1, -1) ||
+        `sep-${Date.now()}-${Math.round(Math.random() * 1e6)}`;
+
+      const tab = this.addTrustedTab("about:blank", {
+        createLazyBrowser: true,
+        skipAnimation: true,
+        inBackground: true,
+        noInitialLabel: true,
+        skipBackgroundNotify: true,
+        skipTreeAutoAttach: true,
+        ...(typeof resolvedTabIndex === "number"
+          ? { tabIndex: resolvedTabIndex }
+          : {}),
+        ...(effectiveGroup
+          ? { tabGroup: effectiveGroup, preserveGroupMembership: true }
+          : { tabGroup: null }),
+      });
+      if (!tab) {
+        return null;
+      }
+      tab.setAttribute("data-tab-separator", "true");
+      tab.setAttribute("data-separator-id", String(resolvedSepId));
+      tab.setAttribute("role", "separator");
+      if (contextRefTab?.hasAttribute?.("data-workspace-id")) {
+        const wsId = contextRefTab.getAttribute("data-workspace-id");
+        if (wsId) {
+          tab.setAttribute("data-workspace-id", wsId);
+        }
+      }
+      const resolvedParent =
+        parentTab !== undefined
+          ? parentTab
+          : afterTab
+            ? this.TreeTabsService?.getParent?.(afterTab) || null
+            : beforeTab
+              ? this.TreeTabsService?.getParent?.(beforeTab) || null
+              : null;
+      if (resolvedParent && this.TreeTabsService?.enabled) {
+        this.TreeTabsService.attachTab(tab, resolvedParent, {
+          ...(afterTab &&
+          this.TreeTabsService.getParent(afterTab) === resolvedParent
+            ? { insertAfter: afterTab }
+            : beforeTab &&
+                this.TreeTabsService.getParent(beforeTab) === resolvedParent
+              ? { insertBefore: beforeTab }
+              : {}),
+          suppressAutoExpand: true,
+        });
+      } else if (this.TreeTabsService?.enabled) {
+        this.TreeTabsService.detachTab?.(tab);
+        this.TreeTabsService.syncTabOrder?.(window);
+      }
+      this._tabAttrModified?.(tab, ["data-tab-separator", "data-separator-id"]);
+      return tab;
+    }
+
     async removeTabGroup(
       group,
       options = {
@@ -3912,9 +4862,12 @@
         this.tabGroupMenu.panel.hidePopup(options.animate);
       }
 
+      const groupsToRemove = [group, ...(group.descendantGroups || [])];
+      const allGroupTabs = groupsToRemove.flatMap(g => g.tabs);
+
       if (!options.skipPermitUnload) {
         // Process permit unload handlers and allow user cancel
-        let cancel = await this.runBeforeUnloadForTabs(group.tabs);
+        let cancel = await this.runBeforeUnloadForTabs(allGroupTabs);
         if (cancel) {
           if (SessionStore.getSavedTabGroup(group.id)) {
             // If this group is currently saved, it's being removed as part of a
@@ -3927,11 +4880,13 @@
         options.skipPermitUnload = true;
       }
 
-      if (group.tabs.length == this.tabs.length) {
+      if (allGroupTabs.length == this.tabs.length) {
         // explicit calls to removeTabGroup are not expected to save groups.
         // if removing this group closes a window, we need to tell the window
         // not to save the group.
-        group.saveOnWindowClose = false;
+        for (const g of groupsToRemove) {
+          g.saveOnWindowClose = false;
+        }
       }
 
       // This needs to be fired before tabs are removed because session store
@@ -3954,7 +4909,27 @@
       // tell removeTabs not to subprocess groups since we're removing a group.
       options.skipGroupCheck = true;
 
-      this.removeTabs(group.tabs, options);
+      const members = allGroupTabs;
+      members.forEach(tab => { tab._closingNativeGroup = true; });
+      try {
+        if (members.length) {
+          this.removeTabs(members, options);
+        }
+        for (const g of groupsToRemove.reverse()) {
+          if (
+            g.isConnected &&
+            !g.tabs.some(t => t.isConnected && !t.closing) &&
+            !(g.childGroups || []).some(cg => cg.isConnected)
+          ) {
+            g.dispatchEvent(new CustomEvent("TabGroupRemoved", { bubbles: true }));
+            g.remove();
+            Services.obs.notifyObservers(g, "browser-tabgroup-removed-from-dom");
+          }
+        }
+      } finally {
+        members.forEach(tab => { delete tab._closingNativeGroup; });
+        window.MozTabbrowserTabGroup?.refreshHierarchy?.(window);
+      }
     }
 
     /**
@@ -3964,13 +4939,38 @@
      * @param tab The tab to ungroup
      */
     ungroupTab(tab) {
-      if (!tab.group) {
+      delete tab._initialGroupPolicyState;
+      const group = tab.group;
+      if (!group) {
         return;
       }
 
-      this.#handleTabMove(tab, () =>
-        gBrowser.tabContainer.insertBefore(tab, tab.group.nextElementSibling)
-      );
+      if (group.noncontiguous) {
+        this.#handleTabMove(tab, () => group._removeLogicalTab(tab));
+        return;
+      }
+
+      const items = group.tabsAndSplitViews;
+      if (items.length <= 1 || items.at(-1) === tab) {
+        this.#handleTabMove(tab, () =>
+          gBrowser.tabContainer.insertBefore(tab, group.nextElementSibling)
+        );
+        return;
+      }
+
+      if (items[0] === tab) {
+        this.#handleTabMove(tab, () =>
+          gBrowser.tabContainer.insertBefore(tab, group)
+        );
+        return;
+      }
+
+      // Removing an interior tab from a contiguous group must not teleport it
+      // past the group: unwrap in place so every tab keeps its strip slot.
+      this.#handleTabMove(tab, () => {
+        group.noncontiguous = true;
+        group._removeLogicalTab(tab);
+      });
     }
 
     ungroupSplitView(splitView) {
@@ -3978,12 +4978,41 @@
         return;
       }
 
-      this.#handleTabMove(splitView, () =>
-        gBrowser.tabContainer.insertBefore(
-          splitView,
-          splitView.tabs[0].group.nextElementSibling
-        )
-      );
+      const group = splitView.tabs[0]?.group;
+      if (!group) {
+        return;
+      }
+
+      if (group.noncontiguous) {
+        this.#handleTabMove(splitView, () => {
+          for (const tab of splitView.tabs) {
+            tab.group?._removeLogicalTab(tab);
+          }
+        });
+        return;
+      }
+
+      const items = group.tabsAndSplitViews;
+      if (items.length <= 1 || items.at(-1) === splitView) {
+        this.#handleTabMove(splitView, () =>
+          gBrowser.tabContainer.insertBefore(splitView, group.nextElementSibling)
+        );
+        return;
+      }
+
+      if (items[0] === splitView) {
+        this.#handleTabMove(splitView, () =>
+          gBrowser.tabContainer.insertBefore(splitView, group)
+        );
+        return;
+      }
+
+      this.#handleTabMove(splitView, () => {
+        group.noncontiguous = true;
+        for (const tab of splitView.tabs) {
+          group._removeLogicalTab(tab);
+        }
+      });
     }
 
     /**
@@ -4000,6 +5029,16 @@
       }
       group.removedByAdoption = true;
       group.saveOnWindowClose = false;
+
+      const source = group.documentGlobal;
+      const tree = this.TreeTabsService;
+      const oldTabs = group.tabs;
+      const moving = new Set(oldTabs);
+      const survivors = new Map(source.gBrowser.tabs.filter(tab => !moving.has(tab)).map(tab => [tab, tab]));
+      const snapshots = tree.enabled ? oldTabs.filter(tab => !moving.has(tree.getParent(tab)))
+        .map(tab => tree.snapshotSubtree(tab)).filter(Boolean) : [];
+      const oldNodes = new Map(snapshots.flatMap(snapshot => snapshot.nodes).map(node => [node.tab, node]));
+      const adopted = new Map();
 
       let oldSelectedTab =
         selectTab && group.documentGlobal.gBrowser.selectedTab;
@@ -4030,11 +5069,13 @@
 
       for (let element of group.tabsAndSplitViews) {
         if (element.tagName == "tab-split-view-wrapper") {
+          const oldSplitTabs = element.tabs;
           splitview = this.adoptSplitView(element, {
             elementIndex,
             tabIndex,
           });
           newTabs.push(splitview);
+          oldSplitTabs.forEach((tab, index) => adopted.set(tab, splitview.tabs[index]));
           tabIndex = splitview.tabs[0]._tPos + splitview.tabs.length;
         } else {
           adoptedTab = this.adoptTab(element, {
@@ -4043,19 +5084,57 @@
             selectTab: element === oldSelectedTab,
           });
           newTabs.push(adoptedTab);
+          adopted.set(element, adoptedTab);
           // Put next tab after current one.
           elementIndex = undefined;
           tabIndex = adoptedTab._tPos + 1;
         }
       }
 
-      return this.addTabGroup(newTabs, {
+      const newGroup = this.addTabGroup(newTabs, {
         id: group.id,
         label: group.label,
         color: group.color,
         insertBefore: newTabs[0],
         isAdoptingGroup: true,
+        persistent: group.persistent,
+        noncontiguous: group.noncontiguous,
+        collapsed: group.collapsed,
+        strict: group.strict,
+        allowlist: group.allowlist,
+        blocklist: group.blocklist,
       });
+      if (tree.enabled) {
+        for (const tab of adopted.values()) {
+          tree.detachTab(tab);
+        }
+        for (const [oldTab, newTab] of adopted) {
+          const node = oldNodes.get(oldTab);
+          const parent = adopted.get(node?.parent);
+          if (parent) {
+            tree.attachTab(newTab, parent, { suppressAutoExpand: true });
+          }
+          if (node) {
+            tree.setSticky(newTab, node.sticky);
+            if (node.collapsed) {
+              tree.collapseSubtree(newTab);
+            }
+          }
+        }
+        if (!source.closed) {
+          for (const snapshot of snapshots) {
+            tree.restoreSubtreeSnapshot(snapshot, survivors);
+          }
+          source.gBrowser.TreeTabsStore.completeExternalRestore(source);
+        }
+        this.TreeTabsStore.completeExternalRestore(window);
+      } else {
+        this.TreeTabsStore.deferExternalRestore(window);
+        if (!source.closed) {
+          source.gBrowser.TreeTabsStore.deferExternalRestore(source);
+        }
+      }
+      return newGroup;
     }
 
     /**
@@ -4506,12 +5585,27 @@
         });
       }
 
+      if (
+        selectTab >= 1 &&
+        selectTab <= tabDataList.length &&
+        tabDataList[selectTab - 1]?.attributes?.["data-tab-separator"] == "true"
+      ) {
+        const nonSepIdx = tabDataList.findIndex(
+          td => td?.attributes?.["data-tab-separator"] != "true"
+        );
+        if (nonSepIdx !== -1) {
+          selectTab = nonSepIdx + 1;
+        }
+      }
+
       // We create each tab and browser, but only insert them
       // into a document fragment so that we can insert them all
       // together. This prevents synch reflow for each tab
       // insertion.
       for (var i = 0; i < tabDataList.length; i++) {
         let tabData = tabDataList[i];
+        let isSeparatorTab =
+          tabData.attributes?.["data-tab-separator"] == "true";
 
         let userContextId = tabData.userContextId;
         let select = i == selectTab - 1;
@@ -4524,6 +5618,7 @@
         // the logic for both horizontal and vertical tabs in bug 1910097.
         if (
           select &&
+          !isSeparatorTab &&
           this.selectedTab.userContextId == userContextId &&
           !SessionStore.isTabRestoring(this.selectedTab) &&
           !this.tabContainer.verticalMode
@@ -4539,8 +5634,12 @@
 
         // Add a new tab if needed.
         if (!tab) {
+          let isCrashedTab = Boolean(tabData.crashed || tabData.crashedState);
           let createLazyBrowser =
-            restoreTabsLazily && !select && !tabData.pinned;
+            restoreTabsLazily && !select && (!tabData.pinned || isCrashedTab);
+          if (isSeparatorTab && !select) {
+            createLazyBrowser = true;
+          }
 
           let url = "about:blank";
           if (tabData.entries?.length) {
@@ -4551,10 +5650,12 @@
             url = tabData.entries[activeIndex].url;
           }
 
-          let preferredRemoteType = ChromeUtils.predictRemoteTypeForURI(url, {
-            window,
-            userContextId,
-          });
+          let preferredRemoteType = isCrashedTab
+            ? E10SUtils.NOT_REMOTE
+            : ChromeUtils.predictRemoteTypeForURI(url, {
+                window,
+                userContextId,
+              });
 
           // If we're creating a lazy browser, let tabbrowser know the future
           // URI because progress listeners won't get onLocationChange
@@ -4574,6 +5675,17 @@
             skipLoad: true,
             preferredRemoteType,
           });
+
+          if (isSeparatorTab) {
+            tab.setAttribute("data-tab-separator", "true");
+            if (tabData.attributes?.["data-separator-id"]) {
+              tab.setAttribute(
+                "data-separator-id",
+                tabData.attributes["data-separator-id"]
+              );
+            }
+            tab.setAttribute("role", "separator");
+          }
 
           if (select) {
             tabToSelect = tab;
@@ -4603,9 +5715,9 @@
           // processing
 
           if (tabGroup) {
-            if (!splitView) {
+            if (!splitView && !tabGroup.stateData.noncontiguous) {
               tabGroup.containingTabsFragment.appendChild(tab);
-            } else if (splitView?.node) {
+            } else if (splitView?.node && !tabGroup.stateData.noncontiguous) {
               tabGroup.containingTabsFragment.appendChild(splitView.node);
             }
 
@@ -4616,9 +5728,19 @@
                 tabGroup.stateData.id,
                 tabGroup.stateData.color,
                 tabGroup.stateData.collapsed,
-                tabGroup.stateData.name
+                tabGroup.stateData.name,
+                false,
+                tabGroup.stateData
               );
               tabsFragment.appendChild(tabGroup.node);
+            }
+            if (tabGroup.stateData.noncontiguous) {
+              if (!splitView) {
+                tabsFragment.appendChild(tab);
+              } else if (splitView.node) {
+                tabsFragment.appendChild(splitView.node);
+              }
+              (tabGroup.logicalTabs ??= []).push(tab);
             }
           }
         } else {
@@ -4641,13 +5763,39 @@
         tab.initialize();
       }
 
+      // Materialize any 0-direct-tab parent tab groups (wrapping child groups)
+      for (const tabGroup of tabGroupWorkingData.values()) {
+        if (!tabGroup.node) {
+          tabGroup.node = this._createTabGroup(
+            tabGroup.stateData.id,
+            tabGroup.stateData.color,
+            tabGroup.stateData.collapsed,
+            tabGroup.stateData.name,
+            false,
+            tabGroup.stateData
+          );
+          let firstChildEntry = Array.from(tabGroupWorkingData.values()).find(
+            other =>
+              other.node &&
+              other.stateData.parentGroupId === tabGroup.stateData.id
+          );
+          if (firstChildEntry?.node?.parentNode === tabsFragment) {
+            tabsFragment.insertBefore(tabGroup.node, firstChildEntry.node);
+          } else {
+            tabsFragment.appendChild(tabGroup.node);
+          }
+        }
+      }
+
       // inject the top-level tab and tab group DOM nodes
       this.tabContainer.appendChild(tabsFragment);
 
       // inject tab DOM nodes into the now-connected tab group and split view DOM nodes
       for (const tabGroup of tabGroupWorkingData.values()) {
         if (tabGroup.node) {
-          tabGroup.node.appendChild(tabGroup.containingTabsFragment);
+          if (!tabGroup.node.noncontiguous) {
+            tabGroup.node.appendChild(tabGroup.containingTabsFragment);
+          }
         }
       }
       for (const splitView of splitViewWorkingData.values()) {
@@ -4655,6 +5803,12 @@
           splitView.node.addTabs(splitView.tabs, { isSessionRestore: true });
         }
       }
+      for (const tabGroup of tabGroupWorkingData.values()) {
+        if (tabGroup.logicalTabs?.length) {
+          tabGroup.node._addLogicalTabs(tabGroup.logicalTabs);
+        }
+      }
+      window.MozTabbrowserTabGroup?.refreshHierarchy?.(window);
 
       for (let [tab, hiddenBy] of hiddenTabs) {
         let event = document.createEvent("Events");
@@ -4871,9 +6025,15 @@
         openerTab,
         pinned,
         bulkOrderedOpen,
-        tabGroup,
+        tabGroup = openerTab?.group,
         uriString,
+        loadedURIString = uriString,
+        hasExplicitPolicyURL = false,
         fromExternal,
+        skipGroupPolicy = false,
+        forceRootEnd = false,
+        treePlacement = null,
+        treeAnchorTab = null,
       } = {}
     ) {
       // If this new tab is owned by another, assert that relationship
@@ -4881,8 +6041,15 @@
         tab.owner = ownerTab;
       }
 
+      const hasExplicitIndex =
+        typeof elementIndex == "number" || typeof tabIndex == "number";
+      let hasSpatialTarget = hasExplicitIndex;
       // Ensure we have an index if one was not provided.
-      if (typeof elementIndex != "number" && typeof tabIndex != "number") {
+      if (forceRootEnd) {
+        elementIndex = Infinity;
+        tabGroup = null;
+        hasSpatialTarget = false;
+      } else if (!hasExplicitIndex) {
         // Move the new tab after another tab if needed, to the end otherwise.
         elementIndex = Infinity;
         // Tree tabs place a new tab after the subtree it will join, so the
@@ -4899,7 +6066,14 @@
             treeAnchor = this.TreeTabsService.getNewTabAnchor(
               openerTab,
               this.selectedTab,
-              { url: uriString, fromExternal }
+              {
+                url: uriString,
+                fromExternal,
+                userContextId: tab.userContextId,
+                ...(treePlacement
+                  ? { treePlacement, anchor: treeAnchorTab }
+                  : {}),
+              }
             );
           }
         }
@@ -4916,9 +6090,28 @@
             openerTab && this.#lastRelatedTabMap.get(openerTab);
           let previousTab =
             treeAnchor || lastRelatedTab || openerTab || this.selectedTab;
-          if (!tabGroup) {
-            tabGroup = previousTab.group;
+          if (tabGroup === undefined) {
+            tabGroup = this.selectedTab.group;
           }
+          const anchorEndTab =
+            previousTab?.splitview?.tabs?.at(-1) || previousTab;
+          const nextPhysicalAfterAnchor =
+            Number.isInteger(anchorEndTab?._tPos)
+              ? this.tabs[anchorEndTab._tPos + 1]
+              : null;
+          const usePhysicalTreeIndex = Boolean(
+            treeAnchor &&
+              previousTab === treeAnchor &&
+              previousTab.isOpen &&
+              !previousTab.hidden &&
+              !previousTab.pinned &&
+              !previousTab.hasAttribute?.("data-workspace-hidden") &&
+              previousTab.documentGlobal == window &&
+              Number.isInteger(anchorEndTab?._tPos) &&
+              (!previousTab.visible ||
+                (nextPhysicalAfterAnchor && !nextPhysicalAfterAnchor.visible) ||
+                nextPhysicalAfterAnchor?.dataset?.treeHidden == "true")
+          );
           if (
             !treeAnchor &&
             Services.prefs.getBoolPref(
@@ -4927,15 +6120,25 @@
             previousTab.pinned
           ) {
             elementIndex = Infinity;
+          } else if (usePhysicalTreeIndex) {
+            // A folded tree descendant, collapsed-group member, or folded
+            // immediate child has no row in dragAndDropElements, so use its
+            // live physical index after the last pane of any split view.
+            elementIndex = undefined;
+            tabIndex = anchorEndTab._tPos + 1;
+            hasSpatialTarget = true;
           } else if (previousTab.visible && previousTab.splitview) {
             elementIndex =
               this.tabContainer.dragAndDropElements.indexOf(
                 previousTab.splitview
               ) + 1;
+            hasSpatialTarget = true;
           } else if (previousTab.visible) {
             elementIndex = previousTab.elementIndex + 1;
+            hasSpatialTarget = true;
           } else if (previousTab == FirefoxViewHandler.tab) {
             elementIndex = 0;
+            hasSpatialTarget = true;
           }
 
           if (lastRelatedTab) {
@@ -4970,6 +6173,79 @@
       /** @type {MozTabbrowserTab|undefined} */
       let itemAfter = allItems.at(index);
 
+      // A null group comes from an ungrouped source or an explicit opt-out.
+      // An indexed insertion with no source may still inherit its position's group.
+      const keepUngrouped = tabGroup === null;
+      tab._policyInitialURL = uriString;
+      let rejectedGroup = !skipGroupPolicy && tabGroup &&
+        !this.TabGroupPolicy.admits(tabGroup, uriString);
+      if (rejectedGroup) {
+        tabGroup = null;
+        tab._rejectedByGroupPolicy = true;
+      }
+      // When a new tab inherits a contiguous group but its true spatial slot
+      // lies outside that group's physical span (for example, after an
+      // ungrouped or differently grouped child subtree), unwrap the inherited
+      // group in place so groups never block or yank tabs out of tree order.
+      if (tabGroup && !tabGroup.noncontiguous && hasSpatialTarget) {
+        const groupFirstTab = tabGroup.tabs?.[0];
+        const groupLastTab = tabGroup.tabs?.at(-1);
+        const nextAfterGroup =
+          groupLastTab && Number.isInteger(groupLastTab._tPos)
+            ? this.tabs[groupLastTab._tPos + 1]
+            : undefined;
+        const atGroupPhysicalSpan =
+          itemAfter?.group == tabGroup ||
+          (!itemAfter && !nextAfterGroup) ||
+          (nextAfterGroup &&
+            (itemAfter === nextAfterGroup ||
+              itemAfter === nextAfterGroup.splitview ||
+              (this.isTabGroupLabel(itemAfter) &&
+                nextAfterGroup.group === itemAfter.group))) ||
+          itemAfter === tabGroup ||
+          (groupFirstTab &&
+            (itemAfter === groupFirstTab ||
+              itemAfter === groupFirstTab.splitview)) ||
+          (this.isTabGroupLabel(itemAfter) && itemAfter.group === tabGroup);
+        if (!atGroupPhysicalSpan) {
+          tabGroup.noncontiguous = true;
+        }
+      }
+      let logicalGroup = tabGroup?.noncontiguous ? tabGroup : null;
+      if (logicalGroup) {
+        tabGroup = null;
+      }
+      const physicalGroup = itemAfter?.closest?.("tab-group");
+      if (!tabGroup && physicalGroup && !physicalGroup.noncontiguous) {
+        const firstTab = physicalGroup.tabs[0];
+        const atStartEdge =
+          this.isTabGroupLabel(itemAfter) ||
+          itemAfter == firstTab ||
+          itemAfter == firstTab?.splitview;
+        const rejectedByPhysicalGroup =
+          !logicalGroup &&
+          !keepUngrouped &&
+          (rejectedGroup ||
+            (!skipGroupPolicy &&
+              !this.TabGroupPolicy.admits(physicalGroup, uriString)));
+        if (atStartEdge && (logicalGroup || keepUngrouped || rejectedByPhysicalGroup)) {
+          // Outer leading edge: place cleanly before the group without
+          // needing to unwrap its contiguous DOM container.
+          itemAfter = physicalGroup;
+          if (rejectedByPhysicalGroup) {
+            tab._rejectedByGroupPolicy = true;
+          }
+        } else if (logicalGroup || keepUngrouped || rejectedByPhysicalGroup) {
+          // Interior slot: groups are logical membership overlays and must not
+          // block ungrouped tabs, policy-rejected tabs, or other groups.
+          // Unwrap the group in place so every existing tab keeps its slot.
+          physicalGroup.noncontiguous = true;
+          if (rejectedByPhysicalGroup) {
+            tab._rejectedByGroupPolicy = true;
+          }
+        }
+      }
+
       if (pinned && !itemAfter?.pinned) {
         itemAfter = null;
       } else if (itemAfter?.splitview) {
@@ -4987,8 +6263,8 @@
 
       if (tabGroup) {
         if (
-          (this.isTab(itemAfter) && itemAfter.group == tabGroup) ||
-          this.isSplitViewWrapper(itemAfter)
+          (this.isTab(itemAfter) || this.isSplitViewWrapper(itemAfter)) &&
+          itemAfter.group == tabGroup
         ) {
           // Place at the front of, or between tabs in, the same tab group
           this.tabContainer.insertBefore(tab, itemAfter);
@@ -4999,7 +6275,7 @@
           tabGroup.appendChild(tab);
         }
       } else if (
-        (this.isTab(itemAfter) && itemAfter.group?.tabs[0] == itemAfter) ||
+        (this.isTab(itemAfter) && !itemAfter.group?.noncontiguous && itemAfter.group?.tabs[0] == itemAfter) ||
         this.isTabGroupLabel(itemAfter)
       ) {
         // If there is ambiguity around whether or not a tab should be inserted
@@ -5017,6 +6293,30 @@
           ? this.tabContainer.pinnedTabsContainer
           : this.tabContainer;
         tabContainer.insertBefore(tab, itemAfter);
+      }
+
+      logicalGroup?._addLogicalTabs([tab]);
+
+      const inheritedGroup = !skipGroupPolicy ? (logicalGroup ?? tabGroup) : null;
+      if (inheritedGroup && tab.group === inheritedGroup) {
+        if (
+          openerTab?.group === inheritedGroup ||
+          (fromExternal && this.selectedTab?.group === inheritedGroup)
+        ) {
+          SessionStore.setCustomTabValue(
+            tab,
+            "waterfox-group-inherited",
+            inheritedGroup.id
+          );
+        }
+        tab._initialGroupPolicyState = {
+          group: inheritedGroup,
+          initialSpec: uriString || "",
+          loadedSpec: loadedURIString || "",
+          hadExplicitDestination:
+            (hasExplicitPolicyURL && !isBlankPageURL(uriString)) ||
+            Boolean(loadedURIString && !isBlankPageURL(loadedURIString)),
+        };
       }
 
       if (tab.group?.collapsed) {
@@ -5143,7 +6443,7 @@
 
       let duplicateTabs = [];
       for (let tab of this.tabs) {
-        if (tab == aTab || tab.pinned) {
+        if (tab == aTab || tab.pinned || tab.hidden) {
           continue;
         }
         if (aTab.multiselected && tab.multiselected) {
@@ -5385,7 +6685,7 @@
           if (toBlurTo) {
             this._getSwitcher().warmupTab(toBlurTo);
           }
-        } else if (!skipPermitUnload && this._hasBeforeUnload(tab)) {
+        } else if (!skipPermitUnload && this.LinkedTabs.needsBeforeUnload(tab, tabs) && this._hasBeforeUnload(tab)) {
           let timerId = Glean.browserTabclose.permitUnloadTime.start();
           // We need to block while calling permitUnload() because it
           // processes the event queue and may lead to another removeTab()
@@ -5438,15 +6738,22 @@
       // Doing this first would cause content process main threads to be busy and delay
       // beforeunload responses, which would be user-visible.
       if (!skipRemoves) {
-        for (let tab of tabsWithoutBeforeUnload) {
-          this.removeTab(tab, {
-            animate,
-            prewarmed: true,
-            skipPermitUnload,
-            skipSessionStore,
-            isUserTriggered,
-            telemetrySource,
-          });
+        const removeBatch = () => {
+          for (let tab of tabsWithoutBeforeUnload) {
+            this.removeTab(tab, {
+              animate,
+              prewarmed: true,
+              skipPermitUnload,
+              skipSessionStore,
+              isUserTriggered,
+              telemetrySource,
+            });
+          }
+        };
+        if (this.TreeTabsService.enabled && tabsWithoutBeforeUnload.length > 1) {
+          this.TreeTabsUI.withFinalTreeRender(window, removeBatch);
+        } else {
+          removeBatch();
         }
       }
 
@@ -5579,6 +6886,9 @@
         telemetrySource,
       } = {}
     ) {
+      if (this.tabContainer.isQuietTabStrip) {
+        animate = false;
+      }
       // When 'closeWindowWithLastTab' pref is enabled, closing all tabs
       // can be considered equivalent to closing the window.
       if (
@@ -5627,7 +6937,7 @@
         if (!skipGroupCheck) {
           let [groups, leftoverTabs] = this.#separateWholeGroups(tabs);
           groups.forEach(group => {
-            if (!skipSessionStore) {
+            if (!skipSessionStore && group.persistent !== false) {
               group.save();
             }
             this.removeTabGroup(group, {
@@ -5719,6 +7029,9 @@
         telemetrySource,
       } = {}
     ) {
+      if (this.tabContainer.isQuietTabStrip) {
+        animate = false;
+      }
       if (UserInteraction.running("browser.tabs.opening", window)) {
         UserInteraction.finish("browser.tabs.opening", window);
       }
@@ -5772,42 +7085,58 @@
           );
         }
         if (!this.TreeTabsStore.isTabStateFrozen(aTab)) {
-          this.TreeTabsStore.saveTabState(aTab, { force: true });
+          this.TreeTabsStore.saveTabState(aTab, { force: true, closing: true });
           for (const descendant of treeTabs.getDescendants(aTab)) {
-            this.TreeTabsStore.saveTabState(descendant, { force: true });
+            this.TreeTabsStore.saveTabState(descendant, {
+              force: true,
+              closing: true,
+            });
           }
         }
       }
 
-      if (
-        !this._beginRemoveTab(aTab, {
-          closingTabs: closeSet,
-          closeWindowFastpath: true,
-          skipPermitUnload,
-          closeWindowWithLastTab,
-          prewarmed,
-          skipSessionStore,
-          isUserTriggered,
-          telemetrySource,
-        })
-      ) {
-        Glean.browserTabclose.timeAnim.cancel(aTab._closeTimeAnimTimerId);
-        Glean.browserTabclose.timeNoAnim.cancel(aTab._closeTimeNoAnimTimerId);
-        aTab._closeTimeAnimTimerId = null;
-        aTab._closeTimeNoAnimTimerId = null;
-        if (startedClosedTreeSet) {
-          this.TreeTabsStore.cancelClosedTreeSet(window);
+      const runCloseAndNotify = () => {
+        if (
+          !this._beginRemoveTab(aTab, {
+            closingTabs: closeSet,
+            closeWindowFastpath: true,
+            skipPermitUnload,
+            closeWindowWithLastTab,
+            prewarmed,
+            skipSessionStore,
+            isUserTriggered,
+            telemetrySource,
+          })
+        ) {
+          Glean.browserTabclose.timeAnim.cancel(aTab._closeTimeAnimTimerId);
+          Glean.browserTabclose.timeNoAnim.cancel(aTab._closeTimeNoAnimTimerId);
+          aTab._closeTimeAnimTimerId = null;
+          aTab._closeTimeNoAnimTimerId = null;
+          if (startedClosedTreeSet) {
+            this.TreeTabsStore.cancelClosedTreeSet(window);
+          }
+          return false;
         }
-        return;
-      }
 
-      if (treeTabs.enabled) {
-        treeTabs.onTabClosed(aTab, {
-          isUserTriggered: treeCloseIsUserTriggered,
-        });
-        if (startedClosedTreeSet) {
-          this.TreeTabsStore.finishClosedTreeSet(window);
+        if (treeTabs.enabled) {
+          treeTabs.onTabClosed(aTab, {
+            isUserTriggered: treeCloseIsUserTriggered,
+          });
+          if (startedClosedTreeSet) {
+            this.TreeTabsStore.finishClosedTreeSet(window);
+          }
         }
+        return true;
+      };
+
+      const canCoalesceTreeRender =
+        treeTabs.enabled &&
+        (skipPermitUnload || prewarmed || !this._hasBeforeUnload(aTab));
+      const beganRemove = canCoalesceTreeRender
+        ? this.TreeTabsUI.withFinalTreeRender(window, runCloseAndNotify)
+        : runCloseAndNotify();
+      if (!beganRemove) {
+        return;
       }
 
       let lockTabSizing =
@@ -5915,6 +7244,11 @@
       if (aTab.closing || this.#windowIsClosing) {
         return false;
       }
+
+      if (!this.LinkedTabs.onTabRemoving(aTab, { adoptedByTab, closingTabs })) {
+        return false;
+      }
+      skipPermitUnload ||= !this.LinkedTabs.needsBeforeUnload(aTab, [aTab, ...closingTabs]);
 
       var browser = this.getBrowserForTab(aTab);
       if (
@@ -6054,6 +7388,18 @@
       // dispatched.
       this.replaceInSuccession(aTab, aTab.successor);
       this.setSuccessor(aTab, null);
+
+      // Flush the tab's live Tree Tabs state into SessionStore extData right
+      // before TabClose fires so undoCloseTab (Ctrl+Shift+T) never snapshots
+      // stale debounced ancestors or sibling hints after a recent move/promote.
+      if (
+        this.TreeTabsService?.enabled &&
+        !this.TreeTabsStore?.isTabStateFrozen?.(aTab)
+      ) {
+        try {
+          this.TreeTabsStore.saveTabState(aTab, { force: true });
+        } catch {}
+      }
 
       // We're committed to closing the tab now.
       // Dispatch a notification.
@@ -6360,7 +7706,29 @@
       } // Do nothing
 
       if (event.button == 1) {
-        BrowserCommands.openTab({ event });
+        if (
+          node?.id === "tabs-newtab-button" ||
+          node?.id === "vertical-tabs-newtab-button"
+        ) {
+          let url = BROWSER_NEW_TAB_URL;
+          let allowThirdPartyFixup = false;
+          if (
+            Services.prefs.getBoolPref("middlemouse.paste", false) &&
+            typeof gMiddleClickNewTabUsesPasteboard !== "undefined" &&
+            gMiddleClickNewTabUsesPasteboard &&
+            typeof readFromClipboard === "function"
+          ) {
+            let clipboard = readFromClipboard();
+            clipboard = UrlbarUtils.stripUnsafeProtocolOnPaste(clipboard).trim();
+            if (clipboard) {
+              url = clipboard;
+              allowThirdPartyFixup = true;
+            }
+          }
+          this.addNewTabAtEnd({ url, allowThirdPartyFixup });
+        } else {
+          BrowserCommands.openTab({ event });
+        }
         // Stop the propagation of the click event, to prevent the event from being
         // handled more than once.
         // E.g. see https://bugzilla.mozilla.org/show_bug.cgi?id=1657992#c4
@@ -6388,7 +7756,12 @@
 
       let excludeTabs = new Set(aExcludeTabs);
       for (let tab of this.tabContainer.allTabs) {
-        if (!tab.linkedPanel || tab.closing || tab._closedInMultiselection) {
+        if (
+          !tab.linkedPanel ||
+          tab.closing ||
+          tab._closedInMultiselection ||
+          tab.hasAttribute?.("data-tab-separator")
+        ) {
           excludeTabs.add(tab);
         }
       }
@@ -6498,6 +7871,8 @@
       if (!aTab.selected) {
         return;
       }
+      // Record the scope before _findTabToBlurTo adds unrelated exclusions.
+      const bulk = aExcludeTabs.length > 1 || aTab._closedInMultiselection;
       let nextTab = this._findTabToBlurTo(aTab, aExcludeTabs);
       if (
         nextTab ||
@@ -6506,7 +7881,16 @@
             tab => tab != aTab && !aExcludeTabs.includes(tab)
           ))
       ) {
-        this._selectTabOrFallback(nextTab);
+        // A bulk close can select a distant loaded tab across many lazy
+        // rows. Leave the strip anchored by Gecko. Do not replay old pixel
+        // offsets over rows removed above the viewport or a new wheel event.
+        if (bulk && this.tabContainer.verticalMode) {
+          this.withDecoupledTabStrip(() => this._selectTabOrFallback(nextTab), {
+            preserveViewport: false,
+          });
+        } else {
+          this._selectTabOrFallback(nextTab);
+        }
       }
     }
 
@@ -6548,7 +7932,7 @@
 
       // That's gBrowser for the other window, not the tab's browser!
       var remoteBrowser = aOtherTab.documentGlobal.gBrowser;
-      var isPending = aOtherTab.hasAttribute("pending");
+      var isPending = aOtherTab.hasAttribute("pending") || !aOtherTab.linkedPanel;
 
       let otherTabListener = remoteBrowser._getTabProgressListener(aOtherTab);
       let stateFlags = 0;
@@ -6590,6 +7974,15 @@
       }
 
       let modifiedAttrs = [];
+      if (aOtherTab.hasAttribute("waterfox-custom-title")) {
+        aOurTab.setAttribute(
+          "waterfox-custom-title",
+          aOtherTab.getAttribute("waterfox-custom-title")
+        );
+      } else {
+        aOurTab.removeAttribute("waterfox-custom-title");
+      }
+      modifiedAttrs.push("waterfox-custom-title");
       if (aOtherTab.hasAttribute("muted")) {
         aOurTab.toggleAttribute("muted", true);
         aOurTab.muteReason = aOtherTab.muteReason;
@@ -6724,6 +8117,7 @@
       // If the tab was already selected (this happens in the scenario
       // of replaceTabWithWindow), notify onLocationChange, etc.
       if (aOurTab.selected) {
+        this.LinkedTabs.activate(aOurTab);
         this.updateCurrentBrowser(true);
       }
 
@@ -6752,31 +8146,82 @@
       this.#tabListeners.set(aTab, aListener);
     }
 
+    _createTabProgressListener(aTab, aBrowser, aStateFlags = 0) {
+      return new TabProgressListener(aTab, aBrowser, false, false, aStateFlags);
+    }
+
     swapBrowsers(aOurTab, aOtherTab) {
+      let ourBrowser = this.getBrowserForTab(aOurTab);
       let otherBrowser = aOtherTab.linkedBrowser;
       let otherTabBrowser = otherBrowser.getTabBrowser();
+      let srcBrowserId = otherBrowser.browserId;
+
+      const wasMuted = aOtherTab.hasAttribute("muted");
+      const oldMuteReason = aOtherTab.muteReason;
+      const hadSharing = aOtherTab.hasAttribute("sharing");
+      const sharingAttr = hadSharing ? aOtherTab.getAttribute("sharing") : null;
+      const sharingState = otherBrowser._sharingState;
+      const hadPiP = aOtherTab.hasAttribute("pictureinpicture");
 
       // We aren't closing the other tab so, we also need to swap its tablisteners.
       let filter = otherTabBrowser._getTabProgressFilter(aOtherTab);
       let tabListener = otherTabBrowser._getTabProgressListener(aOtherTab);
+      let otherStateFlags = tabListener?._stateFlags || 0;
+      let ourStateFlags = this.#tabListeners.get(aOurTab)?._stateFlags || 0;
       otherBrowser.webProgress.removeProgressListener(filter);
       filter.removeProgressListener(tabListener);
 
       // Perform the docshell swap through the common mechanism.
-      this._swapBrowserDocShells(aOurTab, otherBrowser);
+      this._swapBrowserDocShells(aOurTab, otherBrowser, otherStateFlags);
 
       // Restore the listeners for the swapped in tab.
-      tabListener = new otherTabBrowser.documentGlobal.TabProgressListener(
+      tabListener = otherTabBrowser._createTabProgressListener(
         aOtherTab,
         otherBrowser,
-        false,
-        false
+        ourStateFlags
       );
       otherTabBrowser._setTabProgressListener(aOtherTab, tabListener);
 
       const notifyAll = Ci.nsIWebProgress.NOTIFY_ALL;
       filter.addProgressListener(tabListener, notifyAll);
       otherBrowser.webProgress.addProgressListener(filter, notifyAll);
+
+      SitePermissions.copyTemporaryPermissions(
+        srcBrowserId,
+        otherBrowser,
+        ourBrowser
+      );
+
+      if (wasMuted != ourBrowser.audioMuted) {
+        if (wasMuted) {
+          ourBrowser.mute();
+        } else {
+          ourBrowser.unmute();
+        }
+      }
+      if (otherBrowser.audioMuted) {
+        otherBrowser.unmute();
+      }
+      aOurTab.toggleAttribute("muted", wasMuted);
+      aOurTab.muteReason = oldMuteReason;
+
+      if (sharingState || hadSharing) {
+        ourBrowser._sharingState = sharingState;
+        delete otherBrowser._sharingState;
+        if (hadSharing) {
+          aOurTab.setAttribute("sharing", sharingAttr);
+        }
+        webrtcUI.swapBrowserForNotification(otherBrowser, ourBrowser);
+      }
+
+      if (hadPiP) {
+        aOurTab.toggleAttribute("pictureinpicture", true);
+        aOtherTab.dispatchEvent(
+          new CustomEvent("TabSwapPictureInPicture", {
+            detail: aOurTab,
+          })
+        );
+      }
     }
 
     _swapBrowserDocShells(aOurTab, aOtherBrowser, aStateFlags) {
@@ -6864,7 +8309,7 @@
     }
 
     reloadTabs(tabs) {
-      for (let tab of tabs) {
+      for (let tab of new Set(tabs.map(entry => this.LinkedTabs.getOwner(entry)))) {
         try {
           this.getBrowserForTab(tab).reload();
         } catch (e) {
@@ -6874,7 +8319,7 @@
     }
 
     reloadTab(aTab) {
-      let browser = this.getBrowserForTab(aTab);
+      let browser = this.LinkedTabs.getContentBrowser(aTab);
       // Reset temporary permissions on the current tab. This is done here
       // because we only want to reset permissions on user reload.
       SitePermissions.clearTemporaryBlockPermissions(browser);
@@ -6917,6 +8362,10 @@
 
     getBrowserForTab(aTab) {
       return aTab.linkedBrowser;
+    }
+
+    getTabContentBrowser(aTab) {
+      return this.LinkedTabs.getContentBrowser(aTab) || aTab?.linkedBrowser;
     }
 
     showTab(aTab) {
@@ -7034,8 +8483,7 @@
      */
     replaceTabsWithWindow(contextTab, aOptions = {}) {
       if (this.isTabGroupLabel(contextTab)) {
-        // TODO bug 1967937: Pass contextTab.group instead.
-        return this.replaceTabWithWindow(contextTab, aOptions);
+        return this.replaceGroupWithWindow(contextTab.group, aOptions);
       }
 
       let elements;
@@ -7110,14 +8558,38 @@
         return null;
       }
       if (treeSnapshot) {
-        const restoreTree = subject => {
-          if (subject != win) {
-            return;
+        const recordAdoption = event => {
+          const adoptedBy = event.detail?.adoptedBy;
+          if (adoptedBy?.documentGlobal == win) {
+            adoptedTabMap.set(event.target, adoptedBy);
           }
+        };
+        const stopRecordingAdoptions = () => {
+          for (const tab of treeTabsToMove) {
+            tab.removeEventListener("TabClose", recordAdoption);
+          }
+          Services.obs.removeObserver(windowClosed, "domwindowclosed");
           Services.obs.removeObserver(
             restoreTree,
             "browser-delayed-startup-finished"
           );
+        };
+        const windowClosed = subject => {
+          if (subject == win) {
+            stopRecordingAdoptions();
+          }
+        };
+        for (const tab of treeTabsToMove) {
+          tab.addEventListener("TabClose", recordAdoption, { once: true });
+        }
+        // The initial about:blank document unloads before browser chrome loads.
+        // Only closing the window should cancel its pending tree restoration.
+        Services.obs.addObserver(windowClosed, "domwindowclosed");
+        const restoreTree = subject => {
+          if (subject != win) {
+            return;
+          }
+          stopRecordingAdoptions();
           win.gBrowser.TreeTabsStore.ensureUniqueTabGuids(win);
           const tabsByGuid = new Map();
           for (const tab of win.gBrowser.tabs) {
@@ -7128,7 +8600,7 @@
           }
           for (const [oldTab, guid] of treeGuids) {
             const newTab = tabsByGuid.get(guid);
-            if (newTab) {
+            if (newTab && !adoptedTabMap.has(oldTab)) {
               adoptedTabMap.set(oldTab, newTab);
             }
           }
@@ -7169,6 +8641,9 @@
       win.addEventListener(
         "before-initial-tab-adopted",
         () => {
+          if (treeSnapshot && !selectedTab.splitview) {
+            adoptedTabMap.set(selectedTab, win.gBrowser.selectedTab);
+          }
           let tabIndex = 0;
           for (let element of elements) {
             if (element !== selectedTab && element !== selectedTab.splitview) {
@@ -7354,8 +8829,19 @@
       // index to account for the fact that the act of moving (multiple) tabs
       // causes all following tabs to have a decreased index.
       let movingForwards = false;
+      let explicitNeighbor;
       if (this.isTab(element)) {
         movingForwards = tabIndex > element._tPos;
+      } else if (this.isTabGroup(element) && element.noncontiguous) {
+        let tabsInElement = new Set(element.tabs);
+        let nonMemberTabs = this.tabs.filter(tab => !tabsInElement.has(tab));
+        if (tabIndex < nonMemberTabs.length) {
+          explicitNeighbor = nonMemberTabs[tabIndex];
+          movingForwards = false;
+        } else {
+          explicitNeighbor = nonMemberTabs.at(-1) || null;
+          movingForwards = true;
+        }
       } else {
         // tab group or split view (mutually exclusive with being pinned).
         let tabsInElement = element.tabs;
@@ -7369,9 +8855,21 @@
       this.#handleTabMove(
         element,
         () => {
-          let neighbor = this.tabs[tabIndex];
-          if (forceUngrouped && neighbor?.group) {
-            neighbor = neighbor.group;
+          let neighbor =
+            explicitNeighbor !== undefined ? explicitNeighbor : this.tabs[tabIndex];
+          if (forceUngrouped && neighbor?.group && !neighbor.group.noncontiguous) {
+            const grp = neighbor.group;
+            const atOuterEdge = movingForwards
+              ? neighbor === grp.tabs.at(-1)
+              : neighbor === grp.tabs[0];
+            if (atOuterEdge) {
+              neighbor = grp;
+            } else {
+              // Moving an ungrouped tab or group to an interior slot of a
+              // contiguous group unwraps it in place instead of teleporting
+              // past all of its remaining members.
+              grp.noncontiguous = true;
+            }
           }
           if (neighbor?.splitview) {
             neighbor = neighbor.splitview;
@@ -7384,8 +8882,10 @@
 
           if (movingForwards && neighbor) {
             neighbor.after(element);
+          } else if (neighbor) {
+            neighbor.before(element);
           } else {
-            this.tabContainer.insertBefore(element, neighbor);
+            this.tabContainer.appendChild(element);
           }
         },
         { isUserTriggered, telemetrySource }
@@ -7445,9 +8945,11 @@
           moveBefore = true;
         }
       }
-      if (this.isTabGroupLabel(element)) {
-        element = element.group;
-        if (targetElement?.group) {
+      if (this.isTabGroupLabel(element) || this.isTabGroup(element)) {
+        if (this.isTabGroupLabel(element)) {
+          element = element.group;
+        }
+        if (targetElement?.group && !targetElement.group.noncontiguous) {
           targetElement = targetElement.group;
         }
       }
@@ -7469,7 +8971,7 @@
         // 4. Moving a tab group and the first unpinned tab is grouped:
         //    move the tab group right before the first unpinned tab's tab group.
         targetElement = this.tabs[this.pinnedTabCount];
-        if (targetElement.group) {
+        if (targetElement.group && !targetElement.group.noncontiguous) {
           targetElement = targetElement.group;
         }
         moveBefore = true;
@@ -7481,6 +8983,40 @@
         targetElement = targetElement.splitview;
       }
 
+      if (
+        metricsContext?.preserveGroupMembership &&
+        this.isTab(element) &&
+        !element.pinned
+      ) {
+        const elemGroup = element.group || null;
+        const tgtGroup =
+          targetElement && !this.isTabGroup(targetElement)
+            ? targetElement.group || null
+            : null;
+        if (elemGroup !== tgtGroup) {
+          if (tgtGroup && !tgtGroup.noncontiguous) {
+            const firstInGroup =
+              tgtGroup.tabs?.[0]?.splitview || tgtGroup.tabs?.[0] || null;
+            const lastInGroup =
+              tgtGroup.tabs?.at(-1)?.splitview || tgtGroup.tabs?.at(-1) || null;
+            if (!elemGroup && moveBefore && targetElement === firstInGroup) {
+              targetElement = tgtGroup;
+            } else if (
+              !elemGroup &&
+              !moveBefore &&
+              targetElement === lastInGroup
+            ) {
+              targetElement = tgtGroup;
+            } else {
+              tgtGroup.noncontiguous = true;
+            }
+          }
+          if (elemGroup && !elemGroup.noncontiguous) {
+            elemGroup.noncontiguous = true;
+          }
+        }
+      }
+
       let getContainer = () =>
         element.pinned
           ? this.tabContainer.pinnedTabsContainer
@@ -7490,7 +9026,11 @@
         element,
         () => {
           if (moveBefore) {
-            getContainer().insertBefore(element, targetElement);
+            if (targetElement) {
+              targetElement.before(element);
+            } else {
+              getContainer().appendChild(element);
+            }
           } else if (targetElement) {
             targetElement.after(element);
           } else {
@@ -7513,19 +9053,70 @@
       moveBefore = false,
       metricsContext
     ) {
-      this.#moveTabNextTo(
-        elements[0],
-        targetElement,
-        moveBefore,
-        metricsContext
-      );
-      for (let i = 1; i < elements.length; i++) {
+      const expanded = [];
+      const seen = new Set();
+      for (const el of elements) {
+        if (!el || seen.has(el)) {
+          continue;
+        }
+        seen.add(el);
+        expanded.push(el);
+        const grp = this.isTabGroupLabel(el)
+          ? el.group
+          : this.isTabGroup(el)
+            ? el
+            : null;
+        if (grp?.descendantGroups?.length) {
+          for (const desc of grp.descendantGroups) {
+            if (!seen.has(desc) && !seen.has(desc.labelElement)) {
+              seen.add(desc);
+              expanded.push(desc);
+            }
+          }
+        }
+      }
+      if (!expanded.length) {
+        return;
+      }
+      let effectiveTarget = targetElement;
+      if (!moveBefore && effectiveTarget) {
+        const tgtGroup = this.isTabGroupLabel(effectiveTarget)
+          ? effectiveTarget.group
+          : this.isTabGroup(effectiveTarget)
+            ? effectiveTarget
+            : null;
+        if (
+          tgtGroup?.descendantGroups?.length &&
+          (!tgtGroup.collapsed || this.isTabGroup(effectiveTarget))
+        ) {
+          const tail = tgtGroup.descendantGroups
+            .filter(d => !seen.has(d) && !seen.has(d.labelElement))
+            .at(-1);
+          if (tail && this.isTabGroup(effectiveTarget)) {
+            effectiveTarget = tail;
+          }
+        }
+      }
+      const moveAll = () => {
         this.#moveTabNextTo(
-          elements[i],
-          elements[i - 1],
-          false,
+          expanded[0],
+          effectiveTarget,
+          moveBefore,
           metricsContext
         );
+        for (let i = 1; i < expanded.length; i++) {
+          this.#moveTabNextTo(
+            expanded[i],
+            expanded[i - 1],
+            false,
+            metricsContext
+          );
+        }
+      };
+      if (this.TreeTabsService.enabled && expanded.length > 1) {
+        this.TreeTabsUI.withFinalTreeRender(window, moveAll);
+      } else {
+        moveAll();
       }
     }
 
@@ -7558,7 +9149,9 @@
           : aSplitViewWrapper.appendChild(aTab)
       );
       this.removeFromMultiSelectedTabs(aTab);
-      this.tabContainer._notifyBackgroundTab(aTab);
+      if (!this.tabContainer.isQuietTabStrip) {
+        this.tabContainer._notifyBackgroundTab(aTab);
+      }
     }
 
     /**
@@ -7574,8 +9167,23 @@
       if (aTab.pinned) {
         return;
       }
+      for (const tab of aTab.splitview?.tabs ?? [aTab]) {
+        delete tab._initialGroupPolicyState;
+        delete tab._rejectedByGroupPolicy;
+      }
       if (aTab.group && aTab.group.id === aGroup.id) {
         return;
+      }
+      if (aGroup.noncontiguous) {
+        this.#handleTabMove(aTab.splitview ?? aTab, () =>
+          aGroup._addLogicalTabs([aTab.splitview ?? aTab]), metricsContext
+        );
+        return;
+      }
+      if (aTab.group?.noncontiguous) {
+        for (const tab of aTab.splitview?.tabs ?? [aTab]) {
+          tab.group?._removeLogicalTab(tab);
+        }
       }
       if (aTab.splitview) {
         let splitViewTabs = aTab.splitview.tabs;
@@ -7586,7 +9194,9 @@
         );
         for (const splitViewTab of splitViewTabs) {
           this.removeFromMultiSelectedTabs(splitViewTab);
-          this.tabContainer._notifyBackgroundTab(splitViewTab);
+          if (!this.tabContainer.isQuietTabStrip) {
+            this.tabContainer._notifyBackgroundTab(splitViewTab);
+          }
         }
       } else {
         this.#handleTabMove(
@@ -7595,7 +9205,9 @@
           metricsContext
         );
         this.removeFromMultiSelectedTabs(aTab);
-        this.tabContainer._notifyBackgroundTab(aTab);
+        if (!this.tabContainer.isQuietTabStrip) {
+          this.tabContainer._notifyBackgroundTab(aTab);
+        }
       }
     }
 
@@ -7609,8 +9221,21 @@
       if (!this.isSplitViewWrapper(aSplitView)) {
         throw new Error("Can only move a split view into a tab group");
       }
+      for (const tab of aSplitView.tabs) {
+        delete tab._initialGroupPolicyState;
+        delete tab._rejectedByGroupPolicy;
+      }
       if (aSplitView.group && aSplitView.group.id === aGroup.id) {
         return;
+      }
+      if (aGroup.noncontiguous) {
+        this.#handleTabMove(aSplitView, () => aGroup._addLogicalTabs([aSplitView]), metricsContext);
+        return;
+      }
+      for (const tab of aSplitView.tabs) {
+        if (tab.group?.noncontiguous) {
+          tab.group._removeLogicalTab(tab);
+        }
       }
 
       let splitViewTabs = aSplitView.tabs;
@@ -7621,7 +9246,9 @@
       );
       for (const splitViewTab of splitViewTabs) {
         this.removeFromMultiSelectedTabs(splitViewTab);
-        this.tabContainer._notifyBackgroundTab(splitViewTab);
+        if (!this.tabContainer.isQuietTabStrip) {
+          this.tabContainer._notifyBackgroundTab(splitViewTab);
+        }
       }
     }
 
@@ -7683,6 +9310,7 @@
               previousTabState,
               currentTabState,
               isUserTriggered: metricsContext?.isUserTriggered ?? false,
+              preserveTreeParents: metricsContext?.preserveTreeParents ?? false,
               telemetrySource:
                 metricsContext?.telemetrySource ??
                 this.TabMetrics.METRIC_SOURCE.UNKNOWN,
@@ -7722,11 +9350,45 @@
 
       moveActionCallback();
 
+      for (const tab of tabs) {
+        const logicalGroup = tab._logicalGroup;
+        const physicalGroup = tab.closest("tab-group");
+        if (logicalGroup && (physicalGroup && physicalGroup != logicalGroup ||
+          tab.parentElement == this.tabContainer.pinnedTabsContainer)) {
+          logicalGroup._removeLogicalTab(tab);
+        }
+        if (
+          physicalGroup &&
+          tab._initialGroupPolicyState?.group !== physicalGroup
+        ) {
+          delete tab._initialGroupPolicyState;
+          delete tab._rejectedByGroupPolicy;
+        }
+      }
+
+      if (this.isTabGroup(element) && element.noncontiguous) {
+        // An explicit group move moves the exact member set, never the
+        // unrelated tabs between its members. Ordinary member moves keep
+        // their membership without gathering the rest of the group.
+        let anchor = element;
+        for (const member of [...new Set(tabs.map(tab => tab.splitview ?? tab))]) {
+          anchor.after(member);
+          anchor = member;
+        }
+      }
+
       // Clear tabs cache after moving nodes because the order of tabs may have
       // changed.
       this.tabContainer._invalidateCachedTabs();
       this.#lastRelatedTabMap = new WeakMap();
       this._updateTabsAfterInsert();
+
+      for (const group of new Set([
+        ...this.tabGroups.filter(g => g.noncontiguous),
+        ...tabs.map(tab => tab.group).filter(Boolean),
+      ])) {
+        group._refreshLogicalMembers();
+      }
 
       if (wasFocused) {
         this.selectedTab.focus();
@@ -7752,7 +9414,7 @@
           tab,
           previousTabStates[ii],
           currentTabState,
-          metricsContext
+          this.isTabGroup(element) ? { ...metricsContext, preserveTreeParents: true } : metricsContext
         );
 
         const treeTabs = this.TreeTabsService;
@@ -7851,6 +9513,13 @@
         }
       );
       let nextTabOrSplitview = nextTab?.splitview || nextTab;
+      if (!nextTab && selectedTab.group?.noncontiguous) {
+        return;
+      }
+      if (nextTab && (selectedTab.group?.noncontiguous || nextTab.group?.noncontiguous)) {
+        this.moveTabAfter(selectedTabOrSplitview, nextTabOrSplitview);
+        return;
+      }
       if (nextTab) {
         this.#handleTabMove(selectedTab, () => {
           if (!selectedTab.group && nextTab.group) {
@@ -7889,6 +9558,13 @@
         }
       );
       let previousTabOrSplitview = previousTab?.splitview || previousTab;
+      if (!previousTab && selectedTab.group?.noncontiguous) {
+        return;
+      }
+      if (previousTab && (selectedTab.group?.noncontiguous || previousTab.group?.noncontiguous)) {
+        this.moveTabBefore(selectedTabOrSplitview, previousTabOrSplitview);
+        return;
+      }
       if (previousTab) {
         this.#handleTabMove(selectedTab, () => {
           if (!selectedTab.group && previousTab.group) {
@@ -7934,22 +9610,30 @@
      */
     duplicateTab(aTab, aRestoreTabImmediately, aOptions) {
       const treeTabs = this.TreeTabsService;
+      const treePlacement = aOptions?.treePlacement || null;
+      const openInfo = {
+        duplicate: true,
+        opener: aTab,
+        currentTab: aTab,
+        ...(treePlacement ? { treePlacement, anchor: aTab } : {}),
+      };
       if (
         treeTabs.enabled &&
         aTab.documentGlobal == window &&
         typeof aOptions?.tabIndex != "number"
       ) {
-        // The duplicate becomes the source's next sibling, so place it
-        // right after the source's subtree.
-        const anchor = treeTabs.getSubtreeEndAnchor(aTab);
-        if (anchor) {
-          aOptions = { ...aOptions, tabIndex: anchor._tPos + 1 };
+        const anchor = treeTabs.getTriggerStripAnchor(aTab, aTab, openInfo);
+        if (anchor === null) {
+          aOptions = { ...aOptions, tabIndex: this.tabs.length };
+        } else if (anchor) {
+          const anchorEnd = anchor.splitview?.tabs?.at(-1) || anchor;
+          aOptions = { ...aOptions, tabIndex: anchorEnd._tPos + 1 };
         }
       }
       let newTab = SessionStore.duplicateTab(
         window,
         aTab,
-        0,
+        aOptions?.delta ?? 0,
         aRestoreTabImmediately,
         aOptions
       );
@@ -7957,11 +9641,7 @@
         Glean.tabgroup.tabInteractions.duplicate.add();
       }
       if (newTab && treeTabs.enabled && aTab.documentGlobal == window) {
-        treeTabs.onTabOpened(newTab, {
-          opener: aTab,
-          currentTab: aTab,
-          duplicate: true,
-        });
+        treeTabs.onTabOpened(newTab, openInfo);
       }
       return newTab;
     }
@@ -8711,11 +10391,12 @@
           debugStringArray.push(`(${pidLabel} ${pids.join(", ")})`);
         }
 
-        if (tab.linkedBrowser.docShellIsActive) {
+        const contentBrowser = this.getTabContentBrowser(tab);
+        if (contentBrowser.docShellIsActive) {
           debugStringArray.push("[A]");
         }
 
-        if (this.SponsorProtection.isProtectedBrowser(tab.linkedBrowser)) {
+        if (this.SponsorProtection.isProtectedBrowser(contentBrowser)) {
           debugStringArray.push("[S]");
         }
 
@@ -8728,10 +10409,11 @@
       let containerName = tab.userContextId
         ? ContextualIdentityService.getUserContextLabel(tab.userContextId)
         : "";
-      let tabGroupName = this.#isFirstOrLastInTabGroup(tab)
-        ? tab.group.name ||
-          this.tabLocalization.formatValueSync("tab-group-name-default")
-        : "";
+      let tabGroupName =
+        this.#isFirstOrLastInTabGroup(tab) || tab.group?.noncontiguous
+          ? tab.group.name ||
+            this.tabLocalization.formatValueSync("tab-group-name-default")
+          : "";
 
       if (containerName || tabGroupName) {
         let tabContextString;
@@ -9718,8 +11400,20 @@
           }
           delete this._browser.initialPageLoadedFromUserAction;
           delete this._browser.initiatedFromNonWebControlled;
-          // If the browser is loading it must not be crashed anymore
-          this._tab.removeAttribute("crashed");
+          // If the browser is loading a real navigation (not an internal blank
+          // or crashed placeholder for a still-pending crashed tab), it must
+          // not be crashed anymore.
+          let isBlankOrCrashedLoad =
+            !originalLocation ||
+            originalLocation.spec == "about:blank" ||
+            originalLocation.spec.startsWith("about:tabcrashed");
+          if (
+            !isBlankOrCrashedLoad ||
+            (!this._tab.hasAttribute("pending") &&
+              !this._browser.documentURI?.spec?.startsWith("about:tabcrashed"))
+          ) {
+            this._tab.removeAttribute("crashed");
+          }
         }
 
         if (this._shouldShowProgress(aRequest)) {
@@ -9993,6 +11687,39 @@
               AIWindow.isAIWindowActive(window) &&
                 AIWindow.isAIWindowContentPage(aLocation)
             );
+          }
+
+          const policyState = this._tab._initialGroupPolicyState;
+          if (policyState && !this._tab.hasAttribute("pending")) {
+            if (this._tab.group !== policyState.group) {
+              delete this._tab._initialGroupPolicyState;
+            } else if (aLocation && !isBlankPageURL(aLocation.spec)) {
+              delete this._tab._initialGroupPolicyState;
+              const destinationChanged =
+                !policyState.hadExplicitDestination ||
+                (aLocation.spec !== policyState.initialSpec &&
+                  aLocation.spec !== policyState.loadedSpec);
+              if (
+                destinationChanged &&
+                !gBrowser.TabGroupPolicy.admits(
+                  policyState.group,
+                  aLocation.spec
+                )
+              ) {
+                this._tab._policyInitialURL = aLocation.spec;
+                this._tab._rejectedByGroupPolicy = true;
+                if (
+                  !policyState.group.noncontiguous &&
+                  gBrowser.TreeTabsService.isActive(window) &&
+                  (gBrowser.TreeTabsService.getParent(this._tab) ||
+                    gBrowser.TreeTabsService.getChildren(this._tab).length) &&
+                  policyState.group.tabs.at(-1) !== this._tab
+                ) {
+                  policyState.group.noncontiguous = true;
+                }
+                gBrowser.ungroupTab(this._tab);
+              }
+            }
           }
         }
 
@@ -10549,13 +12276,24 @@ var TabContextMenu = {
       menuItem.disabled = disabled;
     }
 
+    const treeTabsActive =
+      gBrowser.TreeTabsService?.isActive?.(window) && !this.contextTab.pinned;
+
+    let contextNewChildTabButton = document.getElementById(
+      "context_openNewChildTab"
+    );
+    if (contextNewChildTabButton) {
+      contextNewChildTabButton.hidden = !treeTabsActive;
+    }
     let contextNewTabButton = document.getElementById("context_openANewTab");
-    // update context menu item strings for vertical tabs
+    // update context menu item strings for vertical tree tabs vs horizontal
     document.l10n.setAttributes(
       contextNewTabButton,
-      gBrowser.tabContainer?.verticalMode
-        ? "tab-context-new-tab-open-vertical"
-        : "tab-context-new-tab-open"
+      treeTabsActive
+        ? "waterfox-tab-context-new-sibling-tab"
+        : gBrowser.tabContainer?.verticalMode
+          ? "tab-context-new-tab-open-vertical"
+          : "tab-context-new-tab-open"
     );
 
     // Session store
@@ -10596,9 +12334,11 @@ var TabContextMenu = {
         this.contextTabs.map(t => t.group).filter(g => g)
       ).size;
 
-      let openGroupsToMoveTo = gBrowser.getAllTabGroups({
-        sortByLastSeenActive: true,
-      });
+      let openGroupsToMoveTo = gBrowser
+        .getAllTabGroups({
+          sortByLastSeenActive: true,
+        })
+        .filter(group => !group.hasAttribute("data-workspace-hidden"));
 
       // Determine whether or not the "current" tab group should appear in the
       // "move tab to group" context menu.
@@ -10795,10 +12535,24 @@ var TabContextMenu = {
       }
     }
 
-    // Only one of Reload_Tab/Reload_Selected_Tabs should be visible.
-    document.getElementById("context_reloadTab").hidden = this.multiselected;
+    // Context-adaptive Reload: hide top-level Reload on the active single tab
+    // (where F5 works), keeping it in More Actions ▸; keep top-level Reload for
+    // inactive background tabs and multi-selections.
+    const hideReloadOnActive =
+      !this.multiselected &&
+      this.contextTab === gBrowser.selectedTab &&
+      Services.prefs.getBoolPref(
+        "browser.tabs.contextMenu.hideReloadOnActiveTab",
+        true
+      );
+    document.getElementById("context_reloadTab").hidden =
+      this.multiselected || hideReloadOnActive;
     document.getElementById("context_reloadSelectedTabs").hidden =
       !this.multiselected;
+    let reloadTabMore = document.getElementById("context_reloadTabMore");
+    if (reloadTabMore) {
+      reloadTabMore.hidden = !hideReloadOnActive;
+    }
     let unloadTabItem = document.getElementById("context_unloadTab");
     if (gBrowser._unloadTabInContextMenu) {
       // linkedPanel is false if the tab is already unloaded
@@ -10843,11 +12597,16 @@ var TabContextMenu = {
     contextUnpinSelectedTabs.hidden =
       !this.contextTab.pinned || !this.multiselected;
 
-    // Build Ask Chat items
-    TabContextMenu.GenAI.buildTabMenu(
-      document.getElementById("context_askChat"),
-      this
-    );
+    // Build Ask Chat items only when explicitly opted in for the tab context menu
+    let askChatMenu = document.getElementById("context_askChat");
+    if (
+      askChatMenu &&
+      Services.prefs.getBoolPref("browser.tabs.contextMenu.showAskChat", false)
+    ) {
+      TabContextMenu.GenAI.buildTabMenu(askChatMenu, this);
+    } else if (askChatMenu) {
+      askChatMenu.hidden = true;
+    }
 
     // Move Tab items
     let contextMoveTabOptions = document.getElementById(
@@ -10862,7 +12621,9 @@ var TabContextMenu = {
       visibleOrCollapsedTabs.length == 1 ||
       visibleOrCollapsedTabs.every(t => t.multiselected);
     contextMoveTabOptions.setAttribute("data-l10n-args", tabCountInfo);
-    contextMoveTabOptions.disabled = this.contextTab.hidden || allTabsSelected;
+    contextMoveTabOptions.disabled =
+      this.contextTab.hidden ||
+      (allTabsSelected && !gBrowser.TabFeatures.hasMoveTarget(window));
     let selectedTabs = gBrowser.selectedTabs;
     let contextMoveTabToEnd = document.getElementById("context_moveToEnd");
     let allSelectedTabsAdjacent = selectedTabs.every(
@@ -10905,17 +12666,44 @@ var TabContextMenu = {
       (isFirstTab || splitAtStart) && allSelectedTabsAdjacent;
 
     document.getElementById("context_openTabInWindow").disabled =
-      this.contextTab.hasAttribute("customizemode");
+      this.contextTab.hasAttribute("customizemode") ||
+      this.contextTabs.length == gBrowser.openTabs.length;
 
-    // Only one of "Duplicate Tab"/"Duplicate Tabs" should be visible.
+    // Duplicate Tab / Duplicate Tabs: split into Child vs Sibling in active tree mode.
     let duplicateTabEnabled = Services.prefs.getBoolPref(
       "browser.tabs.duplicateTab",
       true
     );
-    document.getElementById("context_duplicateTab").hidden =
-      this.multiselected || !duplicateTabEnabled;
-    document.getElementById("context_duplicateTabs").hidden =
-      !this.multiselected || !duplicateTabEnabled;
+    let contextDuplicateTab = document.getElementById("context_duplicateTab");
+    let contextDuplicateTabs = document.getElementById("context_duplicateTabs");
+    let contextDuplicateTabAsChild = document.getElementById(
+      "context_duplicateTabAsChild"
+    );
+    let contextDuplicateTabsAsChild = document.getElementById(
+      "context_duplicateTabsAsChild"
+    );
+    contextDuplicateTab.hidden = this.multiselected || !duplicateTabEnabled;
+    contextDuplicateTabs.hidden = !this.multiselected || !duplicateTabEnabled;
+    if (contextDuplicateTabAsChild) {
+      contextDuplicateTabAsChild.hidden =
+        this.multiselected || !duplicateTabEnabled || !treeTabsActive;
+    }
+    if (contextDuplicateTabsAsChild) {
+      contextDuplicateTabsAsChild.hidden =
+        !this.multiselected || !duplicateTabEnabled || !treeTabsActive;
+    }
+    document.l10n.setAttributes(
+      contextDuplicateTab,
+      treeTabsActive
+        ? "waterfox-tab-context-duplicate-sibling"
+        : "duplicate-tab"
+    );
+    document.l10n.setAttributes(
+      contextDuplicateTabs,
+      treeTabsActive
+        ? "waterfox-tab-context-duplicate-selected-siblings"
+        : "duplicate-tabs"
+    );
 
     let closeTabsToTheStartItem = document.getElementById(
       "context_closeTabsToTheStart"
@@ -10977,7 +12765,8 @@ var TabContextMenu = {
     document.getElementById("context_closeTabOptions").disabled =
       closeTabsToTheStartItem.disabled &&
       closeTabsToTheEndItem.disabled &&
-      closeOtherTabsItem.disabled;
+      closeOtherTabsItem.disabled &&
+      closeDuplicateTabsItem.disabled;
 
     // Hide "Bookmark Tab…" for multiselection.
     // Update its state if visible.
@@ -11007,12 +12796,25 @@ var TabContextMenu = {
     let toggleMultiSelectMute = document.getElementById(
       "context_toggleMuteSelectedTabs"
     );
-
-    // Only one of mute_unmute_tab/mute_unmute_selected_tabs should be visible
-    toggleMute.hidden = this.multiselected;
-    toggleMultiSelectMute.hidden = !this.multiselected;
+    let toggleMuteMore = document.getElementById("context_toggleMuteTabMore");
 
     const isMuted = this.contextTab.hasAttribute("muted");
+    const hasAudioState =
+      isMuted || this.contextTab.hasAttribute("soundplaying");
+    const muteDemotedToMore = !this.multiselected && !hasAudioState && !!toggleMuteMore;
+
+    // Context-adaptive Mute: top-level when playing or muted (or multi-selected);
+    // tucked into More Actions ▸ when single silent tab.
+    toggleMute.hidden = this.multiselected || muteDemotedToMore;
+    toggleMultiSelectMute.hidden = !this.multiselected;
+    if (toggleMuteMore) {
+      toggleMuteMore.hidden = !muteDemotedToMore;
+      document.l10n.setAttributes(
+        toggleMuteMore,
+        isMuted ? "tabbrowser-context-unmute-tab" : "tabbrowser-context-mute-tab"
+      );
+    }
+
     document.l10n.setAttributes(
       toggleMute,
       isMuted ? "tabbrowser-context-unmute-tab" : "tabbrowser-context-mute-tab"
@@ -11118,6 +12920,24 @@ var TabContextMenu = {
         Glean.tabgroup.tabInteractions.duplicate.add();
       }
       gBrowser.moveTabTo(newTab, { tabIndex: newIndex++ });
+    }
+  },
+  duplicateTabWithPlacement(placement) {
+    const targets = this.multiselected ? [...this.contextTabs] : [this.contextTab];
+    const valid = targets.filter(tab => tab && !tab.closing);
+    if (!valid.length) {
+      return;
+    }
+    const single = valid.length === 1;
+    let lastCreated = null;
+    for (const tab of valid) {
+      lastCreated = gBrowser.duplicateTab(tab, true, {
+        inBackground: !single,
+        treePlacement: placement,
+      });
+    }
+    if (single && lastCreated) {
+      gBrowser.selectedTab = lastCreated;
     }
   },
   reopenInContainer(event) {

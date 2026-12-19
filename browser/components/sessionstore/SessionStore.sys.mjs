@@ -5288,20 +5288,41 @@ var SessionStoreInternal = {
 
     // create a new tab
     let tabbrowser = aTargetWindow.gBrowser;
-    let tab = (tabbrowser.selectedTab = tabbrowser.addTrustedTab(null, {
+    const sameWindow = sourceWinData == this._windows[aTargetWindow.__SSi];
+    let targetTabIndex = sameWindow ? pos : Infinity;
+    if (
+      !state.pinned &&
+      tabbrowser.TreeTabsStore?.resolveUndoCloseInsertIndex
+    ) {
+      targetTabIndex = tabbrowser.TreeTabsStore.resolveUndoCloseInsertIndex(
+        aTargetWindow,
+        state,
+        targetTabIndex
+      );
+    }
+    const restoredWorkspaceId = state.extData?.["waterfox:workspace"] || null;
+    let tab = tabbrowser.addTrustedTab(null, {
       // Append the tab if we're opening into a different window,
-      tabIndex: aSource == aTargetWindow ? pos : Infinity,
+      tabIndex: targetTabIndex,
       pinned: state.pinned,
       userContextId: state.userContextId,
       skipLoad: true,
       skipTreeAutoAttach: true,
+      eventDetail: {
+        undoCloseTab: true,
+        ...(restoredWorkspaceId ? { restoredWorkspaceId } : {}),
+      },
       preferredRemoteType,
       tabGroup: tabbrowser.tabGroups.find(g => g.id == state.groupId),
       preserveGroupMembership: true,
-    }));
+    });
 
-    // restore tab content
-    this.restoreTab(tab, state);
+    // Restore tab state and re-attach/reposition inside TreeTabs synchronously
+    // before selecting so TabSelect, AutoCollapse, BranchFocus, and Workspaces
+    // observe the tab's restored tree parent and workspace immediately.
+    this.restoreTab(tab, state, { restoreImmediately: true });
+    tabbrowser.TreeTabsStore?.onUndoCloseTabRestored?.(tab);
+    tabbrowser.selectedTab = tab;
 
     // Notify of changes to closed objects.
     this._notifyOfClosedObjectsChange();

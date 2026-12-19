@@ -9,6 +9,7 @@
 {
   const lazy = {};
   ChromeUtils.defineESModuleGetters(lazy, {
+    BackgroundTabDeferral: "resource:///modules/BackgroundTabDeferral.sys.mjs",
     TabMetrics: "moz-src:///browser/components/tabbrowser/TabMetrics.sys.mjs",
   });
 
@@ -61,6 +62,7 @@
 
       this._hover = false;
       this._selectedOnFirstMouseDown = false;
+      this._pendingMouseUpSelect = null;
       this._noteIconHover = false;
 
       /**
@@ -224,9 +226,14 @@
       return (
         this.isOpen &&
         !this.hidden &&
-        // A collapsed tree subtree hides tabs only in vertical mode, like a
-        // collapsed tab group.
-        !(this.dataset.treeHidden == "true" && this.container.verticalMode) &&
+        !this.hasAttribute("data-workspace-hidden") &&
+        // A collapsed tree subtree or focused-branch filter hides tabs only in
+        // vertical mode, like a collapsed tab group.
+        !(
+          (this.dataset.treeHidden == "true" ||
+            this.hasAttribute("data-tree-focus-hidden")) &&
+          this.container.verticalMode
+        ) &&
         (!this.group || this.group.isTabVisibleInGroup(this))
       );
     }
@@ -392,7 +399,37 @@
     }
 
     get group() {
-      return this.closest("tab-group");
+      if (this._logicalGroup) {
+        return this._logicalGroup;
+      }
+      const parent = this.parentElement;
+      if (!parent) {
+        return null;
+      }
+      const parentName = parent.localName || parent.tagName;
+      if (parentName === "tab-group") {
+        return parent;
+      }
+      if (parentName === "tab-split-view-wrapper") {
+        const grandParent = parent.parentElement;
+        if (
+          grandParent &&
+          (grandParent.localName || grandParent.tagName) === "tab-group"
+        ) {
+          return grandParent;
+        }
+      }
+      return null;
+    }
+
+    // A scattered group's members keep their own places in the tab strip.
+    // Reuse the native membership events, including the last-group bookkeeping,
+    // even though changing membership does not reconnect the tab element.
+    _setLogicalGroup(group) {
+      this._logicalGroup = group;
+      this.#updateOnTabUngrouped();
+      this.#updateOnTabGrouped();
+      this.#lastGroup = this.group;
     }
 
     get splitview() {
@@ -447,10 +484,12 @@
         return;
       }
 
-      let tabToWarm = event.target.classList.contains("tab-close-button")
-        ? gBrowser._findTabToBlurTo(this)
-        : this;
-      gBrowser.warmupTab(tabToWarm);
+      if (!this.hasAttribute("data-tab-separator")) {
+        let tabToWarm = event.target.classList.contains("tab-close-button")
+          ? gBrowser._findTabToBlurTo(this)
+          : this;
+        gBrowser.warmupTab(tabToWarm);
+      }
 
       if (this.hasTabNote) {
         const noteIcon = this.noteIcon;
@@ -506,6 +545,7 @@
     }
 
     on_dragstart(event) {
+      this._pendingMouseUpSelect = null;
       // We use "failed" drag end events that weren't cancelled by the user
       // to detach tabs. Ensure that we do not show the drag image returning
       // to its point of origin when this happens, as it makes the drag
@@ -522,8 +562,13 @@
     }
 
     on_mousedown(event) {
+      this._pendingMouseUpSelect = null;
       let eventMaySelectTab = true;
       let tabContainer = this.container;
+
+      if (this.hasAttribute("data-tab-separator")) {
+        eventMaySelectTab = false;
+      }
 
       if (
         tabContainer._closeTabByDblclick &&
@@ -536,9 +581,11 @@
       if (this.selected) {
         this.style.MozUserFocus = "ignore";
       } else if (
-        event.target.classList.contains("tab-close-button") ||
-        event.target.classList.contains("tab-icon-overlay") ||
-        event.target.classList.contains("tab-audio-button")
+        event.target.classList?.contains("tab-close-button") ||
+        event.target.classList?.contains("tab-icon-overlay") ||
+        event.target.classList?.contains("tab-audio-button") ||
+        event.target.classList?.contains("tab-tree-disclosure") ||
+        event.target.closest?.(".tab-tree-disclosure")
       ) {
         eventMaySelectTab = false;
       }
@@ -565,7 +612,10 @@
           eventMaySelectTab = false;
           if (this.multiselected) {
             gBrowser.removeFromMultiSelectedTabs(this);
-          } else if (this != gBrowser.selectedTab) {
+          } else if (
+            this != gBrowser.selectedTab &&
+            !this.hasAttribute("data-tab-separator")
+          ) {
             gBrowser.addToMultiSelectedTabs(this);
             gBrowser.lastMultiSelectedTab = this;
           }
@@ -583,17 +633,62 @@
         eventMaySelectTab = false;
       }
 
+      if (
+        eventMaySelectTab &&
+        event.button == 0 &&
+        !this.selected &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !event.getModifierState?.("Accel") &&
+        (this.hasAttribute("pending") || !this.linkedPanel) &&
+        Services.prefs.getBoolPref(
+          "browser.tabs.deferPendingSelectUntilMouseUp",
+          true
+        )
+      ) {
+        this._pendingMouseUpSelect = {
+          x: event.screenX ?? event.clientX ?? 0,
+          y: event.screenY ?? event.clientY ?? 0,
+        };
+        eventMaySelectTab = false;
+      }
+
       if (eventMaySelectTab) {
         super.on_mousedown(event);
       }
     }
 
-    on_mouseup() {
+    on_mouseup(event) {
+      const pendingSelect = this._pendingMouseUpSelect;
+      this._pendingMouseUpSelect = null;
+
       // Make sure that clear-selection is released.
       // Otherwise selection using Shift key may be broken.
       gBrowser.unlockClearMultiSelection();
 
       this.style.MozUserFocus = "";
+
+      if (
+        pendingSelect &&
+        (!event || event.button == 0) &&
+        !this.selected &&
+        !this.closing &&
+        !this.hasAttribute("data-tab-separator") &&
+        (!event?.target?.classList ||
+          (!event.target.classList.contains("tab-close-button") &&
+            !event.target.classList.contains("tab-icon-overlay") &&
+            !event.target.classList.contains("tab-audio-button") &&
+            !event.target.classList.contains("tab-tree-disclosure") &&
+            !event.target.closest?.(".tab-tree-disclosure")))
+      ) {
+        const curX = event?.screenX ?? event?.clientX ?? pendingSelect.x;
+        const curY = event?.screenY ?? event?.clientY ?? pendingSelect.y;
+        const movedSq =
+          (curX - pendingSelect.x) ** 2 + (curY - pendingSelect.y) ** 2;
+        if (movedSq < 36) {
+          this.container?._selectNewTab?.(this);
+        }
+      }
     }
 
     on_click(event) {
@@ -733,15 +828,64 @@
 
     _mouseenter() {
       this._hover = true;
+      if (typeof gBrowser !== "undefined" && gBrowser?.tabContainer) {
+        gBrowser.tabContainer._hoveredTab = this;
+      }
 
-      if (this.selected) {
+      if (
+        this.selected &&
+        !this.pinned &&
+        !this.hasAttribute("data-tree-sticky")
+      ) {
         this.container._handleTabSelect();
-      } else if (this.linkedPanel) {
+      } else if (this.linkedPanel && !this.hasAttribute("data-tab-separator")) {
         this.linkedBrowser.unselectedTabHover(true);
       }
 
-      // Prepare connection to host beforehand.
-      SessionStore.speculativeConnectOnTabHover(this);
+      // Prepare connection to host beforehand, unless this unloaded tab is
+      // crashed, a separator, or governed by a background-tab deferral rule
+      // (including persisted data-deferred-bg across restarts).
+      let skipSpeculativeConnect =
+        this.hasAttribute("crashed") ||
+        this.hasAttribute("data-tab-separator") ||
+        (this.hasAttribute("data-deferred-bg") &&
+          (this.hasAttribute("pending") || !this.linkedPanel));
+      if (
+        !skipSpeculativeConnect &&
+        (this.hasAttribute("pending") || !this.linkedPanel)
+      ) {
+        try {
+          let url =
+            SessionStore.getLazyTabValue?.(this, "url") ||
+            this.linkedBrowser?.currentURI?.spec ||
+            "";
+          let privateBrowsingId =
+            typeof PrivateBrowsingUtils !== "undefined" &&
+            PrivateBrowsingUtils.isWindowPrivate(window)
+              ? 1
+              : 0;
+          const openerURI =
+            this._deferralOpenerURI ||
+            this.openerTab?.linkedBrowser?.currentURI?.spec ||
+            null;
+          const decision = lazy.BackgroundTabDeferral?.explainDeferralDecision
+            ? lazy.BackgroundTabDeferral.explainDeferralDecision(
+                url,
+                openerURI,
+                { privateBrowsingId }
+              )
+            : lazy.BackgroundTabDeferral?.getSiteRule?.(url, {
+                privateBrowsingId,
+                openerURI,
+              });
+          if (url && decision?.shouldDefer) {
+            skipSpeculativeConnect = true;
+          }
+        } catch {}
+      }
+      if (!skipSpeculativeConnect) {
+        SessionStore.speculativeConnectOnTabHover(this);
+      }
 
       this.dispatchEvent(new CustomEvent("TabHoverStart", { bubbles: true }));
     }
@@ -751,13 +895,28 @@
         return;
       }
       this._hover = false;
-      if (this.linkedPanel && !this.selected) {
+      if (
+        typeof gBrowser !== "undefined" &&
+        gBrowser?.tabContainer?._hoveredTab === this
+      ) {
+        gBrowser.tabContainer._hoveredTab = null;
+      }
+      if (
+        this.linkedPanel &&
+        !this.selected &&
+        !this.hasAttribute("data-tab-separator")
+      ) {
         this.linkedBrowser.unselectedTabHover(false);
       }
       this.dispatchEvent(new CustomEvent("TabHoverEnd", { bubbles: true }));
     }
 
     resumeDelayedMedia() {
+      const owner = gBrowser.LinkedTabs.getOwner(this);
+      if (owner != this) {
+        owner.resumeDelayedMedia();
+        return;
+      }
       if (this.activeMediaBlocked) {
         this.removeAttribute("activemedia-blocked");
         this.linkedBrowser.resumeMedia();
@@ -766,6 +925,11 @@
     }
 
     toggleMuteAudio(aMuteReason) {
+      const owner = gBrowser.LinkedTabs.getOwner(this);
+      if (owner != this) {
+        owner.toggleMuteAudio(aMuteReason);
+        return;
+      }
       let browser = this.linkedBrowser;
       if (browser.audioMuted) {
         if (this.linkedPanel) {

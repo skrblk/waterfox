@@ -7,6 +7,7 @@ const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   clearTimeout: "resource://gre/modules/Timer.sys.mjs",
   setTimeout: "resource://gre/modules/Timer.sys.mjs",
+  SessionStore: "resource:///modules/sessionstore/SessionStore.sys.mjs",
 });
 
 ChromeUtils.defineLazyGetter(lazy, "logger", () =>
@@ -26,8 +27,8 @@ const PREFS = {
 
 /*
  * Groups a newly opened tab into the group of the tab it came from. The
- * source tab is inferred from the last active tab, with a per window
- * [current, previous] history as the fallback for tabs that open
+ * opener is used when known. Otherwise the last active tab is used, with
+ * per-window [current, previous] history as the fallback for tabs that open
  * selected. Grouping can be delayed to allow cancellation by shortcut,
  * and a bypass shortcut opens a plain ungrouped tab. Grouping stays
  * suspended through session restore so restored windows reassemble
@@ -108,12 +109,20 @@ export const TabGrouping = {
 
     // While a group is collapsed, new tabs must not be pulled into it,
     // and the first reopen after a collapse stays ungrouped.
-    win.addEventListener("TabGroupCollapse", () => {
-      state.collapsed = true;
+    win.addEventListener("TabGroupCollapse", event => {
+      if (!this.enabled || this._suspended) {
+        return;
+      }
+      const group = event.target?.closest?.("tab-group") || event.target;
+      state.lastCollapsedGroup = group || null;
       state.skipNextCreated = true;
     });
-    win.addEventListener("TabGroupExpand", () => {
-      state.collapsed = false;
+    win.addEventListener("TabGroupExpand", event => {
+      const group = event.target?.closest?.("tab-group") || event.target;
+      if (!group || state.lastCollapsedGroup === group) {
+        state.lastCollapsedGroup = null;
+        state.skipNextCreated = false;
+      }
     });
 
     win.addEventListener(
@@ -140,30 +149,58 @@ export const TabGrouping = {
     this._lastActiveTab = tab;
   },
 
+  _resolveCandidateURL(newTab, gBrowser) {
+    const win = newTab.documentGlobal;
+    const isBlank = spec =>
+      !spec || Boolean(win?.isBlankPageURL?.(spec));
+    const currentSpec =
+      gBrowser.getTabContentBrowser?.(newTab)?.currentURI?.spec ||
+      newTab.linkedBrowser?.currentURI?.spec ||
+      "";
+    if (!isBlank(currentSpec)) {
+      return currentSpec;
+    }
+    if (!isBlank(newTab._policyInitialURL)) {
+      return newTab._policyInitialURL;
+    }
+    return newTab._policyInitialURL || currentSpec || "";
+  },
+
   _onTabOpen(win, state, newTab) {
-    if (state.skipNextCreated) {
+    if (!this.enabled || this._suspended) {
       state.skipNextCreated = false;
-      if (newTab.group && win.gBrowser.ungroupTab) {
-        try {
-          win.gBrowser.ungroupTab(newTab);
-        } catch (_e) {}
-      }
+      state.lastCollapsedGroup = null;
       return;
     }
-    if (!this.enabled || this._suspended || state.collapsed) {
-      return;
+    if (state.skipNextCreated) {
+      const collapsedGroup = state.lastCollapsedGroup;
+      state.skipNextCreated = false;
+      state.lastCollapsedGroup = null;
+      if (!collapsedGroup || newTab.group === collapsedGroup) {
+        if (newTab.group && win.gBrowser.ungroupTab) {
+          try {
+            win.gBrowser.ungroupTab(newTab);
+          } catch (_e) {}
+        }
+        return;
+      }
     }
     if (state.bypassNext) {
       state.bypassNext = false;
       return;
     }
-    // A tab that arrives with a group came from session restore or undo.
-    if (newTab.group) {
+    // A tab that arrives with a group came from session restore, undo, or
+    // explicit/adjacent placement.
+    if (newTab.group || newTab._rejectedByGroupPolicy) {
       return;
     }
 
     const sourceTab = this._findSourceTab(newTab, win);
-    if (!sourceTab?.group) {
+    if (!sourceTab?.group || sourceTab.group.collapsed) {
+      return;
+    }
+    const candidateURL = this._resolveCandidateURL(newTab, win.gBrowser);
+    if (!win.gBrowser.TabGroupPolicy.admits(sourceTab.group, candidateURL)) {
       return;
     }
 
@@ -175,6 +212,9 @@ export const TabGrouping = {
   },
 
   _findSourceTab(newTab, win) {
+    if (newTab.openerTab) {
+      return newTab.openerTab;
+    }
     let source = this._lastActiveTab;
     if (newTab.selected && source === newTab) {
       source = null;
@@ -211,13 +251,37 @@ export const TabGrouping = {
         sourceTab === newTab ||
         !sourceTab.group ||
         newTab.group ||
+        newTab._rejectedByGroupPolicy ||
         newTab.documentGlobal !== sourceTab.documentGlobal
       ) {
+        return;
+      }
+      const candidateURL = this._resolveCandidateURL(newTab, gBrowser);
+      if (!gBrowser.TabGroupPolicy.admits(sourceTab.group, candidateURL)) {
         return;
       }
       this._log("Grouping new tab into the source group");
       gBrowser.moveTabToExistingGroup(newTab, sourceTab.group);
       this._applyPlacement(newTab, sourceTab, gBrowser);
+      if (newTab.group === sourceTab.group) {
+        lazy.SessionStore.setCustomTabValue(
+          newTab,
+          "waterfox-group-inherited",
+          sourceTab.group.id
+        );
+      }
+      const win = newTab.documentGlobal;
+      if (
+        newTab.group === sourceTab.group &&
+        (!candidateURL || win?.isBlankPageURL?.(candidateURL))
+      ) {
+        newTab._initialGroupPolicyState = {
+          group: sourceTab.group,
+          initialSpec: candidateURL,
+          loadedSpec: candidateURL,
+          hadExplicitDestination: false,
+        };
+      }
     } catch (error) {
       console.error("TabGrouping: failed to group tab:", error);
     }

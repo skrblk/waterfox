@@ -21,6 +21,15 @@
     #mustUpdateTabMinHeight = false;
     #tabMinHeight = 36;
     #animatingGroups = new Set();
+    #lastKnownVerticalScrollTop = 0;
+    #lastVerticalStripWidth = 0;
+    #lastPinnedContainerHeight = 0;
+    #lastWindowInnerHeight = 0;
+    #restoringVerticalScrollTop = false;
+    #hitTestSyncFrame = null;
+    _hoveredTab = null;
+    _lastPointerClientX = null;
+    _lastPointerClientY = null;
 
     constructor() {
       super();
@@ -55,6 +64,7 @@
       this.addEventListener("focusout", this);
       this.addEventListener("contextmenu", this);
       this.addEventListener("dragstart", this);
+      this.addEventListener("dragenter", this);
       this.addEventListener("dragover", this);
       this.addEventListener("drop", this);
       this.addEventListener("dragend", this);
@@ -141,11 +151,27 @@
         DynamicShortcutTooltip.getText("tabs-newtab-button")
       );
 
+      let lastWindowInnerWidth = window.innerWidth || 0;
+      this.#lastWindowInnerHeight = window.innerHeight || 0;
       let handleResize = () => {
         this._updateCloseButtons();
+        const nextW = window.innerWidth || 0;
+        const nextH = window.innerHeight || 0;
+        const widthOnlyResize =
+          this.verticalMode &&
+          nextW !== lastWindowInnerWidth &&
+          nextH === this.#lastWindowInnerHeight;
+        lastWindowInnerWidth = nextW;
+        this.#lastWindowInnerHeight = nextH;
+        if (widthOnlyResize) {
+          this._preserveVerticalScrollTop();
+          this.syncVerticalScrollportHitTesting();
+          return;
+        }
         this._handleTabSelect(true);
       };
       window.addEventListener("resize", handleResize);
+      this._setupVerticalScrollStability();
       this._fullscreenMutationObserver = new MutationObserver(handleResize);
       this._fullscreenMutationObserver.observe(document.documentElement, {
         attributeFilter: ["inFullscreen", "inDOMFullscreen"],
@@ -257,6 +283,8 @@
           }
           break;
         case "mouseleave":
+          this._lastPointerClientX = null;
+          this._lastPointerClientY = null;
           this.previewPanel?.deactivate();
           break;
         default: {
@@ -721,6 +749,10 @@
       this.tabDragAndDrop.handle_dragstart(event);
     }
 
+    on_dragenter(event) {
+      this.tabDragAndDrop.handle_dragover(event);
+    }
+
     on_dragover(event) {
       this.tabDragAndDrop.handle_dragover(event);
     }
@@ -754,7 +786,7 @@
       this.toggleAttribute("overflow", true);
       this._updateCloseButtons();
 
-      if (!this.#animatingGroups.size) {
+      if (!this.#animatingGroups.size && !this.isQuietTabStrip) {
         this._handleTabSelect(true);
       }
 
@@ -863,7 +895,8 @@
           unpinnedChildren[i].tagName == "tab-group" ||
           unpinnedChildren[i].tagName == "tab-split-view-wrapper"
         ) {
-          unpinnedChildren.splice(i, 1, ...unpinnedChildren[i].tabs);
+          let child = unpinnedChildren[i];
+          unpinnedChildren.splice(i, 1, ...(child.noncontiguous ? [] : child.tabs));
         }
       }
 
@@ -963,20 +996,30 @@
 
       let focusableItems = [];
       for (let child of pinnedChildren) {
-        if (isTab(child)) {
+        if (isTab(child) && !child.hasAttribute("data-tab-separator")) {
           focusableItems.push(child);
         }
       }
       for (let child of unpinnedChildren) {
-        if (isTab(child) && child.visible) {
+        if (
+          isTab(child) &&
+          child.visible &&
+          !child.hasAttribute("data-tab-separator")
+        ) {
           focusableItems.push(child);
-        } else if (isTabGroup(child)) {
+        } else if (isTabGroup(child) && child.visible) {
           focusableItems.push(child.labelElement);
 
-          let visibleTabsInGroup = child.tabs.filter(tab => tab.visible);
+          let visibleTabsInGroup = (
+            child.noncontiguous ? [] : child.tabs
+          ).filter(
+            tab => tab.visible && !tab.hasAttribute("data-tab-separator")
+          );
           focusableItems.push(...visibleTabsInGroup);
         } else if (child.tagName == "tab-split-view-wrapper") {
-          let visibleTabsInSplitView = child.tabs.filter(tab => tab.visible);
+          let visibleTabsInSplitView = child.tabs.filter(
+            tab => tab.visible && !tab.hasAttribute("data-tab-separator")
+          );
           focusableItems.push(...visibleTabsInSplitView);
         }
       }
@@ -1006,8 +1049,8 @@
         if (
           !(
             (isTab(child) && child.visible) ||
-            isTabGroup(child) ||
-            isSplitViewWrapper(child)
+            (isTabGroup(child) && child.visible) ||
+            (isSplitViewWrapper(child) && child.tabs.some(tab => tab.visible))
           )
         ) {
           continue;
@@ -1017,7 +1060,7 @@
           child.labelElement.elementIndex = elementIndex++;
           dragAndDropElements.push(child.labelElement);
 
-          let tabsAndSplitViews = child.tabsAndSplitViews.filter(
+          let tabsAndSplitViews = (child.noncontiguous ? [] : child.tabsAndSplitViews).filter(
             node => node.visible
           );
           tabsAndSplitViews.forEach(ele => {
@@ -1154,6 +1197,196 @@
       // proactively show the tab group preview
       if (isTabGroupLabel(this.ariaFocusedItem)) {
         this.showTabGroupPreview(this.ariaFocusedItem.group);
+      }
+    }
+
+    advanceSelectedTab(aDir = 1, aWrap = false) {
+      const candidates = this.visibleTabs.filter(
+        tab => !tab.hasAttribute?.("data-tab-separator")
+      );
+      if (!candidates.length) {
+        return;
+      }
+      const startTab =
+        this.ariaFocusedItem && candidates.includes(this.ariaFocusedItem)
+          ? this.ariaFocusedItem
+          : this.selectedItem;
+      const currentIndex = candidates.indexOf(startTab);
+      let nextIndex =
+        currentIndex === -1
+          ? aDir > 0
+            ? 0
+            : candidates.length - 1
+          : currentIndex + aDir;
+      if (aWrap) {
+        nextIndex =
+          ((nextIndex % candidates.length) + candidates.length) %
+          candidates.length;
+      } else {
+        nextIndex = Math.max(0, Math.min(candidates.length - 1, nextIndex));
+      }
+      const newTab = candidates[nextIndex];
+      if (newTab && newTab !== this.selectedItem) {
+        this._selectNewTab(newTab, aDir, aWrap);
+      }
+    }
+
+    _setupVerticalScrollStability() {
+      const scrollbox = this.arrowScrollbox?.scrollbox;
+      if (scrollbox?.addEventListener) {
+        scrollbox.addEventListener(
+          "scroll",
+          () => {
+            if (this.verticalMode && !this.#restoringVerticalScrollTop) {
+              this.#lastKnownVerticalScrollTop = scrollbox.scrollTop || 0;
+            }
+            if (this.verticalMode) {
+              this.syncVerticalScrollportHitTesting();
+            }
+          },
+          { passive: true }
+        );
+      }
+      if (this.arrowScrollbox?.addEventListener) {
+        this.arrowScrollbox.addEventListener(
+          "mousemove",
+          event => {
+            if (this.verticalMode) {
+              this._lastPointerClientX = event.clientX;
+              this._lastPointerClientY = event.clientY;
+            }
+          },
+          { passive: true }
+        );
+      }
+      if (
+        typeof window.ResizeObserver === "function" &&
+        this.arrowScrollbox &&
+        this.pinnedTabsContainer
+      ) {
+        this._verticalScrollResizeObserver = new window.ResizeObserver(
+          entries => {
+            if (!this.verticalMode) {
+              return;
+            }
+            let widthChanged = false;
+            let pinnedHeightChanged = false;
+            for (const entry of entries) {
+              const rect = entry.contentRect;
+              if (!rect) {
+                continue;
+              }
+              if (entry.target === this.arrowScrollbox) {
+                const nextW = Math.round(rect.width || 0);
+                if (
+                  this.#lastVerticalStripWidth > 0 &&
+                  nextW > 0 &&
+                  nextW !== this.#lastVerticalStripWidth
+                ) {
+                  widthChanged = true;
+                }
+                if (nextW > 0) {
+                  this.#lastVerticalStripWidth = nextW;
+                }
+              } else if (entry.target === this.pinnedTabsContainer) {
+                const nextH = Math.round(rect.height || 0);
+                if (
+                  this.#lastPinnedContainerHeight > 0 &&
+                  nextH !== this.#lastPinnedContainerHeight
+                ) {
+                  pinnedHeightChanged = true;
+                }
+                this.#lastPinnedContainerHeight = nextH;
+              }
+            }
+            if (widthChanged || pinnedHeightChanged) {
+              this._preserveVerticalScrollTop();
+              this.syncVerticalScrollportHitTesting();
+            }
+          }
+        );
+        this._verticalScrollResizeObserver.observe(this.arrowScrollbox);
+        this._verticalScrollResizeObserver.observe(this.pinnedTabsContainer);
+      }
+    }
+
+    _preserveVerticalScrollTop(explicitSavedTop = null) {
+      if (!this.verticalMode) {
+        return;
+      }
+      const scrollbox = this.arrowScrollbox?.scrollbox;
+      if (!scrollbox) {
+        return;
+      }
+      const targetTop =
+        typeof explicitSavedTop === "number"
+          ? explicitSavedTop
+          : this.#lastKnownVerticalScrollTop;
+      const maxTop =
+        typeof scrollbox.scrollTopMax === "number"
+          ? scrollbox.scrollTopMax
+          : targetTop;
+      const clampedTop = Math.max(0, Math.min(targetTop, maxTop));
+      if (Math.abs((scrollbox.scrollTop || 0) - clampedTop) > 1) {
+        this.#restoringVerticalScrollTop = true;
+        try {
+          scrollbox.scrollTop = clampedTop;
+          this.#lastKnownVerticalScrollTop = clampedTop;
+        } finally {
+          this.#restoringVerticalScrollTop = false;
+        }
+      }
+    }
+
+    syncVerticalScrollportHitTesting({ immediate = false } = {}) {
+      if (!this.verticalMode) {
+        return;
+      }
+      const runSync = () => {
+        this.#hitTestSyncFrame = null;
+        if (!this.verticalMode) {
+          return;
+        }
+        const scrollbox = this.arrowScrollbox?.scrollbox;
+        if (scrollbox) {
+          // Reading scrollTop flushes pending scrollport geometry so sticky/APZ
+          // hit-testing does not lag behind DOM/transform mutations.
+          void scrollbox.scrollTop;
+        }
+        if (
+          this._lastPointerClientX != null &&
+          this._lastPointerClientY != null &&
+          typeof document?.elementFromPoint === "function" &&
+          !this.#isMovingTab()
+        ) {
+          const hitNode = document.elementFromPoint(
+            this._lastPointerClientX,
+            this._lastPointerClientY
+          );
+          const actualTab = hitNode?.closest?.("tab.tabbrowser-tab") || null;
+          if (
+            this._hoveredTab &&
+            this._hoveredTab !== actualTab &&
+            this._hoveredTab._hover
+          ) {
+            this._hoveredTab._mouseleave?.();
+          }
+          if (
+            actualTab &&
+            actualTab.container === this &&
+            actualTab.visible &&
+            !actualTab._hover
+          ) {
+            actualTab._mouseenter?.();
+          }
+        }
+      };
+      if (immediate || typeof window?.requestAnimationFrame !== "function") {
+        runSync();
+        return;
+      }
+      if (this.#hitTestSyncFrame === null) {
+        this.#hitTestSyncFrame = window.requestAnimationFrame(runSync);
       }
     }
 
@@ -1372,12 +1605,21 @@
       });
     }
 
+    get isQuietTabStrip() {
+      return (
+        (this._quietTabStripDepth || 0) > 0 ||
+        (this._quietTabStripSettling || 0) > 0
+      );
+    }
+
     /**
      * @param {boolean} [aInstant]
      */
     _handleTabSelect(aInstant) {
       let selectedTab = this.selectedItem;
-      this.#ensureTabIsVisible(selectedTab, aInstant);
+      if (!this.isQuietTabStrip) {
+        this.#ensureTabIsVisible(selectedTab, aInstant);
+      }
 
       selectedTab._notselectedsinceload = false;
     }
@@ -1387,10 +1629,49 @@
      * @param {boolean} [shouldScrollInstantly=false]
      */
     #ensureTabIsVisible(tab, shouldScrollInstantly = false) {
-      let arrowScrollbox = tab.closest("arrowscrollbox");
-      if (arrowScrollbox?.overflowing) {
-        arrowScrollbox.ensureElementIsVisible(tab, shouldScrollInstantly);
+      if (!tab) {
+        return;
       }
+      let arrowScrollbox = tab.closest("arrowscrollbox");
+      if (!arrowScrollbox?.overflowing) {
+        return;
+      }
+      // Pinned tabs and sticky Tree Tabs already sit within their visible strip
+      // viewport; calling scrollIntoView on them needlessly scrolls either the
+      // pinned container (on non-overflowing grids) or the main strip back to a
+      // sticky tab's in-flow row.
+      if (tab.pinned || tab.hasAttribute("data-tree-sticky")) {
+        const scrollbox = arrowScrollbox.scrollbox;
+        if (scrollbox) {
+          const vertical = this.verticalMode;
+          const maxScroll = vertical
+            ? scrollbox.scrollTopMax
+            : scrollbox.scrollLeftMax;
+          if (typeof maxScroll === "number" && maxScroll <= 1) {
+            return;
+          }
+          const vp =
+            window.windowUtils?.getBoundsWithoutFlushing?.(scrollbox) ||
+            scrollbox.getBoundingClientRect();
+          const rect =
+            window.windowUtils?.getBoundsWithoutFlushing?.(tab) ||
+            tab.getBoundingClientRect();
+          if (
+            vp &&
+            rect &&
+            (vertical
+              ? rect.height > 0 &&
+                rect.top >= vp.top - 1 &&
+                rect.bottom <= vp.bottom + 1
+              : rect.width > 0 &&
+                rect.left >= vp.left - 1 &&
+                rect.right <= vp.right + 1)
+          ) {
+            return;
+          }
+        }
+      }
+      arrowScrollbox.ensureElementIsVisible(tab, shouldScrollInstantly);
     }
 
     /**
@@ -1514,7 +1795,14 @@
     }
 
     _notifyBackgroundTab(aTab) {
-      if (aTab.pinned || !aTab.visible || !this.overflowing) {
+      if (
+        this.isQuietTabStrip ||
+        !aTab ||
+        aTab.pinned ||
+        !aTab.visible ||
+        !this.overflowing ||
+        aTab.hasAttribute("skipbackgroundnotify")
+      ) {
         return;
       }
 
@@ -1522,10 +1810,17 @@
       if (!this._backgroundTabScrollPromise) {
         this._backgroundTabScrollPromise = window
           .promiseDocumentFlushed(() => {
+            if (
+              this.isQuietTabStrip ||
+              !this._lastTabToScrollIntoView?.isConnected
+            ) {
+              return [this._lastTabToScrollIntoView, null, null, null];
+            }
             let lastTabRect =
               this._lastTabToScrollIntoView.getBoundingClientRect();
             let selectedTab = this.selectedItem;
-            if (selectedTab.pinned) {
+            let selectedPinned = Boolean(selectedTab?.pinned);
+            if (selectedPinned) {
               selectedTab = null;
             } else {
               selectedTab = selectedTab.getBoundingClientRect();
@@ -1541,19 +1836,44 @@
               this.arrowScrollbox.scrollClientRect,
               lastTabRect,
               selectedTab,
+              selectedPinned,
             ];
           })
-          .then(([tabToScrollIntoView, scrollRect, tabRect, selectedRect]) => {
+          .then(
+            ([
+              tabToScrollIntoView,
+              scrollRect,
+              tabRect,
+              selectedRect,
+              selectedPinned,
+            ]) => {
             // First off, remove the promise so we can re-enter if necessary.
             delete this._backgroundTabScrollPromise;
+            // If quiet mode became active while waiting for layout, clear the
+            // pending reference so it cannot leak across future notifications.
+            if (this.isQuietTabStrip) {
+              delete this._lastTabToScrollIntoView;
+              return;
+            }
             // Then, if the layout info isn't for the last-scrolled-to-tab, re-run
             // the code above to get layout info for *that* tab, and don't do
             // anything here, as we really just want to run this for the last-opened tab.
             if (this._lastTabToScrollIntoView != tabToScrollIntoView) {
-              this._notifyBackgroundTab(this._lastTabToScrollIntoView);
+              const latest = this._lastTabToScrollIntoView;
+              delete this._lastTabToScrollIntoView;
+              this._notifyBackgroundTab(latest);
               return;
             }
             delete this._lastTabToScrollIntoView;
+            if (
+              this.isQuietTabStrip ||
+              !scrollRect ||
+              !tabRect ||
+              !tabToScrollIntoView?.isConnected ||
+              tabToScrollIntoView.hasAttribute("skipbackgroundnotify")
+            ) {
+              return;
+            }
             // Is the new tab already completely visible?
             if (
               this.verticalMode
@@ -1565,7 +1885,7 @@
               return;
             }
 
-            if (this.arrowScrollbox.smoothScroll) {
+            if (this.arrowScrollbox.smoothScroll && !selectedPinned) {
               // Can we make both the new tab and the selected tab completely visible?
               if (
                 !selectedRect ||
@@ -1585,7 +1905,10 @@
 
               let scrollPixels;
               if (this.verticalMode) {
-                scrollPixels = tabRect.top - selectedRect.top;
+                scrollPixels =
+                  tabRect.top < selectedRect.top
+                    ? selectedRect.bottom - scrollRect.bottom
+                    : selectedRect.top - scrollRect.top;
               } else if (this.#rtlMode) {
                 scrollPixels = selectedRect.right - scrollRect.right;
               } else {
@@ -1619,7 +1942,10 @@
 
       if (tab.hasAttribute("selected")) {
         this._handleTabSelect();
-      } else if (!tab.hasAttribute("skipbackgroundnotify")) {
+      } else if (
+        !this.isQuietTabStrip &&
+        !tab.hasAttribute("skipbackgroundnotify")
+      ) {
         this._notifyBackgroundTab(tab);
       }
 

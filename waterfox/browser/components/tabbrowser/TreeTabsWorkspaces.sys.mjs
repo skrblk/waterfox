@@ -1693,7 +1693,10 @@ class WorkspaceController {
       case "TabOpen": {
         const tab = event.target;
         if (!this.restoring && !tab.pinned) {
-          let id = lazy.SessionStore.getCustomTabValue(tab, TAB_KEY);
+          let id =
+            lazy.SessionStore.getCustomTabValue(tab, TAB_KEY) ||
+            event.detail?.restoredWorkspaceId ||
+            null;
           if (!id || !this.state.workspaces.some(item => item.id == id)) {
             const opener = tab.openerTab || this.browser.selectedTab;
             id = this.pendingWorkspace || this.membership(opener);
