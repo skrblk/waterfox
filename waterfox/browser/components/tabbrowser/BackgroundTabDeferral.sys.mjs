@@ -1152,6 +1152,7 @@ export function createBackgroundTabDeferral(overrides = {}) {
     }
     if (
       syncLegacyPerms &&
+      normalized.scope === SCOPE_HOST &&
       normalized.direction === DIR_TO &&
       normalized.relation === REL_ANY
     ) {
@@ -2435,6 +2436,7 @@ export function createBackgroundTabDeferral(overrides = {}) {
           clearMatrixRulesForSite(normalizedHost, {
             isPrivate,
             includeBaseDomain: true,
+            clearLegacyPerms: false,
           });
         });
         advPopup.appendChild(clearItem);

@@ -627,18 +627,6 @@ export class MiddleClickSmartOpenParent extends JSWindowActorParent {
       case "MiddleClickSmartOpen:Replay":
         this.#handleReplay(message.data);
         break;
-      case "MiddleClickSmartOpen:SiteAction":
-        this.#handleReplay(
-          message.data,
-          "MiddleClickSmartOpen:ExecuteSiteAction",
-          {
-            expectedOrigin: message.data?.expectedOrigin,
-            expectedPathAndSearch: message.data?.expectedPathAndSearch,
-            expectedHash: message.data?.expectedHash || "",
-            siteAction: message.data?.siteAction,
-          }
-        );
-        break;
       case "MiddleClickSmartOpen:ReplayResult":
         this.#handleReplayResult(message.data);
         break;

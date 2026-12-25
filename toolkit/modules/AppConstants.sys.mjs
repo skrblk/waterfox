@@ -170,7 +170,7 @@ export var AppConstants = Object.freeze({
   MOZ_APP_VERSION_DISPLAY: "@MOZ_APP_VERSION_DISPLAY@",
   get WATERFOX_UPSTREAM_VERSION() {
     return this.MOZ_APP_VERSION_DISPLAY.replace(
-      /^(\d+\.\d+\.\d+)\.[a-z]+$/,
+      /^(\d+\.\d+\.\d+)\.(?:[a-z]+|v\.[1-9]\d*(?:(?:\.[1-9]\d*)*|\.0\.[1-9]\d*))$/,
       "$1"
     );
   },

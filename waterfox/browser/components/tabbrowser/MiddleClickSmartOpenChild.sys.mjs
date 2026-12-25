@@ -576,37 +576,7 @@ export class MiddleClickSmartOpenChild extends JSWindowActorChild {
     });
   }
 
-  #sendSiteAction(target, shiftKey) {
-    if (!this.#isLoadAllowedByPrincipal(target.href)) {
-      return;
-    }
-    let parsed;
-    try {
-      parsed = new URL(target.href);
-    } catch {
-      return;
-    }
-    const { policyContainer, referrerInfo, title, linkText } =
-      this.#serializeNavigationContext(target.element);
-    this.sendAsyncMessage("MiddleClickSmartOpen:SiteAction", {
-      cleanUrl: target.href,
-      expectedOrigin: parsed.origin,
-      expectedPathAndSearch: parsed.pathname + parsed.search,
-      expectedHash: parsed.hash || "",
-      siteAction: target.siteAction,
-      shiftKey: Boolean(shiftKey),
-      policyContainer,
-      referrerInfo,
-      title,
-      linkText,
-    });
-  }
-
   #openTarget(target, shiftKey) {
-    if (target.siteAction) {
-      this.#sendSiteAction(target, shiftKey);
-      return;
-    }
     if (target.replay) {
       this.#sendReplay(target, shiftKey);
       return;

@@ -627,6 +627,7 @@ export const URILoadingHelper = {
           !lazy.AboutNewTab.willNotifyUser;
 
         let createLazyBrowser = params.createLazyBrowser;
+        let deferredBackgroundLoad = Boolean(params.deferredBackgroundLoad);
         const openerURI =
           lazy.BackgroundTabDeferral?.resolveOpenerURI?.({
             openerURI: params.openerURI,
@@ -653,6 +654,7 @@ export const URILoadingHelper = {
           })
         ) {
           createLazyBrowser = true;
+          deferredBackgroundLoad = true;
         }
         let lazyTabTitle = createLazyBrowser
           ? lazy.BackgroundTabDeferral.sanitizeLazyTitle(params.lazyTabTitle)
@@ -664,6 +666,9 @@ export const URILoadingHelper = {
           postData,
           inBackground: loadInBackground,
           createLazyBrowser,
+          ...(createLazyBrowser && deferredBackgroundLoad
+            ? { deferredBackgroundLoad: true }
+            : {}),
           lazyTabTitle,
           allowThirdPartyFixup,
           relatedToCurrent: params.relatedToCurrent,
