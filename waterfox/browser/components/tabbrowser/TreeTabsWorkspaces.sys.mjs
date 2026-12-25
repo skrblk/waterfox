@@ -12,6 +12,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   SessionStore: "resource:///modules/sessionstore/SessionStore.sys.mjs",
   TreeTabsService: "resource:///modules/TreeTabsService.sys.mjs",
   TreeTabsUI: "resource:///modules/TreeTabsUI.sys.mjs",
+  WfTabAuthority: "resource:///modules/WfTabAuthority.sys.mjs",
 });
 
 const PREF_ENABLED = "browser.tabs.verticalTabs.tree.enabled";
@@ -63,42 +64,7 @@ function clearQueryProjectedMarker(tab) {
 }
 
 function isTabExcludedFromQueryProjection(controller, tab) {
-  if (!tab) {
-    return true;
-  }
-  if (
-    tab.hasAttribute?.("waterfox-private-tab") ||
-    tab.hasAttribute?.("privatebrowsingmode")
-  ) {
-    return true;
-  }
-  try {
-    if (lazy.PrivateTab?.isPrivate?.(tab)) {
-      return true;
-    }
-  } catch {}
-  const userContextId = Number(
-    tab.userContextId || tab.getAttribute?.("usercontextid") || 0
-  );
-  if (userContextId > 0) {
-    try {
-      const identity =
-        lazy.ContextualIdentityService?.getPublicIdentityFromId?.(
-          userContextId
-        );
-      const label =
-        lazy.ContextualIdentityService?.getUserContextLabel?.(userContextId);
-      if (
-        [identity?.name, label].some(
-          name =>
-            typeof name === "string" && name.trim().toLowerCase() === "private"
-        )
-      ) {
-        return true;
-      }
-    } catch {}
-  }
-  return false;
+  return !tab || lazy.WfTabAuthority.isTabPrivate(tab);
 }
 
 export function normalizeWorkspaceQuery(raw) {
@@ -2254,12 +2220,12 @@ class WorkspaceController {
     }
     if (this.browser.isTabGroupLabel?.(draggedTab)) {
       const grp = draggedTab.group;
-      return (grp?.allDescendantTabs || grp?.tabs || []).filter(
+      return (grp?.subtreeTabs || []).filter(
         tab => !tab.pinned && !tab.closing && tab.documentGlobal == this.window
       );
     }
     if (this.browser.isTabGroup?.(draggedTab)) {
-      return (draggedTab.allDescendantTabs || draggedTab.tabs || []).filter(
+      return (draggedTab.subtreeTabs || draggedTab.tabs || []).filter(
         tab => !tab.pinned && !tab.closing && tab.documentGlobal == this.window
       );
     }
@@ -2986,10 +2952,10 @@ class WorkspaceController {
           return tab.tabs;
         }
         if (this.browser.isTabGroupLabel?.(tab)) {
-          return tab.group?.allDescendantTabs || tab.group?.tabs || [];
+          return tab.group?.subtreeTabs || [];
         }
         if (this.browser.isTabGroup?.(tab)) {
-          return tab.allDescendantTabs || tab.tabs || [];
+          return tab.subtreeTabs || tab.tabs || [];
         }
         return [tab];
       })
@@ -3010,7 +2976,7 @@ class WorkspaceController {
     ) {
       return false;
     }
-    const movingGroups = new Set([group, ...(group.descendantGroups || [])]);
+    const movingGroups = new Set(group.subtreeGroups);
     if (group.parentGroup && !movingGroups.has(group.parentGroup)) {
       group.parentGroupId = null;
     }
@@ -3409,7 +3375,7 @@ class WorkspaceController {
       if (!group?.isConnected || group.workspaceId != id) {
         continue;
       }
-      const desc = group.allDescendantTabs || group.tabs || [];
+      const desc = group.subtreeTabs;
       if (!desc.some(t => t.isConnected && !t.closing)) {
         if (typeof this.browser.removeTabGroup === "function") {
           this.browser.removeTabGroup(group, { skipPermitUnload: true });
@@ -3585,7 +3551,7 @@ class WorkspaceController {
         };
 
         for (const group of this.browser.tabGroups) {
-          const allTabs = group.allDescendantTabs || group.tabs;
+          const allTabs = group.subtreeTabs;
           const first = allTabs.find(tab => !tab.pinned && !tab.closing);
           if (first) {
             const targetId = membershipOf(first);
@@ -3650,7 +3616,7 @@ class WorkspaceController {
         }
         let groupVisibilityChanged = false;
         for (const group of this.browser.tabGroups) {
-          const allTabs = (group.allDescendantTabs || group.tabs).filter(
+          const allTabs = group.subtreeTabs.filter(
             tab => !tab.pinned && !tab.closing
           );
           const groupWsId = allTabs.length

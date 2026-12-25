@@ -25,6 +25,7 @@ export const LinkedTabs = {
   _tabs: new WeakMap(),
   _windows: new WeakSet(),
   _closingStates: new WeakMap(),
+  _closingWindows: new WeakSet(),
   _switching: false,
   _syncing: false,
 
@@ -72,6 +73,7 @@ export const LinkedTabs = {
     this._windows.add(win);
     if (!this._observingWindows) {
       Services.obs.addObserver(this, "domwindowclosed");
+      Services.obs.addObserver(this, "quit-application-cancelled");
       this._observingWindows = true;
     }
     win.addEventListener("activate", () => {
@@ -126,7 +128,11 @@ export const LinkedTabs = {
             continue;
           }
           const survivor = [...group.entries].find(
-            tab => tab.isConnected && !tab.closing && tab.documentGlobal != win
+            tab =>
+              tab.isConnected &&
+              !tab.closing &&
+              tab.documentGlobal != win &&
+              !this.isQueryProjectedEntry(tab)
           );
           if (survivor) {
             try {
@@ -181,9 +187,15 @@ export const LinkedTabs = {
   },
 
   observe(win, topic) {
+    if (topic == "quit-application-cancelled") {
+      this._closingStates = new WeakMap();
+      this._closingWindows = new WeakSet();
+      return;
+    }
     if (topic != "domwindowclosed") {
       return;
     }
+    this.clearClosingState(win);
     for (const group of [...this._groups.values()]) {
       for (const tab of [...group.entries]) {
         if (tab.documentGlobal == win) {
@@ -772,15 +784,38 @@ export const LinkedTabs = {
     return durableSurvivors.length === 0;
   },
 
+  isWindowClosing(win) {
+    return Boolean(win && this._closingWindows.has(win));
+  },
+
+  clearClosingState(win) {
+    if (!win) {
+      this._closingStates = new WeakMap();
+      this._closingWindows = new WeakSet();
+      return;
+    }
+    this._closingWindows.delete(win);
+    for (const tab of win.gBrowser?.tabs || []) {
+      this._closingStates.delete(tab);
+    }
+  },
+
   beforeWindowClose(win) {
+    this._closingWindows.add(win);
     for (const group of this._groups.values()) {
       if (group.owner.documentGlobal != win) {
         continue;
       }
       const survivor = [...group.entries].find(
-        tab => tab.isConnected && !tab.closing && tab.documentGlobal != win
+        tab =>
+          tab.isConnected &&
+          !tab.closing &&
+          tab.documentGlobal != win &&
+          !this._closingWindows.has(tab.documentGlobal) &&
+          !this.isQueryProjectedEntry(tab)
       );
       if (survivor && !this._transferOwnership(group.owner, survivor)) {
+        this.clearClosingState(win);
         return false;
       }
     }

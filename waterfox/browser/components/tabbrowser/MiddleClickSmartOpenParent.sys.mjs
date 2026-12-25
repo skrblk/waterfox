@@ -9,9 +9,9 @@ ChromeUtils.defineESModuleGetters(lazy, {
   BrowserUtils: "resource://gre/modules/BrowserUtils.sys.mjs",
   E10SUtils: "resource://gre/modules/E10SUtils.sys.mjs",
   PlacesUIUtils: "moz-src:///browser/components/places/PlacesUIUtils.sys.mjs",
-  PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   TabStateFlusher: "resource:///modules/sessionstore/TabStateFlusher.sys.mjs",
   WebNavigationFrames: "resource://gre/modules/WebNavigationFrames.sys.mjs",
+  WfTabAuthority: "resource:///modules/WfTabAuthority.sys.mjs",
 });
 
 const HINT_DOWN_TTL_MS = 5000;
@@ -83,9 +83,8 @@ function isActorContextPrivate(wgp, browser, win) {
   const tab = win?.gBrowser?.getTabForBrowser?.(browser);
   return Boolean(
     wgp?.browsingContext?.usePrivateBrowsing ||
-      browser?.browsingContext?.usePrivateBrowsing ||
-      tab?.hasAttribute?.("waterfox-private-tab") ||
-      (win && lazy.PrivateBrowsingUtils.isWindowPrivate(win))
+      lazy.WfTabAuthority.isBrowserPrivate(browser) ||
+      lazy.WfTabAuthority.isTabPrivate(tab, win)
   );
 }
 

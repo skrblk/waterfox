@@ -3682,7 +3682,9 @@ function CanCloseWindow() {
         entry =>
           entry.documentGlobal != window &&
           !entry.documentGlobal.closed &&
-          !entry.closing
+          !gBrowser.LinkedTabs.isWindowClosing(entry.documentGlobal) &&
+          !entry.closing &&
+          !gBrowser.LinkedTabs.isQueryProjectedEntry(entry)
       )
     ) {
       continue;
@@ -3690,6 +3692,7 @@ function CanCloseWindow() {
 
     let { permitUnload } = browser.permitUnload();
     if (!permitUnload) {
+      gBrowser.LinkedTabs.clearClosingState(window);
       return false;
     }
   }

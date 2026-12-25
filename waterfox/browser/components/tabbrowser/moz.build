@@ -19,6 +19,7 @@ EXTRA_JS_MODULES += [
     "TreeTabsStore.sys.mjs",
     "TreeTabsUI.sys.mjs",
     "TreeTabsWorkspaces.sys.mjs",
+    "WfTabAuthority.sys.mjs",
 ]
 
 JAR_MANIFESTS += [

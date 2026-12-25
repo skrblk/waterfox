@@ -1126,6 +1126,13 @@ test("end-to-end openerURI propagation through BrowserDOMWindow, URILoadingHelpe
     "resource:///modules/URILoadingHelper.sys.mjs": {
       URILoadingHelper: { guessUserContextId: () => 0 },
     },
+    "resource:///modules/WfTabAuthority.sys.mjs": {
+      WfTabAuthority: {
+        isWindowPrivate: () => false,
+        isTabPrivate: () => false,
+        isBrowserPrivate: () => false,
+      },
+    },
   };
   const ChromeUtils = {
     defineESModuleGetters(target, map) {
@@ -1412,6 +1419,13 @@ test("end-to-end openerURI propagation through BrowserDOMWindow, URILoadingHelpe
     },
     "resource://gre/modules/WebNavigationFrames.sys.mjs": {
       WebNavigationFrames: { getFrameId: () => 0 },
+    },
+    "resource:///modules/WfTabAuthority.sys.mjs": {
+      WfTabAuthority: {
+        isWindowPrivate: () => false,
+        isTabPrivate: () => false,
+        isBrowserPrivate: () => false,
+      },
     },
   };
   const { exports: mmbExports } = loadESMInVM(

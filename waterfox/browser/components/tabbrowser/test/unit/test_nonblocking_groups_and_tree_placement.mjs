@@ -154,6 +154,8 @@ function buildHarness({ autoAttachOpenedWithOwner = -1, admits = () => true } = 
     "    id, wrapper: true, visible: true, collapsed, noncontiguous,",
     "    labelElement: { isGroupLabel: true, closest(n) { return n === 'tab-group' && !g.noncontiguous ? g : null; } },",
     "    tabs: [...members],",
+    "    get subtreeTabs() { return [...this.tabs]; },",
+    "    get subtreeGroups() { return [this]; },",
     "    get tabsAndSplitViews() { return [...this.tabs]; },",
     "    isTabVisibleInGroup(t) { return !this.collapsed; },",
     "    get nextElementSibling() {",

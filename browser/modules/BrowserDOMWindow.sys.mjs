@@ -17,6 +17,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
   TaskbarTabsUtils: "resource:///modules/taskbartabs/TaskbarTabsUtils.sys.mjs",
   URILoadingHelper: "resource:///modules/URILoadingHelper.sys.mjs",
+  WfTabAuthority: "resource:///modules/WfTabAuthority.sys.mjs",
 });
 
 XPCOMUtils.defineLazyPreferenceGetter(
@@ -183,8 +184,8 @@ export class BrowserDOMWindow {
       : null;
     const effectiveIsPrivate = Boolean(
       aIsPrivate ||
-        aOpenerBrowser?.browsingContext?.usePrivateBrowsing ||
-        openerTab?.hasAttribute?.("waterfox-private-tab")
+        lazy.WfTabAuthority.isBrowserPrivate(aOpenerBrowser) ||
+        (openerTab && lazy.WfTabAuthority.isTabPrivate(openerTab, win))
     );
     const tabOptions = {
       triggeringPrincipal: aTriggeringPrincipal,

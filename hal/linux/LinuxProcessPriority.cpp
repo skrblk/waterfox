@@ -266,6 +266,9 @@ Leaf LeafForUnassigned(int aPid) {
 }
 
 void MoveTo(int aPid, Leaf aLeaf) {
+  if (!sRoot) {
+    return;
+  }
   nsPrintfCString procs("%s/%s/cgroup.procs", sRoot->get(), LeafName(aLeaf));
   if (!WriteFile(procs.get(), nsPrintfCString("%d", aPid))) {
     HAL_LOG("LinuxProcessPriority - moving %d to %s failed: %s\n", aPid,
@@ -274,6 +277,9 @@ void MoveTo(int aPid, Leaf aLeaf) {
 }
 
 void SetCgroupValue(Leaf aLeaf, const char* aFile, const nsACString& aValue) {
+  if (!sRoot) {
+    return;
+  }
   nsPrintfCString path("%s/%s/%s", sRoot->get(), LeafName(aLeaf), aFile);
   if (!WriteFile(path.get(), aValue)) {
     HAL_LOG("LinuxProcessPriority - writing %s failed: %s\n", path.get(),
@@ -286,6 +292,9 @@ void SetCgroupValue(Leaf aLeaf, const char* aFile, const nsACString& aValue) {
 // get a priority of their own (the fork server, socket, RDD, utility) to
 // "helpers", along with anything left in the cgroup we were started in.
 void SweepUnassigned() {
+  if (!sRoot) {
+    return;
+  }
   nsTArray<uint32_t> pids;
   if (ProcessesIn(nsPrintfCString("%s/ui", sRoot->get()), pids,
                   /* aOnlyOwn */ false)) {
@@ -318,6 +327,9 @@ void Disable(const char* aReason) {
 // Sets up the child groups of aRoot, the scope delegated to us that holds this
 // process and its children, and moves the processes into them.
 void UseDelegatedCgroup(const nsACString& aRoot) {
+  if (sState == State::Off || !sPending) {
+    return;
+  }
   sRoot = new nsCString(aRoot);
   ClearOnShutdown(&sRoot);
 
@@ -338,7 +350,8 @@ void UseDelegatedCgroup(const nsACString& aRoot) {
     return;
   }
   for (uint32_t pid : pids) {
-    Maybe<ProcessPriority> priority = sPending->MaybeGet(pid);
+    Maybe<ProcessPriority> priority =
+        sPending ? sPending->MaybeGet(pid) : Nothing();
     MoveTo(int(pid), priority ? LeafForPriority(int(pid), *priority)
                               : LeafForUnassigned(int(pid)));
   }
@@ -373,13 +386,15 @@ void UseDelegatedCgroup(const nsACString& aRoot) {
 
   // Processes that were assigned a priority during setup and were not yet
   // in the delegated cgroup.
-  for (const auto& entry : *sPending) {
-    if (!pids.Contains(entry.GetKey())) {
-      MoveTo(int(entry.GetKey()),
-             LeafForPriority(int(entry.GetKey()), entry.GetData()));
+  if (sPending) {
+    for (const auto& entry : *sPending) {
+      if (!pids.Contains(entry.GetKey())) {
+        MoveTo(int(entry.GetKey()),
+               LeafForPriority(int(entry.GetKey()), entry.GetData()));
+      }
     }
+    sPending = nullptr;
   }
-  sPending = nullptr;
   SweepUnassigned();
 }
 
@@ -532,6 +547,11 @@ void StartCgroupRolesAfterProfile() {
   sState = State::Starting;
   sPending = new nsTHashMap<uint32_t, ProcessPriority>();
   ClearOnShutdown(&sPending);
+  RunOnShutdown([] {
+    sState = State::Off;
+    sPending = nullptr;
+    sRoot = nullptr;
+  });
 
   nsCOMPtr<nsIObserverService> os = services::GetObserverService();
   nsCOMPtr<nsIObserver> observer = new ProfileObserver();
@@ -543,6 +563,9 @@ void StartCgroupRolesAfterProfile() {
 
 void SetCgroupRole(int aPid, ProcessPriority aPriority) {
   MOZ_ASSERT(NS_IsMainThread());
+  if (sState == State::Off) {
+    return;
+  }
   if (sState == State::Unset) {
     if (aPid == getpid() && aPriority == PROCESS_PRIORITY_PARENT_PROCESS) {
       StartCgroupRolesAfterProfile();
@@ -550,8 +573,10 @@ void SetCgroupRole(int aPid, ProcessPriority aPriority) {
     return;
   }
   if (sState == State::Starting) {
-    sPending->InsertOrUpdate(uint32_t(aPid), aPriority);
-  } else if (sState == State::Ready) {
+    if (sPending) {
+      sPending->InsertOrUpdate(uint32_t(aPid), aPriority);
+    }
+  } else if (sState == State::Ready && sRoot) {
     SweepUnassigned();
     MoveTo(aPid, LeafForPriority(aPid, aPriority));
   }

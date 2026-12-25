@@ -351,6 +351,13 @@ test("Hole #1: BrowserDOMWindow.#openURIInNewTab defers eligible background open
     "resource:///modules/URILoadingHelper.sys.mjs": {
       URILoadingHelper: { guessUserContextId: () => 0 },
     },
+    "resource:///modules/WfTabAuthority.sys.mjs": {
+      WfTabAuthority: {
+        isWindowPrivate: () => false,
+        isTabPrivate: () => false,
+        isBrowserPrivate: () => false,
+      },
+    },
   };
   const ChromeUtils = {
     defineESModuleGetters(target, map) {

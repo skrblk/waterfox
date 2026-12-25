@@ -862,6 +862,11 @@ test("MiddleClickSmartOpenParent + BrowserDOMWindow: openLinkIn chrome tagging, 
               },
             };
             target.WebNavigationFrames = { getFrameId: () => 0 };
+            target.WfTabAuthority = {
+              isWindowPrivate: () => false,
+              isTabPrivate: () => false,
+              isBrowserPrivate: () => false,
+            };
           },
         },
       },
@@ -920,6 +925,11 @@ test("MiddleClickSmartOpenParent + BrowserDOMWindow: openLinkIn chrome tagging, 
             target.TabIsolation = { resolveContext: () => 0 };
             target.TaskbarTabsUtils = { isTaskbarTabWindow: () => false };
             target.URILoadingHelper = { guessUserContextId: () => 0 };
+            target.WfTabAuthority = {
+              isWindowPrivate: () => false,
+              isTabPrivate: () => false,
+              isBrowserPrivate: () => false,
+            };
           },
         },
       },
@@ -1233,6 +1243,11 @@ test("uBO no-popups protection: trusted chrome opens suppressed ONLY for uBlock0
             target.PlacesUIUtils = { markPageAsFollowedLink() {} };
             target.PrivateBrowsingUtils = { isWindowPrivate: () => false };
             target.WebNavigationFrames = { getFrameId: () => 0 };
+            target.WfTabAuthority = {
+              isWindowPrivate: () => false,
+              isTabPrivate: () => false,
+              isBrowserPrivate: () => false,
+            };
           },
         },
       },

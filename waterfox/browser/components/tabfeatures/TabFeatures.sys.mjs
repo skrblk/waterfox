@@ -11,10 +11,10 @@ ChromeUtils.defineESModuleGetters(lazy, {
   BackgroundTabDeferral: "resource:///modules/BackgroundTabDeferral.sys.mjs",
   StyleSheetUtils: "resource:///modules/StyleSheetUtils.sys.mjs",
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
-  PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   SessionStore: "resource:///modules/sessionstore/SessionStore.sys.mjs",
   LinkedTabs: "resource:///modules/LinkedTabs.sys.mjs",
   TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
+  WfTabAuthority: "resource:///modules/WfTabAuthority.sys.mjs",
 });
 
 const INVISIBLE_TITLE_RE =
@@ -294,9 +294,7 @@ export const TabFeatures = {
             popup: bgPopup,
             target: tabUrl,
             opener: openerUrl,
-            isPrivate:
-              lazy.PrivateBrowsingUtils.isWindowPrivate(win) ||
-              tab.hasAttribute("waterfox-private-tab"),
+            isPrivate: lazy.WfTabAuthority.isTabPrivate(tab, win),
             l10n,
           });
         }
@@ -383,9 +381,7 @@ export const TabFeatures = {
       popup: bgPopup,
       target: targetUrl,
       opener: openerUrl,
-      isPrivate:
-        lazy.PrivateBrowsingUtils.isWindowPrivate(win) ||
-        Boolean(selectedTab?.hasAttribute("waterfox-private-tab")),
+      isPrivate: lazy.WfTabAuthority.isTabPrivate(selectedTab, win),
       l10n,
     });
   },

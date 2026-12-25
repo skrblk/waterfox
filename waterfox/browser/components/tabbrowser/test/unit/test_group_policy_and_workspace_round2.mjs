@@ -240,6 +240,9 @@ async function createWorkspacesFixture() {
           else if (key === "TreeTabsService") target[key] = TreeTabsService;
           else if (key === "TreeTabsUI") target[key] = { withFinalTreeRender: (_w, fn) => fn() };
           else if (key === "PrivateBrowsingUtils") target[key] = { isWindowPrivate: () => false };
+          else if (key === "WfTabAuthority") {
+            target[key] = { isWindowPrivate: () => false, isTabPrivate: () => false, isBrowserPrivate: () => false };
+          }
           else target[key] = {};
         }
       },

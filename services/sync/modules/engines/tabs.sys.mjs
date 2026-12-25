@@ -156,6 +156,7 @@ const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   PlacesUtils: "resource://gre/modules/PlacesUtils.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+  WfTabAuthority: "resource:///modules/WfTabAuthority.sys.mjs",
   ReaderMode: "moz-src:///toolkit/components/reader/ReaderMode.sys.mjs",
   getTabsStore: "resource://services-sync/TabsStore.sys.mjs",
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
@@ -520,6 +521,9 @@ export const TabProvider = {
       if (!tab?.linkedBrowser) {
         continue;
       }
+      if (lazy.WfTabAuthority.isTabPrivate(tab)) {
+        continue;
+      }
       let acceptable = !filter
         ? url => url
         : url =>
@@ -547,8 +551,12 @@ export const TabProvider = {
         continue;
       }
 
-      // Tabs in a non-persistent (Sync-hidden) tab group are not uploaded at all.
-      if (tab.group?.persistent === false) {
+      // Tabs in a non-persistent (Sync-hidden) tab group or descendant of one
+      // are not uploaded at all.
+      if (
+        tab.group?.effectivePersistent === false ||
+        tab.group?.persistent === false
+      ) {
         continue;
       }
 
@@ -612,7 +620,11 @@ export const TabProvider = {
         continue;
       }
       for (let group of win.gBrowser.tabGroups) {
-        if (group.persistent !== false && referencedGroupIds.has(group.id)) {
+        if (
+          group.effectivePersistent !== false &&
+          group.persistent !== false &&
+          referencedGroupIds.has(group.id)
+        ) {
           tabGroups.set(
             group.id,
             new lazy.TabGroup({

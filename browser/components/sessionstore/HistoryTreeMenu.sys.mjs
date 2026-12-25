@@ -4,8 +4,10 @@
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
+  BrowserUtils: "resource://gre/modules/BrowserUtils.sys.mjs",
   HistoryTree: "resource://gre/modules/sessionstore/HistoryTree.sys.mjs",
   SessionStore: "resource:///modules/sessionstore/SessionStore.sys.mjs",
+  WfTabAuthority: "resource:///modules/WfTabAuthority.sys.mjs",
 });
 
 const HTML = "http://www.w3.org/1999/xhtml";
@@ -130,7 +132,51 @@ export const HistoryTreeMenu = {
         return;
       }
       const nodeId = graph.ids[index];
-      if (event.button === 1 || event.ctrlKey || event.metaKey) {
+      const where = lazy.BrowserUtils.whereToOpenLink(event, false, true);
+      if (where === "window") {
+        const selectedTab = win.gBrowser.selectedTab;
+        if (!selectedTab?.isConnected) {
+          return;
+        }
+        const otherWin = win.OpenBrowserWindow({
+          private: lazy.WfTabAuthority.isTabPrivate(selectedTab, win),
+        });
+        const cleanupObservers = () => {
+          try {
+            Services.obs.removeObserver(
+              windowObserver,
+              "browser-delayed-startup-finished"
+            );
+          } catch {}
+          try {
+            Services.obs.removeObserver(windowObserver, "domwindowclosed");
+          } catch {}
+        };
+        const windowObserver = (subject, topic) => {
+          if (subject != otherWin) {
+            return;
+          }
+          cleanupObservers();
+          if (
+            topic == "browser-delayed-startup-finished" &&
+            selectedTab?.isConnected
+          ) {
+            const otherGBrowser = otherWin.gBrowser;
+            const otherTab = otherGBrowser.selectedTab;
+            lazy.SessionStore.duplicateTab(otherWin, selectedTab, 0, true, {
+              historyNodeId: nodeId,
+              inBackground: false,
+            });
+            otherGBrowser.removeTab(otherTab, { animate: false });
+          }
+        };
+        Services.obs.addObserver(
+          windowObserver,
+          "browser-delayed-startup-finished"
+        );
+        Services.obs.addObserver(windowObserver, "domwindowclosed");
+      } else if (where === "tab" || where === "tabshifted") {
+        const inBackground = where === "tabshifted";
         const openAsFirstChild =
           event.button === 1 &&
           Services.prefs.getBoolPref(
@@ -140,13 +186,13 @@ export const HistoryTreeMenu = {
         if (openAsFirstChild && win.gBrowser?.duplicateTab) {
           win.gBrowser.duplicateTab(win.gBrowser.selectedTab, true, {
             historyNodeId: nodeId,
-            inBackground: !event.shiftKey,
+            inBackground,
             treePlacement: "first-child",
           });
         } else {
           lazy.SessionStore.duplicateTab(win, win.gBrowser.selectedTab, 0, true, {
             historyNodeId: nodeId,
-            inBackground: !event.shiftKey,
+            inBackground,
           });
         }
       } else if (index !== current) {

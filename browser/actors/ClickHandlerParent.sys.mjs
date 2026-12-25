@@ -8,8 +8,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
   BrowserUtils: "resource://gre/modules/BrowserUtils.sys.mjs",
   E10SUtils: "resource://gre/modules/E10SUtils.sys.mjs",
   PlacesUIUtils: "moz-src:///browser/components/places/PlacesUIUtils.sys.mjs",
-  PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   WebNavigationFrames: "resource://gre/modules/WebNavigationFrames.sys.mjs",
+  WfTabAuthority: "resource:///modules/WfTabAuthority.sys.mjs",
 });
 
 let gContentClickListeners = new Set();
@@ -52,8 +52,8 @@ function fillInClickEvent(actor, data) {
   data.originAttributes = wgp.documentPrincipal?.originAttributes ?? {};
   data.isContentWindowPrivate = Boolean(
     wgp.browsingContext.usePrivateBrowsing ||
-      browser?.browsingContext?.usePrivateBrowsing ||
-      tab?.hasAttribute?.("waterfox-private-tab")
+      lazy.WfTabAuthority.isBrowserPrivate(browser) ||
+      (tab && lazy.WfTabAuthority.isTabPrivate(tab))
   );
 }
 
@@ -122,9 +122,8 @@ export class ClickHandlerParent extends JSWindowActorParent {
     const isPrivate = Boolean(
       data.isContentWindowPrivate ||
         wgp?.browsingContext?.usePrivateBrowsing ||
-        browser?.browsingContext?.usePrivateBrowsing ||
-        tab?.hasAttribute?.("waterfox-private-tab") ||
-        lazy.PrivateBrowsingUtils.isWindowPrivate(window)
+        lazy.WfTabAuthority.isBrowserPrivate(browser) ||
+        lazy.WfTabAuthority.isTabPrivate(tab, window)
     );
 
     // Mark the page as a user followed link.  This is done so that history can

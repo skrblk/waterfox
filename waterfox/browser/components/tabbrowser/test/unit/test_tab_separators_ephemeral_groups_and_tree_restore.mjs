@@ -1793,8 +1793,10 @@ test("Adopting a group across windows preserves its persistence setting", () => 
         gBrowser: { tabs, nonHiddenTabs: tabs, TreeTabsStore: receiver.TreeTabsStore },
       },
       tabs: [member],
+      subtreeTabs: [member],
       tabsAndSplitViews: [member],
     };
+    group.subtreeGroups = [group];
     member.group = group;
     const moved = receiver.adoptTabGroup(group);
     assert.equal(moved.tabs.length, 1);
@@ -1901,6 +1903,7 @@ test("Non-persistent tab groups (Sync-hidden, non-restorable on group/window clo
     allowlist: [],
     blocklist: [],
     tabs: [t1.tab, t2.tab],
+    subtreeTabs: [t1.tab, t2.tab],
     documentGlobal: win,
   };
   t1.tab.group = nonPersistentGroup;
@@ -1985,6 +1988,11 @@ test("Non-persistent tab groups (Sync-hidden, non-restorable on group/window clo
       ChromeUtils: {
         defineESModuleGetters(target) {
           target.TABS_FILTERED_SCHEMES = new Set(["about", "chrome", "data", "file"]);
+          target.WfTabAuthority = {
+            isWindowPrivate: () => false,
+            isTabPrivate: tab => Boolean(tab?.hasAttribute?.("waterfox-private")),
+            isBrowserPrivate: () => false,
+          };
           target.PlacesUtils = {
             toURI: makeURI,
             favicons: {
@@ -2488,6 +2496,24 @@ test("Dynamic query workspaces exclude private tabs and private containers, tear
           else if (key === "TreeTabsService") target[key] = TreeTabsService;
           else if (key === "TreeTabsUI") target[key] = { withFinalTreeRender: (_w, fn) => fn() };
           else if (key === "PrivateBrowsingUtils") target[key] = { isWindowPrivate: () => false };
+          else if (key === "WfTabAuthority") {
+            target[key] = {
+              isWindowPrivate: () => false,
+              isTabPrivate: tab => {
+                if (!tab) return false;
+                if (tab.hasAttribute?.("waterfox-private") || tab.hasAttribute?.("privatebrowsingmode")) return true;
+                if (PrivateTab.isPrivate(tab)) return true;
+                const ucid = Number(tab.userContextId || tab.getAttribute?.("usercontextid") || 0);
+                if (ucid > 0) {
+                  const id = ContextualIdentityService.getPublicIdentityFromId(ucid);
+                  const lbl = ContextualIdentityService.getUserContextLabel(ucid);
+                  if ([id?.name, lbl].some(n => typeof n === "string" && n.trim().toLowerCase() === "private")) return true;
+                }
+                return false;
+              },
+              isBrowserPrivate: () => false,
+            };
+          }
           else target[key] = {};
         }
       },
@@ -2553,7 +2579,7 @@ test("Dynamic query workspaces exclude private tabs and private containers, tear
     tab.linkedPanel = extra.lazy ? "" : `panel-${tabs.length + 1}`;
     tab.userContextId = extra.userContextId || 0;
     if (extra.privateAttr) {
-      tab.setAttribute("waterfox-private-tab", "true");
+      tab.setAttribute("waterfox-private", "true");
     }
     if (extra.isPrivateTab) {
       tab._isPrivateTab = true;

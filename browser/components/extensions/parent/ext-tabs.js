@@ -14,6 +14,7 @@ ChromeUtils.defineESModuleGetters(this, {
     "resource:///modules/ExtensionControlledPopup.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   SessionStore: "resource:///modules/sessionstore/SessionStore.sys.mjs",
+  WfTabAuthority: "resource:///modules/WfTabAuthority.sys.mjs",
 });
 
 ChromeUtils.defineLazyGetter(this, "strBundle", function () {
@@ -835,10 +836,11 @@ this.tabs = class extends ExtensionAPIPersistent {
             }
 
             const isPrivateContext = Boolean(
-              PrivateBrowsingUtils.isWindowPrivate(window) ||
-                PrivateBrowsingUtils.isBrowserPrivate(window.gBrowser) ||
-                options.ownerTab?.hasAttribute?.("waterfox-private-tab") ||
-                callerTab?.hasAttribute?.("waterfox-private-tab")
+              WfTabAuthority.isWindowPrivate(window) ||
+                WfTabAuthority.isBrowserPrivate(window.gBrowser) ||
+                (options.ownerTab &&
+                  WfTabAuthority.isTabPrivate(options.ownerTab, window)) ||
+                (callerTab && WfTabAuthority.isTabPrivate(callerTab, window))
             );
 
             let active =

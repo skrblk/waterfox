@@ -269,6 +269,8 @@ function buildExternalGroupHarness({
     "    id, wrapper: true, visible: true, collapsed, noncontiguous, strict, allowlist, blocklist,",
     "    labelElement: { isGroupLabel: true, closest(n) { return n === 'tab-group' && !g.noncontiguous ? g : null; } },",
     "    tabs: [...members],",
+    "    get subtreeTabs() { return [...this.tabs]; },",
+    "    get subtreeGroups() { return [this]; },",
     "    get tabsAndSplitViews() { return [...this.tabs]; },",
     "    isTabVisibleInGroup(t) { return !this.collapsed || t.selected; },",
     "    get nextElementSibling() {",
