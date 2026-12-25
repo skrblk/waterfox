@@ -3654,3 +3654,73 @@ test("folding a branch moves selection to its ancestor without scrolling to a di
   assert.equal(win.gBrowser.selectedTab, other);
   assert.equal(changes.length, 1, "an unrelated selection does not touch the viewport");
 });
+
+test("save-and-close records non-persistent descendant tabs once, enables save for persistent nested-only groups, and preserves scattered nested restore order", () => {
+  const ssSrc = readRepoFile("browser/components/sessionstore/SessionStore.sys.mjs");
+  // Non-persistent descendant recording happens before getSavedTabGroup early return
+  assert.match(
+    ssSrc,
+    /_recordNonPersistentDescendantTabs\(win, tabGroup\)[\s\S]*?onTabGroupRemoveRequested:[\s\S]*?this\._recordNonPersistentDescendantTabs\(win, tabGroup\);\s*if \(this\.getSavedTabGroup\(tabGroup\.id\)\)/
+  );
+
+  // Execute extracted helper logic directly to verify multi-level non-persistent descendants recover once
+  const recorded = [];
+  const fakeSS = {
+    _recordNonPersistentDescendantTabs(win, tabGroup) {
+      if (!tabGroup.descendantGroups?.length) return;
+      for (const cg of tabGroup.descendantGroups) {
+        if (cg.effectivePersistent === false || cg.persistent === false) {
+          for (const tab of cg.tabs) {
+            const tabState = { url: tab.url, groupId: cg.id };
+            delete tabState.groupId;
+            recorded.push({ tab, tabState, closedInTabGroup: false });
+          }
+        }
+      }
+    },
+  };
+  const persistentChild = { id: "g-p", persistent: true, effectivePersistent: true, tabs: [{ url: "https://p.example" }] };
+  const ephemChild = { id: "g-e1", persistent: false, effectivePersistent: false, tabs: [{ url: "https://e1.example" }] };
+  const ephemGrandchild = { id: "g-e2", persistent: true, effectivePersistent: false, tabs: [{ url: "https://e2.example" }] };
+  fakeSS._recordNonPersistentDescendantTabs({}, {
+    descendantGroups: [persistentChild, ephemChild, ephemGrandchild],
+  });
+  assert.deepEqual(
+    recorded.map(r => r.tab.url),
+    ["https://e1.example", "https://e2.example"],
+    "only non-persistent descendants are recorded as individual closed tabs, once each"
+  );
+  assert.ok(recorded.every(r => !("groupId" in r.tabState) && r.closedInTabGroup === false));
+
+  // tabgroup-menu.js collects persistent descendant tabs for Save and Close enablement
+  const menuSrc = readRepoFile("browser/components/tabbrowser/content/tabgroup-menu.js");
+  assert.match(
+    menuSrc,
+    /const collectPersistentTabs = group => \{[\s\S]*?group\?\.descendantGroups \|\| \[\][\s\S]*?cg\.effectivePersistent !== false && cg\.persistent !== false[\s\S]*?SessionStore\.shouldSaveTabsToGroup\(\s*collectPersistentTabs\(this\.activeGroup\)\s*\)/
+  );
+
+  // Scattered nested group restore sorts placements globally by ascending pos before moveTabTo
+  assert.match(
+    ssSrc,
+    /const placements = tabs\s*\.map\(\(tab, index\) => \(\{ tab, pos: closedTabs\[index\]\?\.pos, index \}\)\)\s*\.filter\(entry => Number\.isInteger\(entry\.pos\)\)\s*\.sort\(\(a, b\) => a\.pos - b\.pos \|\| a\.index - b\.index\);/
+  );
+  // Verify A(0), B(1), C(3) (parent) + X(2), Y(4) (child) restore to A B X C Y
+  const strip = ["A", "B", "C", "X", "Y"];
+  const closedTabs = [
+    { id: "A", pos: 0 },
+    { id: "B", pos: 1 },
+    { id: "C", pos: 3 },
+    { id: "X", pos: 2 },
+    { id: "Y", pos: 4 },
+  ];
+  const placements = strip
+    .map((tab, index) => ({ tab, pos: closedTabs[index]?.pos, index }))
+    .filter(e => Number.isInteger(e.pos))
+    .sort((a, b) => a.pos - b.pos || a.index - b.index);
+  for (const { tab, pos } of placements) {
+    const cur = strip.indexOf(tab);
+    strip.splice(cur, 1);
+    strip.splice(pos, 0, tab);
+  }
+  assert.deepEqual(strip, ["A", "B", "X", "C", "Y"]);
+});

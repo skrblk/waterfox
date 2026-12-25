@@ -923,6 +923,21 @@ const views = {
             }
             lazy.SessionStore.setCustomTabValue(other, TAB_KEY, id);
             lazy.SessionStore.setCustomTabValue(other, NODE_KEY, key);
+            const projectedBy = lazy.SessionStore.getCustomTabValue(
+              tab,
+              QUERY_PROJECTED_KEY
+            );
+            if (projectedBy) {
+              const sourceWsId = source.membership(tab);
+              const targetProjectedBy =
+                projectedBy == sourceWsId ? id : projectedBy;
+              lazy.SessionStore.setCustomTabValue(
+                other,
+                QUERY_PROJECTED_KEY,
+                targetProjectedBy
+              );
+              other.setAttribute?.(QUERY_PROJECTED_ATTR, targetProjectedBy);
+            }
             to.set(key, other);
             added.add(tab);
             if (tab.hasAttribute("waterfox-custom-title")) {
@@ -1526,6 +1541,7 @@ class WorkspaceController {
       ...viewEvents,
       "TabOpen",
       "TabBrowserInserted",
+      "TabBrowserDiscarded",
       "TabClose",
       "TabSelect",
       "TabPinned",
@@ -1573,6 +1589,7 @@ class WorkspaceController {
       ...viewEvents,
       "TabOpen",
       "TabBrowserInserted",
+      "TabBrowserDiscarded",
       "TabClose",
       "TabSelect",
       "TabPinned",
@@ -1689,11 +1706,52 @@ class WorkspaceController {
         }
         break;
       }
-      case "TabSelect":
+      case "TabSelect": {
+        const selectedTab = event.target;
+        const previousTab = event.detail?.previousTab || this._lastSelectedTab || null;
+        this._lastSelectedTab = selectedTab;
+        if (
+          previousTab &&
+          previousTab !== selectedTab &&
+          previousTab.isConnected &&
+          !previousTab.closing &&
+          !this.restoring &&
+          !this._syncingQuery
+        ) {
+          const projectedBy = lazy.SessionStore.getCustomTabValue(
+            previousTab,
+            QUERY_PROJECTED_KEY
+          );
+          if (projectedBy) {
+            const ws = this.item(projectedBy);
+            if (!ws?.query) {
+              const links = this.browser?.LinkedTabs || lazy.LinkedTabs;
+              const peers = (links?.getEntries?.(previousTab) || []).filter(
+                peer =>
+                  peer &&
+                  peer !== previousTab &&
+                  peer.isConnected &&
+                  !peer.closing
+              );
+              this.browser.removeTab(previousTab, {
+                animate: false,
+                skipSessionStore: true,
+                skipPermitUnload: true,
+                closeWindowWithLastTab: false,
+              });
+              for (const peer of peers) {
+                if (peer.isConnected && !peer.closing) {
+                  applyTabMute(peer);
+                  networkGuard.applyTabOffline(peer);
+                }
+              }
+            }
+          }
+        }
         if (this.enabled && !this.applying && !this.restoring) {
-          const id = this.membership(event.target);
-          if (!event.target.pinned) {
-            this.lastSelected.set(id, event.target);
+          const id = this.membership(selectedTab);
+          if (!selectedTab.pinned) {
+            this.lastSelected.set(id, selectedTab);
           }
           if (id != this.state.active) {
             this.state.active = id;
@@ -1702,6 +1760,7 @@ class WorkspaceController {
           }
         }
         break;
+      }
       case "TabClose": {
         const closedTab = event.target;
         const stashedPeers = this._closingLinkedPeers.get(closedTab) || [];
@@ -1741,6 +1800,11 @@ class WorkspaceController {
         }
         break;
       }
+      case "TabBrowserDiscarded":
+        if (!this.restoring && !this._syncingQuery && this.hasQueryWorkspaces()) {
+          this.scheduleQuerySync();
+        }
+        break;
       case "TabPinned":
       case "TabUnpinned":
         applyTabMute(event.target);
@@ -1980,6 +2044,27 @@ class WorkspaceController {
             if (q && desiredFamilies.has(canonical) && !existingFamilies.has(canonical)) {
               existingFamilies.add(canonical);
             } else if (tab === this.browser.selectedTab) {
+              if (!q && clearProjectedWhenUnset) {
+                const replacement =
+                  this.members(item.id).find(
+                    candidate =>
+                      candidate !== tab &&
+                      !candidate.closing &&
+                      !isQueryProjectedTab(candidate)
+                  ) ||
+                  this.browser.tabs.find(
+                    candidate =>
+                      candidate !== tab &&
+                      !candidate.closing &&
+                      !isQueryProjectedTab(candidate)
+                  ) ||
+                  null;
+                if (replacement) {
+                  this.browser.selectedTab = replacement;
+                  toRemove.push(tab);
+                  continue;
+                }
+              }
               existingFamilies.add(canonical);
             } else {
               toRemove.push(tab);

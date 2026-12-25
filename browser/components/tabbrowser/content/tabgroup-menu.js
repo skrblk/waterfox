@@ -1204,16 +1204,25 @@
       }
       saveAndCloseGroup.hidden = false;
 
-      let flushes = [];
-      this.activeGroup.tabs.forEach(tab => {
-        flushes.push(TabStateFlusher.flush(tab.linkedBrowser));
-      });
+      const collectPersistentTabs = group => {
+        const tabs = [...(group?.tabs || [])];
+        for (const cg of group?.descendantGroups || []) {
+          if (cg.effectivePersistent !== false && cg.persistent !== false) {
+            tabs.push(...(cg.tabs || []));
+          }
+        }
+        return tabs;
+      };
+
+      const flushes = collectPersistentTabs(this.activeGroup).map(tab =>
+        TabStateFlusher.flush(tab.linkedBrowser)
+      );
       Promise.allSettled(flushes).then(() => {
         // `this.activeGroup` could be no longer available if the menu was closed
         // since starting the tab state flushes.
-        if (this.activeGroup?.tabs) {
+        if (this.activeGroup) {
           saveAndCloseGroup.disabled = !SessionStore.shouldSaveTabsToGroup(
-            this.activeGroup.tabs
+            collectPersistentTabs(this.activeGroup)
           );
         }
       });

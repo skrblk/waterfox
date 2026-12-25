@@ -44,10 +44,17 @@ export function isPrivateContainerId(containerId) {
 }
 
 export function isTabPrivate(tab, win = null) {
-  const w = win || tab?.ownerDocument?.defaultView || tab?.ownerGlobal || tab?.documentGlobal || null;
+  let w = win;
+  if (!w) {
+    try {
+      w = tab?.ownerDocument?.defaultView || tab?.ownerGlobal || tab?.documentGlobal || null;
+    } catch {}
+  }
   if (w && isWindowPrivate(w)) { return true; }
   if (!tab) { return false; }
-  if (tab.private === true || tab.privateTab === true) { return true; }
+  try {
+    if (tab.private === true || tab.privateTab === true) { return true; }
+  } catch {}
   try {
     if (
       tab.hasAttribute?.("waterfox-private") ||
@@ -55,24 +62,42 @@ export function isTabPrivate(tab, win = null) {
       tab.hasAttribute?.("private")
     ) { return true; }
   } catch {}
-  if (tab.linkedBrowser && isBrowserPrivate(tab.linkedBrowser, { skipTabLookup: true })) { return true; }
+  const isLazyTab = "linkedPanel" in tab && !tab.linkedPanel;
+  if (!isLazyTab) {
+    let browser = null;
+    try {
+      browser = tab.linkedBrowser;
+    } catch {}
+    if (browser && isBrowserPrivate(browser, { skipTabLookup: true })) { return true; }
+  }
   try {
     if (lazy.PrivateTab?.isPrivate?.(tab)) { return true; }
   } catch {}
-  const tabUcid = Number(tab.userContextId || tab.getAttribute?.("usercontextid") || 0);
+  let tabUcidRaw = 0;
+  try {
+    tabUcidRaw = tab.userContextId || tab.getAttribute?.("usercontextid") || 0;
+  } catch {}
+  const tabUcid = Number(tabUcidRaw);
   return tabUcid > 0 && isPrivateContainerId(tabUcid);
 }
 
 export function isBrowserPrivate(browser, opts = null) {
   if (!browser) { return false; }
-  if (browser.browsingContext?.usePrivateBrowsing) { return true; }
   try {
-    if (browser.contentPrincipal?.originAttributes?.privateBrowsingId > 0) { return true; }
+    if (browser.browsingContext?.usePrivateBrowsing) { return true; }
   } catch {}
+  let principal = null;
+  try {
+    principal = browser.contentPrincipal;
+  } catch {}
+  if (principal?.originAttributes?.privateBrowsingId > 0) { return true; }
   try {
     if (lazy.PrivateBrowsingUtils?.isBrowserPrivate?.(browser)) { return true; }
   } catch {}
-  const win = browser.ownerGlobal || browser.ownerDocument?.defaultView || null;
+  let win = null;
+  try {
+    win = browser.ownerGlobal || browser.ownerDocument?.defaultView || null;
+  } catch {}
   if (win && isWindowPrivate(win)) { return true; }
   if (!opts?.skipTabLookup) {
     try {
@@ -80,9 +105,13 @@ export function isBrowserPrivate(browser, opts = null) {
       if (tab && isTabPrivate(tab, win)) { return true; }
     } catch {}
   }
+  let attrUcid = 0;
+  try {
+    attrUcid = browser.getAttribute?.("usercontextid") || 0;
+  } catch {}
   const ucid = Number(
-    browser.getAttribute?.("usercontextid") ||
-    browser.contentPrincipal?.originAttributes?.userContextId ||
+    attrUcid ||
+    principal?.originAttributes?.userContextId ||
     0
   );
   return ucid > 0 && isPrivateContainerId(ucid);

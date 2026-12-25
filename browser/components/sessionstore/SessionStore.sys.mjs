@@ -3565,6 +3565,23 @@ var SessionStoreInternal = {
     this.maybeSaveClosedTab(aWindow, aTab, tabState);
   },
 
+  _recordNonPersistentDescendantTabs(win, tabGroup) {
+    if (!tabGroup.descendantGroups?.length) {
+      return;
+    }
+    for (const cg of tabGroup.descendantGroups) {
+      if (cg.effectivePersistent === false || cg.persistent === false) {
+        for (const tab of cg.tabs) {
+          let tabState = lazy.TabState.collect(tab, TAB_CUSTOM_VALUES.get(tab));
+          delete tabState.groupId;
+          this.maybeSaveClosedTab(win, tab, tabState, {
+            closedInTabGroup: false,
+          });
+        }
+      }
+    }
+  },
+
   onTabGroupRemoveRequested: function ssi_onTabGroupRemoveRequested(
     win,
     tabGroup
@@ -3586,6 +3603,8 @@ var SessionStoreInternal = {
       return;
     }
 
+    this._recordNonPersistentDescendantTabs(win, tabGroup);
+
     if (this.getSavedTabGroup(tabGroup.id)) {
       // If a tab group is being removed from the tab strip but it's already
       // saved, then this is a "save and close" action; the saved tab group
@@ -3605,13 +3624,6 @@ var SessionStoreInternal = {
       const persistentChildren = [];
       for (const cg of tabGroup.descendantGroups) {
         if (cg.effectivePersistent === false || cg.persistent === false) {
-          for (const tab of cg.tabs) {
-            let tabState = lazy.TabState.collect(tab, TAB_CUSTOM_VALUES.get(tab));
-            delete tabState.groupId;
-            this.maybeSaveClosedTab(win, tab, tabState, {
-              closedInTabGroup: false,
-            });
-          }
           continue;
         }
         const cgState = lazy.TabGroupState.closed(cg, win.__SSi);
@@ -9868,22 +9880,23 @@ var SessionStoreInternal = {
       (!targetWsId || targetWsId === activeWsId)
     ) {
       const placed = new Set();
-      tabs.forEach((tab, index) => {
+      const placements = tabs
+        .map((tab, index) => ({ tab, pos: closedTabs[index]?.pos, index }))
+        .filter(entry => Number.isInteger(entry.pos))
+        .sort((a, b) => a.pos - b.pos || a.index - b.index);
+      for (const { tab, pos } of placements) {
         const element = tab.splitview ?? tab;
-        if (!placed.has(element) && Number.isInteger(closedTabs[index]?.pos)) {
+        if (!placed.has(element)) {
           placed.add(element);
           targetWindow.gBrowser.moveTabTo(element, {
             tabIndex: Math.min(
               targetWindow.gBrowser.tabs.length - 1,
-              Math.max(
-                targetWindow.gBrowser.pinnedTabCount,
-                closedTabs[index].pos
-              )
+              Math.max(targetWindow.gBrowser.pinnedTabCount, pos)
             ),
             forceUngrouped: true,
           });
         }
-      });
+      }
     }
 
     this.restoreTabs(targetWindow, tabs, tabDataList, 0);
