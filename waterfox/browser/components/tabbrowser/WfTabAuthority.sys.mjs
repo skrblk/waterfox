@@ -43,6 +43,85 @@ export function isPrivateContainerId(containerId) {
   return false;
 }
 
+export function isLazyTab(tab) {
+  if (!tab || typeof tab !== "object") {
+    return false;
+  }
+  try {
+    if (tab.__SS_lazyData) {
+      return true;
+    }
+  } catch {}
+  try {
+    if (tab.hasAttribute?.("pending")) {
+      return true;
+    }
+  } catch {}
+  try {
+    if ("linkedPanel" in tab && !tab.linkedPanel) {
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+function isWindowLike(target) {
+  if (!target || typeof target !== "object") {
+    return false;
+  }
+  try {
+    if (
+      target.gBrowser ||
+      target.document?.documentElement ||
+      (target.window && target.window === target)
+    ) {
+      return true;
+    }
+  } catch {}
+  try {
+    return Boolean(
+      "isPrivate" in target &&
+        !("ownerDocument" in target) &&
+        !("ownerGlobal" in target) &&
+        !("browsingContext" in target) &&
+        !("contentPrincipal" in target) &&
+        !("linkedPanel" in target) &&
+        !("linkedBrowser" in target) &&
+        !("userContextId" in target)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isTabLikeObject(target) {
+  if (!target || typeof target !== "object") {
+    return false;
+  }
+  try {
+    const tag = String(target.localName || target.tagName || "").toLowerCase();
+    if (tag === "tab") {
+      return true;
+    }
+  } catch {}
+  if (isLazyTab(target)) {
+    return true;
+  }
+  try {
+    if (
+      "linkedPanel" in target ||
+      "linkedBrowser" in target ||
+      "_tPos" in target ||
+      "privateTab" in target ||
+      target.private === true ||
+      target.hasAttribute?.("waterfox-private")
+    ) {
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
 export function isTabPrivate(tab, win = null) {
   let w = win;
   if (!w) {
@@ -51,9 +130,13 @@ export function isTabPrivate(tab, win = null) {
     } catch {}
   }
   if (w && isWindowPrivate(w)) { return true; }
-  if (!tab) { return false; }
+  if (!tab || typeof tab !== "object") { return false; }
   try {
-    if (tab.private === true || tab.privateTab === true) { return true; }
+    if (
+      tab.private === true ||
+      tab.privateTab === true ||
+      tab.__SS_lazyData?.isPrivate === true
+    ) { return true; }
   } catch {}
   try {
     if (
@@ -62,8 +145,7 @@ export function isTabPrivate(tab, win = null) {
       tab.hasAttribute?.("private")
     ) { return true; }
   } catch {}
-  const isLazyTab = "linkedPanel" in tab && !tab.linkedPanel;
-  if (!isLazyTab) {
+  if (!isLazyTab(tab)) {
     let browser = null;
     try {
       browser = tab.linkedBrowser;
@@ -75,14 +157,40 @@ export function isTabPrivate(tab, win = null) {
   } catch {}
   let tabUcidRaw = 0;
   try {
-    tabUcidRaw = tab.userContextId || tab.getAttribute?.("usercontextid") || 0;
+    tabUcidRaw =
+      tab.userContextId ||
+      tab.getAttribute?.("usercontextid") ||
+      tab.__SS_lazyData?.userContextId ||
+      0;
   } catch {}
   const tabUcid = Number(tabUcidRaw);
   return tabUcid > 0 && isPrivateContainerId(tabUcid);
 }
 
 export function isBrowserPrivate(browser, opts = null) {
-  if (!browser) { return false; }
+  if (!browser || typeof browser !== "object") { return false; }
+  let win = null;
+  try {
+    win = browser.ownerGlobal || browser.ownerDocument?.defaultView || null;
+  } catch {}
+  if (win && isWindowPrivate(win)) { return true; }
+  if (!opts?.skipTabLookup) {
+    let tab = null;
+    try {
+      tab = win?.gBrowser?.getTabForBrowser?.(browser) || null;
+    } catch {}
+    if (tab) {
+      if (isTabPrivate(tab, win)) { return true; }
+      if (isLazyTab(tab)) {
+        let lazyAttrUcid = 0;
+        try {
+          lazyAttrUcid = browser.getAttribute?.("usercontextid") || 0;
+        } catch {}
+        const lazyUcid = Number(lazyAttrUcid);
+        return lazyUcid > 0 && isPrivateContainerId(lazyUcid);
+      }
+    }
+  }
   try {
     if (browser.browsingContext?.usePrivateBrowsing) { return true; }
   } catch {}
@@ -94,17 +202,6 @@ export function isBrowserPrivate(browser, opts = null) {
   try {
     if (lazy.PrivateBrowsingUtils?.isBrowserPrivate?.(browser)) { return true; }
   } catch {}
-  let win = null;
-  try {
-    win = browser.ownerGlobal || browser.ownerDocument?.defaultView || null;
-  } catch {}
-  if (win && isWindowPrivate(win)) { return true; }
-  if (!opts?.skipTabLookup) {
-    try {
-      const tab = win?.gBrowser?.getTabForBrowser?.(browser) || null;
-      if (tab && isTabPrivate(tab, win)) { return true; }
-    } catch {}
-  }
   let attrUcid = 0;
   try {
     attrUcid = browser.getAttribute?.("usercontextid") || 0;
@@ -118,9 +215,16 @@ export function isBrowserPrivate(browser, opts = null) {
 }
 
 export function assertNotPrivate(target, operation = "operation") {
-  if (!target) { return; }
-  const isTabLike = Boolean(target.linkedBrowser || target.tagName === "tab" || target.localName === "tab");
-  if (isTabLike ? isTabPrivate(target) : isBrowserPrivate(target)) {
+  if (!target || typeof target !== "object") { return; }
+  let isPrivate = false;
+  if (isWindowLike(target)) {
+    isPrivate = isWindowPrivate(target);
+  } else if (isTabLikeObject(target)) {
+    isPrivate = isTabPrivate(target);
+  } else {
+    isPrivate = isBrowserPrivate(target);
+  }
+  if (isPrivate) {
     throw new Error(`Refusing ${operation} on a private tab or window`);
   }
 }
@@ -128,6 +232,7 @@ export function assertNotPrivate(target, operation = "operation") {
 export const WfTabAuthority = {
   isWindowPrivate,
   isPrivateContainerId,
+  isLazyTab,
   isTabPrivate,
   isBrowserPrivate,
   assertNotPrivate,

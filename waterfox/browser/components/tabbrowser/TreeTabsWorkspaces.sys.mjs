@@ -63,8 +63,37 @@ function clearQueryProjectedMarker(tab) {
   tab.removeAttribute?.(QUERY_PROJECTED_ATTR);
 }
 
+function isSeparatorTab(tab, browser = null) {
+  if (!tab) {
+    return false;
+  }
+  try {
+    if (browser?.isTabSeparator?.(tab)) {
+      return true;
+    }
+  } catch {}
+  try {
+    return Boolean(
+      tab.hasAttribute?.("data-tab-separator") ||
+        tab.hasAttribute?.("waterfox-tab-separator")
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isSelectableWorkspaceTab(tab, browser = null) {
+  return Boolean(
+    tab && !tab.pinned && !tab.closing && !isSeparatorTab(tab, browser)
+  );
+}
+
 function isTabExcludedFromQueryProjection(controller, tab) {
-  return !tab || lazy.WfTabAuthority.isTabPrivate(tab);
+  return (
+    !tab ||
+    isSeparatorTab(tab, controller?.browser) ||
+    lazy.WfTabAuthority.isTabPrivate(tab)
+  );
 }
 
 export function normalizeWorkspaceQuery(raw) {
@@ -219,7 +248,7 @@ export function inspectTabMetadataWithoutWaking(tab) {
 
 export function tabMatchesWorkspaceQuery(tab, query, { structuralTab = tab } = {}) {
   const q = normalizeWorkspaceQuery(query);
-  if (!q || !tab || tab.pinned || tab.closing) {
+  if (!q || !tab || tab.pinned || tab.closing || isSeparatorTab(tab)) {
     return false;
   }
   const meta = inspectTabMetadataWithoutWaking(tab);
@@ -1264,7 +1293,12 @@ function parseState(raw) {
 }
 
 function isTrivialBlankTab(window, tab) {
-  const spec = tab?.linkedBrowser?.currentURI?.spec || "";
+  if (isSeparatorTab(tab, window?.gBrowser)) {
+    return false;
+  }
+  const contentTab =
+    tab?.documentGlobal?.gBrowser?.LinkedTabs?.getOwner?.(tab) || tab;
+  const spec = contentTab?.linkedBrowser?.currentURI?.spec || "";
   return !spec || Boolean(window?.isBlankPageURL?.(spec));
 }
 
@@ -1290,6 +1324,12 @@ class WorkspaceController {
     this._closingWorkspaceId = null;
     this._dismissedQueryTargets = new Map();
     this._closingLinkedPeers = new WeakMap();
+    this._destroyed = false;
+    this._pendingProjectedReaps = new Map();
+    this._projectedReapMicrotaskQueued = false;
+    this._projectedReapInTimer = false;
+    this._projectedReapRetries = 0;
+    this.projectedReapTimer = null;
     this._onTabCloseCapture = event => {
       const closedTab = event?.target;
       const links = this.browser?.LinkedTabs || lazy.LinkedTabs;
@@ -1302,11 +1342,19 @@ class WorkspaceController {
       if (peers.length) {
         this._closingLinkedPeers.set(closedTab, peers);
       }
-      if (!this._syncingQuery && !this._closingWorkspaceId && !this.restoring) {
-        const projectedWorkspaceId = lazy.SessionStore?.getCustomTabValue?.(
-          closedTab,
-          QUERY_PROJECTED_KEY
-        );
+      if (
+        !this._syncingQuery &&
+        !this._closingWorkspaceId &&
+        !this.restoring &&
+        !views.busy
+      ) {
+        const projectedWorkspaceId =
+          lazy.SessionStore?.getCustomTabValue?.(
+            closedTab,
+            QUERY_PROJECTED_KEY
+          ) ||
+          closedTab.getAttribute?.(QUERY_PROJECTED_ATTR) ||
+          "";
         if (projectedWorkspaceId) {
           for (const peer of peers) {
             if (!isQueryProjectedTab(peer)) {
@@ -1323,12 +1371,25 @@ class WorkspaceController {
           if (!nonProjectedSurvivors.length && projectedMirrors.length) {
             for (const mirror of projectedMirrors) {
               if (mirror.isConnected && !mirror.closing) {
-                mirror.documentGlobal?.gBrowser?.removeTab?.(mirror, {
-                  animate: false,
-                  skipSessionStore: true,
-                  skipPermitUnload: true,
-                  closeWindowWithLastTab: false,
-                });
+                const mirrorCtrl = controllers.get(mirror.documentGlobal);
+                const prevMirrorSync = mirrorCtrl
+                  ? mirrorCtrl._syncingQuery
+                  : false;
+                if (mirrorCtrl) {
+                  mirrorCtrl._syncingQuery = true;
+                }
+                try {
+                  mirror.documentGlobal?.gBrowser?.removeTab?.(mirror, {
+                    animate: false,
+                    skipSessionStore: true,
+                    skipPermitUnload: true,
+                    closeWindowWithLastTab: false,
+                  });
+                } finally {
+                  if (mirrorCtrl) {
+                    mirrorCtrl._syncingQuery = prevMirrorSync;
+                  }
+                }
               }
             }
           }
@@ -1493,12 +1554,25 @@ class WorkspaceController {
       }
       this.save();
       target.save();
-      const inactive = mirror && [...map].find(([tab]) => {
+      const isSelectableTarget = candidate =>
+        Boolean(
+          candidate &&
+            !candidate.closing &&
+            (!candidate.hidden || target.ownsHidden(candidate)) &&
+            !isSeparatorTab(candidate, target.browser)
+        );
+      const inactive = mirror && [...map].find(([tab, copy]) => {
         const owner = this.browser.LinkedTabs.getOwner(tab);
         return !tab.selected && !owner.selected && !tab.hidden &&
+          !isSeparatorTab(tab, this.browser) && isSelectableTarget(copy) &&
           !!owner.linkedPanel && !owner.hasAttribute("pending");
       });
-      const preferred = inactive?.[1] || map.get(selected) || map.values().next().value;
+      const selectedMapped = map.get(selected);
+      const preferred =
+        inactive?.[1] ||
+        (isSelectableTarget(selectedMapped) ? selectedMapped : null) ||
+        [...map.values()].find(isSelectableTarget) ||
+        null;
       if (preferred) {
         target.switchTo(id, preferred);
       } else {
@@ -1572,6 +1646,14 @@ class WorkspaceController {
   }
 
   destroy() {
+    this._destroyed = true;
+    this._pendingProjectedReaps.clear();
+    this._projectedReapMicrotaskQueued = false;
+    this._projectedReapRetries = 0;
+    if (this.projectedReapTimer) {
+      this.window.clearTimeout(this.projectedReapTimer);
+      this.projectedReapTimer = null;
+    }
     if (this.applyTimer) {
       this.window.clearTimeout(this.applyTimer);
       this.applyTimer = null;
@@ -1662,11 +1744,28 @@ class WorkspaceController {
         this._lastRenderedActive = null;
         if (
           !this.browser.tabs.some(
-            tab => !tab.pinned && this.membership(tab) == this.state.active
+            tab =>
+              isSelectableWorkspaceTab(tab, this.browser) &&
+              (!tab.hidden || this.ownsHidden(tab)) &&
+              this.membership(tab) == this.state.active
           )
         ) {
-          this.state.active = this.membership(this.browser.selectedTab);
-          this.save();
+          const fallbackTab =
+            (isSelectableWorkspaceTab(this.browser.selectedTab, this.browser) &&
+            (!this.browser.selectedTab.hidden ||
+              this.ownsHidden(this.browser.selectedTab))
+              ? this.browser.selectedTab
+              : null) ||
+            this.browser.tabs.find(
+              tab =>
+                isSelectableWorkspaceTab(tab, this.browser) &&
+                (!tab.hidden || this.ownsHidden(tab))
+            ) ||
+            this.browser.selectedTab;
+          if (fallbackTab) {
+            this.state.active = this.membership(fallbackTab);
+            this.save();
+          }
         }
         this.apply();
         break;
@@ -1718,39 +1817,23 @@ class WorkspaceController {
           !this.restoring &&
           !this._syncingQuery
         ) {
-          const projectedBy = lazy.SessionStore.getCustomTabValue(
-            previousTab,
-            QUERY_PROJECTED_KEY
-          );
-          if (projectedBy) {
-            const ws = this.item(projectedBy);
-            if (!ws?.query) {
-              const links = this.browser?.LinkedTabs || lazy.LinkedTabs;
-              const peers = (links?.getEntries?.(previousTab) || []).filter(
-                peer =>
-                  peer &&
-                  peer !== previousTab &&
-                  peer.isConnected &&
-                  !peer.closing
-              );
-              this.browser.removeTab(previousTab, {
-                animate: false,
-                skipSessionStore: true,
-                skipPermitUnload: true,
-                closeWindowWithLastTab: false,
-              });
-              for (const peer of peers) {
-                if (peer.isConnected && !peer.closing) {
-                  applyTabMute(peer);
-                  networkGuard.applyTabOffline(peer);
-                }
-              }
-            }
+          const projectedBy =
+            lazy.SessionStore.getCustomTabValue(
+              previousTab,
+              QUERY_PROJECTED_KEY
+            ) ||
+            previousTab.getAttribute?.(QUERY_PROJECTED_ATTR) ||
+            "";
+          if (
+            projectedBy &&
+            !this._shouldKeepProjectedTab(previousTab, projectedBy)
+          ) {
+            this._reapDeselectedProjectedTab(previousTab, projectedBy);
           }
         }
         if (this.enabled && !this.applying && !this.restoring) {
           const id = this.membership(selectedTab);
-          if (!selectedTab.pinned) {
+          if (!selectedTab.pinned && !isSeparatorTab(selectedTab, this.browser)) {
             this.lastSelected.set(id, selectedTab);
           }
           if (id != this.state.active) {
@@ -1782,7 +1865,8 @@ class WorkspaceController {
                   tab != closedTab &&
                   !tab.pinned &&
                   !tab.closing &&
-                  !tab.hidden
+                  !tab.hidden &&
+                  !isSeparatorTab(tab, this.browser)
               ))
           ) {
             this.scheduleCountUpdate();
@@ -1979,6 +2063,214 @@ class WorkspaceController {
     return false;
   }
 
+  _isLinkedTabsSwitching() {
+    return Boolean(
+      this.browser?.LinkedTabs?._switching || lazy.LinkedTabs?._switching
+    );
+  }
+
+  _scheduleDeselectedProjectedTabReap(previousTab, projectedBy = "") {
+    if (
+      this._destroyed ||
+      this.window?.closed ||
+      !previousTab?.isConnected ||
+      previousTab.closing
+    ) {
+      return;
+    }
+    this._pendingProjectedReaps.set(previousTab, projectedBy);
+    if (this._projectedReapMicrotaskQueued || this.projectedReapTimer) {
+      return;
+    }
+    this._projectedReapMicrotaskQueued = true;
+    Promise.resolve().then(() => {
+      this._projectedReapMicrotaskQueued = false;
+      this._flushPendingProjectedReaps();
+    });
+  }
+
+  _flushPendingProjectedReaps() {
+    if (this._destroyed || this.window?.closed) {
+      this._pendingProjectedReaps.clear();
+      this._projectedReapRetries = 0;
+      return;
+    }
+    if (!this._pendingProjectedReaps.size) {
+      this._projectedReapRetries = 0;
+      return;
+    }
+    if (this._isLinkedTabsSwitching()) {
+      if (
+        !this.projectedReapTimer &&
+        !this._projectedReapInTimer &&
+        this._projectedReapRetries < 8 &&
+        typeof this.window?.setTimeout === "function"
+      ) {
+        this._projectedReapRetries++;
+        let firedSync = false;
+        this._projectedReapInTimer = true;
+        try {
+          const timerId = this.window.setTimeout(() => {
+            firedSync = true;
+            this.projectedReapTimer = null;
+            this._flushPendingProjectedReaps();
+          }, 0);
+          if (!firedSync) {
+            this.projectedReapTimer = timerId;
+          }
+        } finally {
+          this._projectedReapInTimer = false;
+        }
+      }
+      return;
+    }
+    this._projectedReapRetries = 0;
+    const batch = [...this._pendingProjectedReaps.entries()];
+    this._pendingProjectedReaps.clear();
+    for (const [tab, projectedBy] of batch) {
+      this._reapDeselectedProjectedTab(tab, projectedBy);
+    }
+  }
+
+  _reapDeselectedProjectedTab(previousTab, fallbackProjectedBy = "") {
+    if (
+      this._destroyed ||
+      this.window?.closed ||
+      this.restoring ||
+      !previousTab?.isConnected ||
+      previousTab.closing ||
+      previousTab === this.browser?.selectedTab
+    ) {
+      return false;
+    }
+    const projectedBy =
+      lazy.SessionStore.getCustomTabValue(previousTab, QUERY_PROJECTED_KEY) ||
+      previousTab.getAttribute?.(QUERY_PROJECTED_ATTR) ||
+      fallbackProjectedBy ||
+      "";
+    if (!projectedBy || this._shouldKeepProjectedTab(previousTab, projectedBy)) {
+      return false;
+    }
+    if (this._isLinkedTabsSwitching()) {
+      this._scheduleDeselectedProjectedTabReap(previousTab, projectedBy);
+      return false;
+    }
+    const links = this.browser?.LinkedTabs || lazy.LinkedTabs;
+    const peers = (links?.getEntries?.(previousTab) || []).filter(
+      peer =>
+        peer &&
+        peer !== previousTab &&
+        peer.isConnected &&
+        !peer.closing
+    );
+    const prevSyncing = this._syncingQuery;
+    this._syncingQuery = true;
+    try {
+      this.browser.removeTab(previousTab, {
+        animate: false,
+        skipSessionStore: true,
+        skipPermitUnload: true,
+        closeWindowWithLastTab: false,
+      });
+    } finally {
+      this._syncingQuery = prevSyncing;
+    }
+    if (
+      previousTab.isConnected &&
+      !previousTab.closing &&
+      this._isLinkedTabsSwitching()
+    ) {
+      this._scheduleDeselectedProjectedTabReap(previousTab, projectedBy);
+      return false;
+    }
+    for (const peer of peers) {
+      if (peer.isConnected && !peer.closing) {
+        applyTabMute(peer);
+        networkGuard.applyTabOffline(peer);
+      }
+    }
+    return !previousTab.isConnected || Boolean(previousTab.closing);
+  }
+
+  _shouldKeepProjectedTab(projectedTab, projectedWorkspaceId) {
+    if (
+      !projectedTab ||
+      !projectedWorkspaceId ||
+      projectedTab.closing ||
+      !projectedTab.isConnected ||
+      this.membership(projectedTab) != projectedWorkspaceId
+    ) {
+      return false;
+    }
+    const ws = this.item(projectedWorkspaceId);
+    const q = normalizeWorkspaceQuery(ws?.query);
+    if (!q) {
+      return false;
+    }
+    const links = this.browser?.LinkedTabs || lazy.LinkedTabs;
+    const canonical = links?.getOwner?.(projectedTab) || projectedTab;
+    if (isTabExcludedFromQueryProjection(this, canonical)) {
+      return false;
+    }
+    for (const member of this.members(projectedWorkspaceId)) {
+      if (member === projectedTab || member.closing) {
+        continue;
+      }
+      const memberCanonical = links?.getOwner?.(member) || member;
+      if (memberCanonical === canonical) {
+        return false;
+      }
+    }
+    const peerEntries = links?.getEntries?.(projectedTab);
+    const candidates =
+      Array.isArray(peerEntries) && peerEntries.length
+        ? peerEntries
+        : this.browser.tabs;
+    for (const tab of candidates) {
+      if (
+        !tab ||
+        tab === projectedTab ||
+        tab.pinned ||
+        tab.closing ||
+        !tab.isConnected
+      ) {
+        continue;
+      }
+      if (
+        tab.documentGlobal &&
+        this.window &&
+        tab.documentGlobal !== this.window
+      ) {
+        continue;
+      }
+      if (!tab.documentGlobal && !this.browser.tabs.includes(tab)) {
+        continue;
+      }
+      if (this.membership(tab) == projectedWorkspaceId) {
+        continue;
+      }
+      if (isQueryProjectedTab(tab)) {
+        continue;
+      }
+      const tabCanonical = links?.getOwner?.(tab) || tab;
+      if (
+        tabCanonical !== canonical ||
+        isTabExcludedFromQueryProjection(this, tab) ||
+        this.isTabDismissedFromQueryWorkspace(
+          projectedWorkspaceId,
+          canonical,
+          tab
+        )
+      ) {
+        continue;
+      }
+      if (tabMatchesWorkspaceQuery(canonical, q, { structuralTab: tab })) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   syncQueryWorkspaces(onlyWorkspaceId = null, { clearProjectedWhenUnset = false } = {}) {
     if (this._syncingQuery || this.restoring || this.window.closed) {
       return { synced: 0, added: 0, removed: 0 };
@@ -2045,24 +2337,44 @@ class WorkspaceController {
               existingFamilies.add(canonical);
             } else if (tab === this.browser.selectedTab) {
               if (!q && clearProjectedWhenUnset) {
+                const isEligibleReplacement = candidate =>
+                  Boolean(
+                    candidate &&
+                      candidate !== tab &&
+                      !candidate.closing &&
+                      (!candidate.hidden || this.ownsHidden(candidate)) &&
+                      !isSeparatorTab(candidate, this.browser) &&
+                      !isQueryProjectedTab(candidate)
+                  );
                 const replacement =
-                  this.members(item.id).find(
-                    candidate =>
-                      candidate !== tab &&
-                      !candidate.closing &&
-                      !isQueryProjectedTab(candidate)
-                  ) ||
-                  this.browser.tabs.find(
-                    candidate =>
-                      candidate !== tab &&
-                      !candidate.closing &&
-                      !isQueryProjectedTab(candidate)
-                  ) ||
+                  this.members(item.id).find(isEligibleReplacement) ||
+                  this.browser.tabs.find(isEligibleReplacement) ||
                   null;
                 if (replacement) {
+                  if (replacement.hidden && this.ownsHidden(replacement)) {
+                    this.browser.showTab(replacement);
+                  }
                   this.browser.selectedTab = replacement;
-                  toRemove.push(tab);
-                  continue;
+                  if (this.browser.selectedTab !== tab) {
+                    const nextWsId = this.membership(this.browser.selectedTab);
+                    if (
+                      !this.browser.selectedTab?.pinned &&
+                      nextWsId &&
+                      nextWsId != this.state.active &&
+                      item.id == this.state.active &&
+                      !this.members(item.id).some(
+                        candidate =>
+                          candidate !== tab &&
+                          isSelectableWorkspaceTab(candidate, this.browser) &&
+                          (!candidate.hidden || this.ownsHidden(candidate))
+                      )
+                    ) {
+                      this.state.active = nextWsId;
+                      this.save();
+                    }
+                    toRemove.push(tab);
+                    continue;
+                  }
                 }
               }
               existingFamilies.add(canonical);
@@ -2081,6 +2393,10 @@ class WorkspaceController {
           lazy.TreeTabsUI.withFinalTreeRender(this.window, () => {
             for (const stale of toRemove) {
               if (!stale.closing && stale !== this.browser.selectedTab) {
+                if (this._isLinkedTabsSwitching()) {
+                  this._scheduleDeselectedProjectedTabReap(stale, item.id);
+                  continue;
+                }
                 for (const peer of links.getEntries?.(stale) || []) {
                   if (peer && peer !== stale && peer.isConnected && !peer.closing) {
                     peersToRefresh.add(peer);
@@ -2092,7 +2408,15 @@ class WorkspaceController {
                   skipPermitUnload: true,
                   closeWindowWithLastTab: false,
                 });
-                totalRemoved++;
+                if (
+                  stale.isConnected &&
+                  !stale.closing &&
+                  this._isLinkedTabsSwitching()
+                ) {
+                  this._scheduleDeselectedProjectedTabReap(stale, item.id);
+                } else {
+                  totalRemoved++;
+                }
               }
             }
             for (const peer of peersToRefresh) {
@@ -3263,14 +3587,22 @@ class WorkspaceController {
         this.lastSelected.delete(wsId);
       }
     }
+    const isSelectableTargetTab = candidate =>
+      Boolean(
+        isSelectableWorkspaceTab(candidate, this.browser) &&
+          (!candidate.hidden || this.ownsHidden(candidate))
+      );
     const hasRemainingActive = this.browser.tabs.some(
       tab =>
-        !tab.pinned &&
-        !tab.closing &&
+        isSelectableTargetTab(tab) &&
         this.membership(tab) == this.state.active
     );
     if (switchToTarget || !hasRemainingActive) {
-      this.switchTo(targetId, seedTabs[0]);
+      const preferred =
+        seedTabs.find(isSelectableTargetTab) ||
+        [...members].find(isSelectableTargetTab) ||
+        null;
+      this.switchTo(targetId, preferred);
     } else {
       this.apply();
     }
@@ -3279,7 +3611,7 @@ class WorkspaceController {
 
   moveCurrentTab(id) {
     const tab = this.browser.selectedTab;
-    if (!tab || tab.pinned || id == this.state.active) {
+    if (!isSelectableWorkspaceTab(tab, this.browser) || id == this.state.active) {
       return;
     }
     this.moveTabsToWorkspace([tab], id, { switchToTarget: true });
@@ -3582,17 +3914,26 @@ class WorkspaceController {
       return;
     }
     const selected = this.browser.selectedTab;
-    if (selected && !selected.pinned) {
+    if (
+      isSelectableWorkspaceTab(selected, this.browser) &&
+      (!selected.hidden || this.ownsHidden(selected))
+    ) {
       this.lastSelected.set(this.membership(selected), selected);
     }
     this.state.active = id;
     this.save();
     if (
+      !isSelectableWorkspaceTab(preferredTab, this.browser) ||
+      (preferredTab.hidden && !this.ownsHidden(preferredTab)) ||
+      this.membership(preferredTab) != id
+    ) {
+      preferredTab = null;
+    }
+    if (
       !preferredTab &&
       !this.browser.tabs.some(
         tab =>
-          !tab.pinned &&
-          !tab.closing &&
+          isSelectableWorkspaceTab(tab, this.browser) &&
           this.membership(tab) == id &&
           (!tab.hidden || this.ownsHidden(tab))
       )
@@ -3601,7 +3942,7 @@ class WorkspaceController {
       try {
         preferredTab = this.browser.addTab("about:newtab", {
           triggeringPrincipal:
-            Services.scriptSecurityManager.getSystemPrincipal(),
+            Services.scriptSecurityManager?.getSystemPrincipal?.(),
         });
       } finally {
         this.pendingWorkspace = null;
@@ -3664,28 +4005,41 @@ class WorkspaceController {
         const available = tab =>
           !!tab &&
           tabSet.has(tab) &&
-          !tab.pinned &&
-          !tab.closing &&
+          isSelectableWorkspaceTab(tab, this.browser) &&
           membershipOf(tab) == activeId &&
           (this.ownsHidden(tab) || !tab.hidden);
+        const remembered = this.lastSelected.get(activeId);
+        if (remembered && !available(remembered)) {
+          this.lastSelected.delete(activeId);
+        }
         const target =
           (available(preferredTab) && preferredTab) ||
-          (available(this.lastSelected.get(activeId)) &&
-            this.lastSelected.get(activeId)) ||
+          (available(remembered) && remembered) ||
           tabs.find(available);
         if (target && this.ownsHidden(target)) {
           this.browser.showTab(target);
         }
+        const currentSelected = this.browser.selectedTab;
         if (
           target &&
           (target == preferredTab ||
-            (selectWorkspaceTab && this.browser.selectedTab.pinned) ||
-            membershipOf(this.browser.selectedTab) != activeId)
+            (selectWorkspaceTab && currentSelected?.pinned) ||
+            !currentSelected ||
+            currentSelected.closing ||
+            isSeparatorTab(currentSelected, this.browser) ||
+            (currentSelected.hidden && !this.ownsHidden(currentSelected)) ||
+            membershipOf(currentSelected) != activeId)
         ) {
           this.browser.selectedTab = target;
         }
-        if (target) {
-          this.lastSelected.set(activeId, target);
+        const activeSelected = this.browser.selectedTab;
+        if (
+          isSelectableWorkspaceTab(activeSelected, this.browser) &&
+          tabSet.has(activeSelected) &&
+          (!activeSelected.hidden || this.ownsHidden(activeSelected)) &&
+          membershipOf(activeSelected) == activeId
+        ) {
+          this.lastSelected.set(activeId, activeSelected);
         }
         for (const tab of tabs) {
           if (tab.pinned || tab.closing) {
