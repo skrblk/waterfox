@@ -971,7 +971,7 @@
         return;
       }
       const popup = document.createXULElement("menupopup");
-      const allTabs = (group.allDescendantTabs || group.tabs).filter(
+      const allTabs = group.subtreeTabs.filter(
         t => !t.pinned && !t.closing
       );
       const currentWsId = allTabs.length
@@ -1001,7 +1001,7 @@
       const newWsItem = document.createXULElement("menuitem");
       newWsItem.setAttribute("label", "+ New Workspace");
       newWsItem.addEventListener("command", () => {
-        const tabsToMove = group.allDescendantTabs || group.tabs;
+        const tabsToMove = group.subtreeTabs;
         void controller.createWithTabs(tabsToMove, { switchToTarget: false });
         this.close();
       });
@@ -1389,7 +1389,7 @@
      */
     #getGroupLinks(group) {
       let links = [];
-      for (let tab of group.tabs) {
+      for (let tab of group.subtreeTabs) {
         let browser = gBrowser.getTabContentBrowser(tab);
         let shareableURL = BrowserUtils.getShareableURL(browser.currentURI);
         if (shareableURL) {

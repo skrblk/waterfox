@@ -4274,13 +4274,19 @@
                 initialEntry.policyContainer = serializedPolicy;
               }
             }
-            SessionStore.setTabState(t, {
+            const initialState = {
               entries: [initialEntry],
               // Make sure to store the userContextId associated to the lazy tab
               // otherwise it would be created as a default tab when recreated on a
               // session restore (See Bug 1819794).
               userContextId,
-            });
+            };
+            if (t.hasAttribute("data-deferred-bg")) {
+              initialState.attributes = {
+                "data-deferred-bg": t.getAttribute("data-deferred-bg"),
+              };
+            }
+            SessionStore.setTabState(t, initialState);
           }
         } else {
           this._insertBrowser(t, true);
@@ -4741,7 +4747,7 @@
       // deliberate user action indicating the tab has importance for the user.
       // Without this, it is not possible to save and close a tab group with
       // a short lifetime.
-      group.tabs.forEach(tab => {
+      group.subtreeTabs.forEach(tab => {
         this.TabStateFlusher.flush(tab.linkedBrowser);
       });
 
@@ -4862,7 +4868,7 @@
         this.tabGroupMenu.panel.hidePopup(options.animate);
       }
 
-      const groupsToRemove = [group, ...(group.descendantGroups || [])];
+      const groupsToRemove = group.subtreeGroups;
       const allGroupTabs = groupsToRemove.flatMap(g => g.tabs);
 
       if (!options.skipPermitUnload) {
@@ -5032,7 +5038,9 @@
 
       const source = group.documentGlobal;
       const tree = this.TreeTabsService;
-      const oldTabs = group.tabs;
+      const groupsToAdopt = group.subtreeGroups;
+      const groupsToAdoptSet = new Set(groupsToAdopt);
+      const oldTabs = groupsToAdopt.flatMap(g => g.tabs);
       const moving = new Set(oldTabs);
       const survivors = new Map(source.gBrowser.tabs.filter(tab => !moving.has(tab)).map(tab => [tab, tab]));
       const snapshots = tree.enabled ? oldTabs.filter(tab => !moving.has(tree.getParent(tab)))
@@ -5042,68 +5050,102 @@
 
       let oldSelectedTab =
         selectTab && group.documentGlobal.gBrowser.selectedTab;
-      let newTabs = [];
-      let adoptedTab;
-      let splitview;
 
       // bug1969925 adopting a tab group will cause the window to close if it
       // is the only thing on the tab strip
       // In this case, the `TabUngrouped` event will not fire, so we have to do it manually
       let noOtherTabsInWindow =
         group.documentGlobal.gBrowser.nonHiddenTabs.every(
-          t => t.group == group
+          t => groupsToAdoptSet.has(t.group)
         );
 
       // We dispatch this event in a separate for loop because the tab extension API
       // expects event.detail to be a tab.
       if (noOtherTabsInWindow) {
-        for (let element of group.tabs) {
-          group.dispatchEvent(
-            new CustomEvent("TabUngrouped", {
-              bubbles: true,
-              detail: element,
-            })
-          );
+        for (let g of groupsToAdopt) {
+          for (let element of g.tabs) {
+            g.dispatchEvent(
+              new CustomEvent("TabUngrouped", {
+                bubbles: true,
+                detail: element,
+              })
+            );
+          }
         }
       }
 
-      for (let element of group.tabsAndSplitViews) {
-        if (element.tagName == "tab-split-view-wrapper") {
-          const oldSplitTabs = element.tabs;
-          splitview = this.adoptSplitView(element, {
-            elementIndex,
-            tabIndex,
-          });
-          newTabs.push(splitview);
-          oldSplitTabs.forEach((tab, index) => adopted.set(tab, splitview.tabs[index]));
-          tabIndex = splitview.tabs[0]._tPos + splitview.tabs.length;
-        } else {
-          adoptedTab = this.adoptTab(element, {
-            elementIndex,
-            tabIndex,
-            selectTab: element === oldSelectedTab,
-          });
-          newTabs.push(adoptedTab);
-          adopted.set(element, adoptedTab);
-          // Put next tab after current one.
-          elementIndex = undefined;
-          tabIndex = adoptedTab._tPos + 1;
+      const groupDescriptors = groupsToAdopt.map(g => ({
+        id: g.id,
+        label: g.label,
+        color: g.color,
+        persistent: g.persistent,
+        noncontiguous: g.noncontiguous,
+        collapsed: g.collapsed,
+        strict: g.strict,
+        allowlist: g.allowlist,
+        blocklist: g.blocklist,
+        parentGroupId:
+          g === group ? null : g.parentGroupId || group.id,
+        items: g.tabsAndSplitViews,
+      }));
+
+      for (const desc of groupDescriptors) {
+        const newTabs = [];
+        for (let element of desc.items) {
+          if (element.tagName == "tab-split-view-wrapper") {
+            const oldSplitTabs = element.tabs;
+            let splitview = this.adoptSplitView(element, {
+              elementIndex,
+              tabIndex,
+            });
+            newTabs.push(splitview);
+            oldSplitTabs.forEach((tab, index) => adopted.set(tab, splitview.tabs[index]));
+            elementIndex = undefined;
+            tabIndex = splitview.tabs[0]._tPos + splitview.tabs.length;
+          } else {
+            let adoptedTab = this.adoptTab(element, {
+              elementIndex,
+              tabIndex,
+              selectTab: element === oldSelectedTab,
+            });
+            newTabs.push(adoptedTab);
+            adopted.set(element, adoptedTab);
+            // Put next tab after current one.
+            elementIndex = undefined;
+            tabIndex = adoptedTab._tPos + 1;
+          }
         }
+        desc.newTabs = newTabs;
       }
 
-      const newGroup = this.addTabGroup(newTabs, {
-        id: group.id,
-        label: group.label,
-        color: group.color,
-        insertBefore: newTabs[0],
-        isAdoptingGroup: true,
-        persistent: group.persistent,
-        noncontiguous: group.noncontiguous,
-        collapsed: group.collapsed,
-        strict: group.strict,
-        allowlist: group.allowlist,
-        blocklist: group.blocklist,
-      });
+      const createAdoptedGroup = desc => {
+        const createdChildren = groupDescriptors
+          .filter(child => child.parentGroupId === desc.id)
+          .map(createAdoptedGroup)
+          .filter(Boolean);
+        if (!desc.newTabs.length && !createdChildren.length) {
+          return null;
+        }
+        return this.addTabGroup(desc.newTabs, {
+          id: desc.id,
+          label: desc.label,
+          color: desc.color,
+          insertBefore: desc.newTabs[0] || createdChildren[0],
+          isAdoptingGroup: true,
+          persistent: desc.persistent,
+          noncontiguous: desc.noncontiguous,
+          collapsed: desc.collapsed,
+          strict: desc.strict,
+          allowlist: desc.allowlist,
+          blocklist: desc.blocklist,
+          parentGroupId: desc.parentGroupId,
+          childGroups: createdChildren,
+        });
+      };
+      const newGroup = createAdoptedGroup(groupDescriptors[0]);
+      if (groupsToAdopt.length > 1) {
+        window.MozTabbrowserTabGroup?.refreshHierarchy?.(window);
+      }
       if (tree.enabled) {
         for (const tab of adopted.values()) {
           tree.detachTab(tab);
@@ -6188,25 +6230,31 @@
       // ungrouped or differently grouped child subtree), unwrap the inherited
       // group in place so groups never block or yank tabs out of tree order.
       if (tabGroup && !tabGroup.noncontiguous && hasSpatialTarget) {
-        const groupFirstTab = tabGroup.tabs?.[0];
-        const groupLastTab = tabGroup.tabs?.at(-1);
+        const subtreeTabs = tabGroup.subtreeTabs;
+        const subtreeGroups = new Set([
+          tabGroup,
+          ...(tabGroup.descendantGroups || []),
+        ]);
+        const groupFirstTab = subtreeTabs[0];
+        const groupLastTab = subtreeTabs.at(-1);
         const nextAfterGroup =
           groupLastTab && Number.isInteger(groupLastTab._tPos)
             ? this.tabs[groupLastTab._tPos + 1]
             : undefined;
         const atGroupPhysicalSpan =
-          itemAfter?.group == tabGroup ||
+          subtreeGroups.has(itemAfter?.group) ||
           (!itemAfter && !nextAfterGroup) ||
           (nextAfterGroup &&
             (itemAfter === nextAfterGroup ||
               itemAfter === nextAfterGroup.splitview ||
               (this.isTabGroupLabel(itemAfter) &&
                 nextAfterGroup.group === itemAfter.group))) ||
-          itemAfter === tabGroup ||
+          subtreeGroups.has(itemAfter) ||
           (groupFirstTab &&
             (itemAfter === groupFirstTab ||
               itemAfter === groupFirstTab.splitview)) ||
-          (this.isTabGroupLabel(itemAfter) && itemAfter.group === tabGroup);
+          (this.isTabGroupLabel(itemAfter) &&
+            subtreeGroups.has(itemAfter.group));
         if (!atGroupPhysicalSpan) {
           tabGroup.noncontiguous = true;
         }
@@ -6820,30 +6868,51 @@
      */
     #separateWholeGroups(tabs) {
       /**
-       * Map of tab group to surviving tabs in the group.
-       * If any of the `tabs` to be removed belong to a tab group, keep track
-       * of how many tabs in the tab group will be left after removing `tabs`.
-       * For any tab group with 0 surviving tabs, we can know that that tab
-       * group will be removed as a consequence of removing these `tabs`.
+       * Map of tab group to surviving tabs across its entire subtree (direct
+       * and descendant-group tabs). Only promote a group to wholeGroups when
+       * every direct and descendant tab in its subtree is being removed.
        *
        * @type {Map<MozTabbrowserTabGroup, Set<MozTabbrowserTab>>}
        */
       let tabGroupSurvivingTabs = new Map();
-      let wholeGroups = [];
       for (let tab of tabs) {
-        if (tab.group) {
-          if (!tabGroupSurvivingTabs.has(tab.group)) {
-            tabGroupSurvivingTabs.set(tab.group, new Set(tab.group.tabs));
+        for (let grp = tab.group; grp; grp = grp.parentGroup) {
+          if (!tabGroupSurvivingTabs.has(grp)) {
+            tabGroupSurvivingTabs.set(
+              grp,
+              new Set(grp.subtreeTabs)
+            );
           }
-          tabGroupSurvivingTabs.get(tab.group).delete(tab);
+          tabGroupSurvivingTabs.get(grp).delete(tab);
         }
       }
 
+      let wholeGroupSet = new Set();
       for (let [tabGroup, survivingTabs] of tabGroupSurvivingTabs.entries()) {
         if (!survivingTabs.size) {
-          wholeGroups.push(tabGroup);
-          tabs = tabs.filter(t => !tabGroup.tabs.includes(t));
+          wholeGroupSet.add(tabGroup);
         }
+      }
+
+      let wholeGroups = [];
+      for (let tabGroup of wholeGroupSet) {
+        let coveredByAncestor = false;
+        for (let anc = tabGroup.parentGroup; anc; anc = anc.parentGroup) {
+          if (wholeGroupSet.has(anc)) {
+            coveredByAncestor = true;
+            break;
+          }
+        }
+        if (!coveredByAncestor) {
+          wholeGroups.push(tabGroup);
+        }
+      }
+
+      if (wholeGroups.length) {
+        const removedByGroups = new Set(
+          wholeGroups.flatMap(g => g.subtreeTabs)
+        );
+        tabs = tabs.filter(t => !removedByGroups.has(t));
       }
 
       return [wholeGroups, tabs];
@@ -6937,7 +7006,11 @@
         if (!skipGroupCheck) {
           let [groups, leftoverTabs] = this.#separateWholeGroups(tabs);
           groups.forEach(group => {
-            if (!skipSessionStore && group.persistent !== false) {
+            if (
+              !skipSessionStore &&
+              group.effectivePersistent !== false &&
+              group.persistent !== false
+            ) {
               group.save();
             }
             this.removeTabGroup(group, {

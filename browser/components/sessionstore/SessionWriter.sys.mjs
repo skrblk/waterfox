@@ -287,9 +287,15 @@ const SessionWriterInternal = {
           ) {
             throw error;
           }
-          const { checkpoint, refs } = await this.tabRecords.prepare(state);
-          if (checkpoint === state) {
-            throw error;
+          let checkpoint = state;
+          let refs = new Set();
+          try {
+            ({ checkpoint, refs } = await this.tabRecords.prepare(state));
+          } catch (prepareError) {
+            lazy.sessionStoreLogger.warn(
+              "Could not prepare tab records during shutdown overflow fallback, attempting inline recovery checkpoint",
+              prepareError
+            );
           }
           await IOUtils.writeJSON(this.Paths.recovery, checkpoint, {
             tmpPath: this.Paths.recovery + ".tmp",

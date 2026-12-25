@@ -185,6 +185,15 @@
       return this.getAttribute("data-persistent") !== "false";
     }
 
+    get effectivePersistent() {
+      for (let grp = this; grp; grp = grp.parentGroup) {
+        if (!grp.persistent) {
+          return false;
+        }
+      }
+      return true;
+    }
+
     set persistent(value) {
       const next = value !== false;
       const prev = this.persistent;
@@ -532,7 +541,7 @@
         return;
       }
       if (val) {
-        for (let tab of this.tabs) {
+        for (let tab of this.subtreeTabs) {
           // Unlock tab sizes.
           tab.style.maxWidth = "";
         }
@@ -542,7 +551,7 @@
       this.#updateLabelAriaAttributes();
       this.#updateTooltip();
       this.#updateOverflowLabel();
-      for (const tab of this.allDescendantTabs) {
+      for (const tab of this.subtreeTabs) {
         tab.group?.#updateTabAriaHidden(tab);
       }
       this._refreshLogicalMembers();
@@ -554,7 +563,7 @@
       const eventName = val ? "TabGroupCollapse" : "TabGroupExpand";
       this.dispatchEvent(new CustomEvent(eventName, { bubbles: true }));
 
-      let pendingAnimationPromises = this.tabs.flatMap(tab =>
+      let pendingAnimationPromises = this.subtreeTabs.flatMap(tab =>
         tab
           .getAnimations()
           .filter(anim =>
@@ -573,7 +582,7 @@
     get lastSeenActive() {
       return Math.max(
         this.#lastAddedTo,
-        ...this.tabs.map(t => t.lastSeenActive)
+        ...this.subtreeTabs.map(t => t.lastSeenActive)
       );
     }
 
@@ -835,12 +844,20 @@
       return depth;
     }
 
-    get allDescendantTabs() {
+    get subtreeGroups() {
+      return [this, ...this.descendantGroups];
+    }
+
+    get subtreeTabs() {
       const out = [...this.tabs];
       for (const child of this.descendantGroups) {
         out.push(...child.tabs);
       }
       return out;
+    }
+
+    get allDescendantTabs() {
+      return this.subtreeTabs;
     }
 
     get parentTabId() {
@@ -935,24 +952,28 @@
         this.detachFromParentTab();
       }
       this.parentGroupId = targetGroup.id;
-      const targetBlock = [targetGroup, ...targetGroup.descendantGroups].filter(
+      const targetBlock = targetGroup.subtreeGroups.filter(
         g => g !== this && !this.descendantGroups.includes(g)
       );
       const anchorGroup = targetBlock.at(-1) || targetGroup;
       const anchorNode = anchorGroup.noncontiguous
         ? anchorGroup.tabsAndSplitViews.at(-1) || anchorGroup
         : anchorGroup;
-      const movingBlock = [this, ...this.descendantGroups];
+      const movingBlock = this.subtreeGroups;
       let curAnchor = anchorNode;
       for (const grp of movingBlock) {
         if (curAnchor && curAnchor !== grp) {
           curAnchor.after(grp);
         }
         if (grp.noncontiguous) {
+          let memberAnchor = grp;
           for (const el of grp.tabsAndSplitViews) {
-            grp.after(el);
+            if (memberAnchor !== el && !el.contains?.(memberAnchor)) {
+              memberAnchor.after(el);
+            }
+            memberAnchor = el;
           }
-          curAnchor = grp.tabsAndSplitViews.at(-1) || grp;
+          curAnchor = memberAnchor;
         } else {
           curAnchor = grp;
         }
@@ -1010,9 +1031,18 @@
         if (curAnchor && curAnchor !== grp) {
           curAnchor.after(grp);
         }
-        curAnchor = grp.noncontiguous
-          ? grp.tabsAndSplitViews.at(-1) || grp
-          : grp;
+        if (grp.noncontiguous) {
+          let memberAnchor = grp;
+          for (const el of grp.tabsAndSplitViews) {
+            if (memberAnchor !== el && !el.contains?.(memberAnchor)) {
+              memberAnchor.after(el);
+            }
+            memberAnchor = el;
+          }
+          curAnchor = memberAnchor;
+        } else {
+          curAnchor = grp;
+        }
       }
       MozTabbrowserTabGroup.refreshHierarchy(this.documentGlobal);
       gBrowser.tabContainer._invalidateCachedTabs();
@@ -1110,9 +1140,18 @@
         if (curAnchor && curAnchor !== grp && !grp.contains(curAnchor)) {
           curAnchor.after(grp);
         }
-        curAnchor = grp.noncontiguous
-          ? grp.tabsAndSplitViews.at(-1) || grp
-          : grp;
+        if (grp.noncontiguous) {
+          let memberAnchor = grp;
+          for (const el of grp.tabsAndSplitViews) {
+            if (memberAnchor !== el && !el.contains?.(memberAnchor)) {
+              memberAnchor.after(el);
+            }
+            memberAnchor = el;
+          }
+          curAnchor = memberAnchor;
+        } else {
+          curAnchor = grp;
+        }
       }
 
       MozTabbrowserTabGroup.refreshHierarchy(this.documentGlobal);

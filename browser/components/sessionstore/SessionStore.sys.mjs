@@ -3574,8 +3574,8 @@ var SessionStoreInternal = {
       return;
     }
 
-    if (tabGroup.persistent === false) {
-      const tabsToRecord = tabGroup.tabs || [];
+    if (tabGroup.effectivePersistent === false || tabGroup.persistent === false) {
+      const tabsToRecord = tabGroup.subtreeTabs;
       for (const tab of tabsToRecord) {
         let tabState = lazy.TabState.collect(tab, TAB_CUSTOM_VALUES.get(tab));
         delete tabState.groupId;
@@ -3600,13 +3600,39 @@ var SessionStoreInternal = {
     tabGroupState.splitViews = this._collectSplitViewDataForTabGroup(
       tabGroup.tabs
     );
+    let totalClosedTabs = tabGroupState.tabs.length;
+    if (tabGroup.descendantGroups?.length) {
+      const persistentChildren = [];
+      for (const cg of tabGroup.descendantGroups) {
+        if (cg.effectivePersistent === false || cg.persistent === false) {
+          for (const tab of cg.tabs) {
+            let tabState = lazy.TabState.collect(tab, TAB_CUSTOM_VALUES.get(tab));
+            delete tabState.groupId;
+            this.maybeSaveClosedTab(win, tab, tabState, {
+              closedInTabGroup: false,
+            });
+          }
+          continue;
+        }
+        const cgState = lazy.TabGroupState.closed(cg, win.__SSi);
+        cgState.tabs = this._collectClosedTabsForTabGroup(cg.tabs, win);
+        cgState.splitViews = this._collectSplitViewDataForTabGroup(cg.tabs);
+        totalClosedTabs += cgState.tabs.length;
+        persistentChildren.push(cgState);
+      }
+      if (persistentChildren.length) {
+        tabGroupState.childGroups = persistentChildren;
+      }
+    }
+    if (totalClosedTabs === 0) {
+      return;
+    }
 
     // TODO(jswinarton) it's unclear if updating lastClosedTabGroupCount is
     // necessary when restoring tab groups — it largely depends on how we
     // decide to do the restore.
     // To address in bug1915174
-    this._windows[win.__SSi]._lastClosedTabGroupCount =
-      tabGroupState.tabs.length;
+    this._windows[win.__SSi]._lastClosedTabGroupCount = totalClosedTabs;
     closedGroups.unshift(tabGroupState);
     const maxClosedGroups = Math.max(this._max_tabs_undo || 25, 25);
     if (closedGroups.length > maxClosedGroups) {
@@ -3635,7 +3661,11 @@ var SessionStoreInternal = {
    *         saved groups.
    * @returns {ClosedTabStateData[]}
    */
-  _collectClosedTabsForTabGroup(tabs, win, { updateTabGroupId } = {}) {
+  _collectClosedTabsForTabGroup(
+    tabs,
+    win,
+    { updateTabGroupId, isSavedGroup = false } = {}
+  ) {
     let closedTabs = [];
     tabs.forEach(tab => {
       let tabState = lazy.TabState.collect(tab, TAB_CUSTOM_VALUES.get(tab));
@@ -3645,6 +3675,7 @@ var SessionStoreInternal = {
       this.maybeSaveClosedTab(win, tab, tabState, {
         closedTabsArray: closedTabs,
         closedInTabGroup: true,
+        isSavedGroup,
       });
     });
     return closedTabs;
@@ -3707,7 +3738,7 @@ var SessionStoreInternal = {
     aWindow,
     aTab,
     tabState,
-    { closedTabsArray, closedInTabGroup = false } = {}
+    { closedTabsArray, closedInTabGroup = false, isSavedGroup = false } = {}
   ) {
     // Don't save private tabs
     let isPrivateWindow = PrivateBrowsingUtils.isWindowPrivate(aWindow);
@@ -3718,7 +3749,10 @@ var SessionStoreInternal = {
       return;
     }
 
-    if (aTab.group?.persistent === false) {
+    if (
+      aTab.group?.effectivePersistent === false ||
+      aTab.group?.persistent === false
+    ) {
       delete tabState.groupId;
       closedInTabGroup = false;
     }
@@ -3749,7 +3783,9 @@ var SessionStoreInternal = {
       // of the list but those cases should be extremely rare and
       // do probably never occur when using the browser normally.
       // (Tests or add-ons might do weird things though.)
-      this.saveClosedTabData(winData, closedTabs, tabData);
+      this.saveClosedTabData(winData, closedTabs, tabData, true, {
+        isSavedGroup,
+      });
     }
 
     // Remember the closed tab to properly handle any last updates included in
@@ -4039,7 +4075,13 @@ var SessionStoreInternal = {
     return changed ? next : entries;
   },
 
-  saveClosedTabData(winData, closedTabs, tabData, saveAction = true) {
+  saveClosedTabData(
+    winData,
+    closedTabs,
+    tabData,
+    saveAction = true,
+    { isSavedGroup = false } = {}
+  ) {
     if (lazy.SessionTabRecords?.compactClosedTabData) {
       lazy.SessionTabRecords.compactClosedTabData(tabData);
     } else if (
@@ -4101,7 +4143,7 @@ var SessionStoreInternal = {
       closedTabs.length > this._max_tabs_undo
     ) {
       closedTabs.splice(this._max_tabs_undo, closedTabs.length);
-    } else if (closedTabs.length > hardMaxClosedTabs) {
+    } else if (!isSavedGroup && closedTabs.length > hardMaxClosedTabs) {
       closedTabs.splice(hardMaxClosedTabs, closedTabs.length);
     }
   },
@@ -5165,6 +5207,28 @@ var SessionStoreInternal = {
       let current = 0;
       let totalLength = closedGroups.length + closedTabs.length;
 
+      const collectClosedGroupTabs = (grp, gIdx, childPath = null) => {
+        (grp.tabs || []).forEach((groupTab, idx) => {
+          groupTab._originalStateIndex = idx;
+          groupTab._originalGroupStateIndex = gIdx;
+          if (childPath) {
+            groupTab._originalChildGroupPath = childPath;
+          } else {
+            delete groupTab._originalChildGroupPath;
+          }
+          result.push(groupTab);
+        });
+        if (Array.isArray(grp.childGroups)) {
+          grp.childGroups.forEach((child, cIdx) => {
+            collectClosedGroupTabs(
+              child,
+              gIdx,
+              childPath ? [...childPath, cIdx] : [cIdx]
+            );
+          });
+        }
+      };
+
       while (current < totalLength) {
         let group = closedGroups[groupIdx];
         let tab = closedTabs[tabIdx];
@@ -5173,20 +5237,18 @@ var SessionStoreInternal = {
           groupIdx < closedGroups.length &&
           (tabIdx >= closedTabs.length || group?.closedAt > tab?.closedAt)
         ) {
-          group.tabs.forEach((groupTab, idx) => {
-            groupTab._originalStateIndex = idx;
-            groupTab._originalGroupStateIndex = groupIdx;
-            result.push(groupTab);
-          });
+          collectClosedGroupTabs(group, groupIdx);
           groupIdx++;
         } else {
           tab._originalStateIndex = tabIdx;
+          delete tab._originalGroupStateIndex;
+          delete tab._originalChildGroupPath;
           result.push(tab);
           tabIdx++;
         }
 
         current++;
-        if (current > aIndex) {
+        if (aIndex !== undefined && result.length > aIndex) {
           break;
         }
       }
@@ -5219,8 +5281,14 @@ var SessionStoreInternal = {
     if (tabState._originalGroupStateIndex == null) {
       closedTabSet = sourceWinData._closedTabs;
     } else {
-      closedTabSet =
-        sourceWinData.closedGroups[tabState._originalGroupStateIndex].tabs;
+      let targetGroup =
+        sourceWinData.closedGroups[tabState._originalGroupStateIndex];
+      if (Array.isArray(tabState._originalChildGroupPath)) {
+        for (const childIdx of tabState._originalChildGroupPath) {
+          targetGroup = targetGroup?.childGroups?.[childIdx];
+        }
+      }
+      closedTabSet = targetGroup?.tabs;
     }
     closedTabIndex = tabState._originalStateIndex;
 
@@ -5422,6 +5490,13 @@ var SessionStoreInternal = {
     while (closedGroup.tabs.length) {
       this.removeClosedTabData(winData, closedGroup.tabs, 0);
     }
+    if (Array.isArray(closedGroup.childGroups)) {
+      for (const cg of closedGroup.childGroups) {
+        while (cg.tabs?.length) {
+          this.removeClosedTabData(winData, cg.tabs, 0);
+        }
+      }
+    }
     winData.closedGroups.splice(closedGroupIndex, 1);
 
     // Notify of changes to closed objects.
@@ -5443,8 +5518,15 @@ var SessionStoreInternal = {
     }
 
     let savedGroup = this._savedGroups[savedGroupIndex];
-    for (let i = 0; i < savedGroup.tabs.length; i++) {
-      this.removeClosedTabData({}, savedGroup.tabs, i);
+    while (savedGroup.tabs.length) {
+      this.removeClosedTabData({}, savedGroup.tabs, 0);
+    }
+    if (Array.isArray(savedGroup.childGroups)) {
+      for (const cg of savedGroup.childGroups) {
+        while (cg.tabs?.length) {
+          this.removeClosedTabData({}, cg.tabs, 0);
+        }
+      }
     }
     this._savedGroups.splice(savedGroupIndex, 1);
     this._notifyOfSavedTabGroupsChange();
@@ -9442,7 +9524,10 @@ var SessionStoreInternal = {
     if (PrivateBrowsingUtils.isWindowPrivate(tabGroup.documentGlobal)) {
       throw new Error("Refusing to save tab group from private window");
     }
-    if (tabGroup.persistent === false) {
+    if (
+      tabGroup.effectivePersistent === false ||
+      tabGroup.persistent === false
+    ) {
       return;
     }
 
@@ -9452,24 +9537,31 @@ var SessionStoreInternal = {
     );
     tabGroupState.tabs = this._collectClosedTabsForTabGroup(
       tabGroup.tabs,
-      tabGroup.documentGlobal
+      tabGroup.documentGlobal,
+      { isSavedGroup: true }
     );
     tabGroupState.splitViews = this._collectSplitViewDataForTabGroup(
       tabGroup.tabs
     );
     if (tabGroup.descendantGroups?.length) {
-      tabGroupState.childGroups = tabGroup.descendantGroups.map(cg => {
-        const cgState = lazy.TabGroupState.savedInOpenWindow(
-          cg,
-          tabGroup.documentGlobal.__SSi
-        );
-        cgState.tabs = this._collectClosedTabsForTabGroup(
-          cg.tabs,
-          tabGroup.documentGlobal
-        );
-        cgState.splitViews = this._collectSplitViewDataForTabGroup(cg.tabs);
-        return cgState;
-      });
+      const persistentChildren = tabGroup.descendantGroups
+        .filter(cg => cg.effectivePersistent !== false && cg.persistent !== false)
+        .map(cg => {
+          const cgState = lazy.TabGroupState.savedInOpenWindow(
+            cg,
+            tabGroup.documentGlobal.__SSi
+          );
+          cgState.tabs = this._collectClosedTabsForTabGroup(
+            cg.tabs,
+            tabGroup.documentGlobal,
+            { isSavedGroup: true }
+          );
+          cgState.splitViews = this._collectSplitViewDataForTabGroup(cg.tabs);
+          return cgState;
+        });
+      if (persistentChildren.length) {
+        tabGroupState.childGroups = persistentChildren;
+      }
     }
     this._recordSavedTabGroupState(tabGroupState);
   },
@@ -9499,6 +9591,7 @@ var SessionStoreInternal = {
 
     let newTabState = this._collectClosedTabsForTabGroup(tabs, win, {
       updateTabGroupId: tabGroupId,
+      isSavedGroup: true,
     });
     tabGroupState.tabs.push(...newTabState);
     let newSplitViewData = this._collectSplitViewDataForTabGroup(tabs);
@@ -9808,10 +9901,12 @@ var SessionStoreInternal = {
     if (!winData.closedGroups) {
       return;
     }
+    const hasTabsRecursive = grp =>
+      Boolean(grp?.tabs?.length) ||
+      Boolean(grp?.childGroups?.some(hasTabsRecursive));
     for (let index = winData.closedGroups.length - 1; index >= 0; index--) {
       const cg = winData.closedGroups[index];
-      const hasNested = Boolean(cg.childGroups?.some(sub => sub.tabs?.length));
-      if (cg.tabs.length === 0 && !hasNested) {
+      if (!hasTabsRecursive(cg)) {
         winData.closedGroups.splice(index, 1);
         this._closedObjectsChanged = true;
       }

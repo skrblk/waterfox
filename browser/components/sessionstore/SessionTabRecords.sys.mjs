@@ -147,6 +147,7 @@ function mapTabs(
   function group(original) {
     const copy = { ...original };
     mapList(copy, "tabs", closedTab);
+    mapList(copy, "childGroups", group);
     return copy;
   }
   const copy = { ...state };
@@ -239,6 +240,11 @@ function internStateStringsInPlace(state, pool = new Map()) {
     if (Array.isArray(grp?.tabs)) {
       for (const wrapper of grp.tabs) {
         visitClosedWrapper(wrapper);
+      }
+    }
+    if (Array.isArray(grp?.childGroups)) {
+      for (const child of grp.childGroups) {
+        visitGroup(child);
       }
     }
   };

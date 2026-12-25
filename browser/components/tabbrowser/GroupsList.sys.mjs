@@ -354,7 +354,7 @@ export class GroupsPanel {
       const controller = this.win.gBrowser.TreeTabsWorkspaces.getController(
         this.win
       );
-      const allTabs = (group.allDescendantTabs || group.tabs || []).filter(
+      const allTabs = group.subtreeTabs.filter(
         t => !t.pinned && !t.closing
       );
       const gid = allTabs.length
