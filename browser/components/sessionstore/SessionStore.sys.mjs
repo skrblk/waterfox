@@ -4915,7 +4915,7 @@ var SessionStoreInternal = {
       skipLoad: true,
       preferredRemoteType: contentBrowser.remoteType,
       policyURL: tabState.entries[policyIndex]?.url || contentBrowser.currentURI.spec,
-      tabGroup: aTab.group,
+      tabGroup: aTab.documentGlobal === aWindow ? aTab.group : null,
     };
     let newTab = aWindow.gBrowser.addTrustedTab(null, tabOptions);
 
@@ -4990,6 +4990,13 @@ var SessionStoreInternal = {
         Math.min(tabState.index, tabState.entries.length)
       );
       tabState.pinned = false;
+      const targetGroup = newTab.group;
+      if (targetGroup) {
+        tabState.groupId = targetGroup.id;
+      } else {
+        delete tabState.groupId;
+        delete tabState.extData?.["waterfox-group-inherited"];
+      }
 
       if (inBackground === false) {
         aWindow.gBrowser.selectedTab = newTab;
