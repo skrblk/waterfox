@@ -4,30 +4,48 @@
 
 const lazy = {};
 
-ChromeUtils.defineESModuleGetters(lazy, {
-  OpenInTabsUtils:
-    "moz-src:///browser/components/tabbrowser/OpenInTabsUtils.sys.mjs",
-  PlacesUIUtils: "moz-src:///browser/components/places/PlacesUIUtils.sys.mjs",
-  SessionStore: "resource:///modules/sessionstore/SessionStore.sys.mjs",
-  TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
-  TreeTabsBookmarks: "resource:///modules/TreeTabsBookmarks.sys.mjs",
-  TreeTabsGroups: "resource:///modules/TreeTabsGroups.sys.mjs",
-  TreeTabsService: "resource:///modules/TreeTabsService.sys.mjs",
-  TreeTabsStore: "resource:///modules/TreeTabsStore.sys.mjs",
-  TreeTabsWorkspaces: "resource:///modules/TreeTabsWorkspaces.sys.mjs",
-});
+if (typeof ChromeUtils !== "undefined") {
+  ChromeUtils.defineESModuleGetters?.(lazy, {
+    OpenInTabsUtils:
+      "moz-src:///browser/components/tabbrowser/OpenInTabsUtils.sys.mjs",
+    PlacesUIUtils: "moz-src:///browser/components/places/PlacesUIUtils.sys.mjs",
+    SessionStore: "resource:///modules/sessionstore/SessionStore.sys.mjs",
+    TabIsolation: "resource:///modules/TabIsolation.sys.mjs",
+    TreeTabsBookmarks: "resource:///modules/TreeTabsBookmarks.sys.mjs",
+    TreeTabsGroups: "resource:///modules/TreeTabsGroups.sys.mjs",
+    TreeTabsService: "resource:///modules/TreeTabsService.sys.mjs",
+    TreeTabsStore: "resource:///modules/TreeTabsStore.sys.mjs",
+    TreeTabsWorkspaces: "resource:///modules/TreeTabsWorkspaces.sys.mjs",
+  });
 
-ChromeUtils.defineLazyGetter(
-  lazy,
-  "l10n",
-  () => new Localization(["browser/waterfox/tree-tabs.ftl"], true)
-);
+  ChromeUtils.defineLazyGetter?.(
+    lazy,
+    "l10n",
+    () => new Localization(["browser/waterfox/tree-tabs.ftl"], true)
+  );
 
-ChromeUtils.defineLazyGetter(
-  lazy,
-  "tabControlsL10n",
-  () => new Localization(["browser/tab-controls.ftl"], true)
-);
+  ChromeUtils.defineLazyGetter?.(
+    lazy,
+    "tabControlsL10n",
+    () => new Localization(["browser/tab-controls.ftl"], true)
+  );
+}
+
+function setTreeTabsUITestLazy(overrides = {}) {
+  if (!overrides || typeof overrides !== "object") {
+    return;
+  }
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value !== undefined) {
+      Object.defineProperty(lazy, key, {
+        value,
+        writable: true,
+        configurable: true,
+        enumerable: true,
+      });
+    }
+  }
+}
 
 const PREF_ENABLED = "browser.tabs.verticalTabs.tree.enabled";
 const PREF_INDENT_PX = "browser.tabs.verticalTabs.tree.indentPx";
@@ -211,7 +229,10 @@ const TREE_CONTEXT_MENU = {
 // Each browser window gets its own controller, built here and torn down on
 // unload. The window scoped globals window.TreeTabsDnD and window.TreeTabsNav
 // stay the contract that the Mozilla drag and keyboard hooks reach through.
-function createTreeTabsController(window) {
+function createTreeTabsController(window, deps = null) {
+  if (deps) {
+    setTreeTabsUITestLazy(deps);
+  }
   const document = window.document;
 
   const TreeTabsDnD = {
@@ -3039,6 +3060,7 @@ function createTreeTabsController(window) {
     _stickyEntries: [],
     _stickyFrame: null,
     _stickyEdgeFrame: null,
+    _focusFilterFrame: null,
     _stickyOverflow: false,
     _lastObservedBoxWidth: null,
     _lastMaxVisualLevel: null,
@@ -3353,6 +3375,10 @@ function createTreeTabsController(window) {
         window.cancelAnimationFrame(this._resizeFrame);
         this._resizeFrame = null;
       }
+      if (this._focusFilterFrame != null) {
+        window.cancelAnimationFrame(this._focusFilterFrame);
+        this._focusFilterFrame = null;
+      }
       this._lastMaxVisualLevel = null;
       this._orientationObserver?.disconnect();
       this._orientationObserver = null;
@@ -3444,6 +3470,21 @@ function createTreeTabsController(window) {
           if (event.target.hasAttribute("data-tree-hidden")) {
             event.target.removeAttribute("data-tree-hidden");
             this._tabContainer?._invalidateCachedVisibleTabs?.();
+          }
+          if (
+            lazy.TreeTabsService.getFocusedBranchRoot?.(window) &&
+            this._focusFilterFrame == null
+          ) {
+            this._focusFilterFrame = window.requestAnimationFrame(() => {
+              this._focusFilterFrame = null;
+              if (
+                this._initialized &&
+                this._isEnabled() &&
+                lazy.TreeTabsService.getFocusedBranchRoot?.(window)
+              ) {
+                this._updateHiddenTabs();
+              }
+            });
           }
           this._scheduleStickyTabs();
         }
@@ -3583,6 +3624,9 @@ function createTreeTabsController(window) {
           service.detachTab(sub);
         }
         service.expandSubtree(sub);
+        if (service.getFocusedBranchRoot?.(window) === sub) {
+          service.transferBranchFocus?.(sub, main);
+        }
       }
 
       if (shouldCollapse) {
@@ -3646,6 +3690,9 @@ function createTreeTabsController(window) {
         if (manuallyExpanded) {
           this._manuallyExpandedTabs.add(to);
         }
+      }
+      if (service.getFocusedBranchRoot?.(window) === from) {
+        service.transferBranchFocus?.(from, to);
       }
     },
 
@@ -4138,7 +4185,8 @@ function createTreeTabsController(window) {
             (payload?.tab && service.isSubtreeCollapsed(payload.tab)) ||
             (payload?.parent && service.isCollapsed(payload.parent)) ||
             (payload?.previousParent &&
-              service.isCollapsed(payload.previousParent));
+              service.isCollapsed(payload.previousParent)) ||
+            Boolean(service.getFocusedBranchRoot?.(window));
           if (needsVisibilityPass) {
             this._updateHiddenTabs();
           } else if (!this._deferringTreeRender && !this._isWindowRestoring) {
@@ -9608,6 +9656,14 @@ function createTreeTabsController(window) {
 
 export const TreeTabsUI = {
   _controllers: new WeakMap(),
+
+  createController(window, deps = null) {
+    return createTreeTabsController(window, deps);
+  },
+
+  setTestLazy(overrides = {}) {
+    setTreeTabsUITestLazy(overrides);
+  },
 
   getController(window) {
     return this._controllers.get(window) || null;

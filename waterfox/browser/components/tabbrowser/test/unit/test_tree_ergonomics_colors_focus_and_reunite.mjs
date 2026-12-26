@@ -4,6 +4,8 @@ import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
 
+import { TreeTabsUI } from "../../TreeTabsUI.sys.mjs";
+
 const REPO_ROOT = path.resolve(
   path.dirname(new URL(import.meta.url).pathname),
   "../../../../../../"
@@ -449,6 +451,84 @@ test("branch focus expands ancestor spine + target, filters siblings, and handle
       n => n.topic === "tree-tabs-focus-branch-changed" && n.payload.root === null
     )
   );
+});
+
+function buildFocusHarness() {
+  const { TreeTabsService: tree, TreeTabsStore: store, makeWindow, makeTab, prefs } =
+    buildErgonomicsHarness();
+  prefs.set("browser.tabs.verticalTabs.tree.autoAttach", 1);
+  const win = makeWindow();
+  tree.init(win);
+  const frames = [];
+  win.requestAnimationFrame = callback => frames.push(callback);
+  const ui = TreeTabsUI.createController(win, {
+    TreeTabsService: tree,
+    TreeTabsStore: store,
+  });
+  Object.assign(ui, {
+    _initialized: true,
+    _tabContainer: win.gBrowser.tabContainer,
+    _isEnabled: () => true,
+    _isStickyActiveTabEnabled: () => false,
+    _updateTab() {},
+    _updateBranchMetadata() {},
+    _updateFocusBanner() {},
+    _scheduleStickyTabs() {},
+    _scheduleViewportOutdentUpdate() {},
+  });
+  const tab = label => Object.assign(makeTab(win, label), { dataset: {} });
+  const root = tab("Root");
+  tree.onTabOpened(root);
+  win.gBrowser.selectedTab = root;
+  tree.focusBranch(root);
+  return { win, tree, ui, tab, root, frames };
+}
+
+test("branch focus follows a split row when its panes swap", () => {
+  const { win, tree, ui, tab, root } = buildFocusHarness();
+  const second = tab("Second");
+  const child = tab("Child");
+  const other = tab("Unrelated");
+  tree.onTabOpened(second);
+  tree.onTabOpened(child, { opener: root });
+  tree.onTabOpened(other);
+  const attrs = new Set();
+  const wrapper = {
+    tabs: [root, second],
+    hasAttribute: key => attrs.has(key),
+    toggleAttribute: (key, on) => (on ? attrs.add(key) : attrs.delete(key)),
+  };
+  root.splitview = second.splitview = wrapper;
+  ui._tabContainer.allSplitViews = [wrapper];
+  ui._syncSplitViewTrees();
+  wrapper.tabs = [second, root];
+  win.gBrowser.tabs = [second, root, child, other];
+  second._tPos = 0;
+  root._tPos = 1;
+  ui._syncSplitViewTrees();
+  ui._updateHiddenTabs();
+
+  assert.equal(tree.getFocusedBranchRoot(win), second);
+  assert.equal(tree.getParent(child), second);
+  for (const row of [wrapper, root, second, child]) {
+    assert.ok(!row.hasAttribute("data-tree-focus-hidden"));
+  }
+  assert.ok(other.hasAttribute("data-tree-focus-hidden"));
+});
+
+test("branch focus filters background roots after TabOpen establishes tree placement", () => {
+  const { tree, ui, tab, root, frames } = buildFocusHarness();
+  const other = tab("Unrelated");
+  const child = tab("Child");
+  ui._handleTabOpen({ target: other });
+  tree.onTabOpened(other, { treePlacement: "root-end", currentTab: root });
+  ui._handleTabOpen({ target: child });
+  tree.onTabOpened(child, { opener: root });
+  for (const frame of frames.splice(0)) {
+    frame();
+  }
+  assert.ok(other.hasAttribute("data-tree-focus-hidden"));
+  assert.ok(!child.hasAttribute("data-tree-focus-hidden"));
 });
 
 test("collapseOtherBranches collapses sibling/cousin branches while preserving current branch and other workspaces", () => {

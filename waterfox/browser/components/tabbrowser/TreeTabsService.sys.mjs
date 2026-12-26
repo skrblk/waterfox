@@ -319,6 +319,26 @@ export const TreeTabsService = {
     return true;
   },
 
+  transferBranchFocus(fromTab, toTab) {
+    if (!this._isEnabled() || !fromTab || !toTab || fromTab === toTab) {
+      return false;
+    }
+    if (toTab.closing || toTab.pinned) {
+      return false;
+    }
+    const { state, window } = this._getStateForTab(fromTab);
+    if (!state || !window || this._getWindowForTab(toTab) !== window) {
+      return false;
+    }
+    if (this._focusedBranches.get(window) !== fromTab) {
+      return false;
+    }
+    this._ensureNode(state, toTab);
+    this._focusedBranches.set(window, toTab);
+    this._notify("tree-tabs-focus-branch-changed", { window, root: toTab });
+    return true;
+  },
+
   isTabInFocusedBranch(tab) {
     if (!this._isEnabled() || !tab) {
       return true;
