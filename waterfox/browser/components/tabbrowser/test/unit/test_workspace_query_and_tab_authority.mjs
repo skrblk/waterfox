@@ -1170,3 +1170,112 @@ test("TreeTabsWorkspaces defers TabSelect projected-tab reaping while LinkedTabs
     ctrl.destroy();
   });
 });
+
+test("WorkspaceController exports directly as ESM and dispatches WorkspaceMembershipChanged on group/tab moves and mergeWorkspace", async () => {
+  const { WorkspaceController, setWorkspaceTestLazy } = await import(
+    `../../TreeTabsWorkspaces.sys.mjs?direct-esm=${++importSeq}`
+  );
+  setWorkspaceTestLazy({
+    SessionStore: {
+      getCustomTabValue: tab => tab._workspaceId || "",
+      setCustomTabValue(tab, _key, value) {
+        tab._workspaceId = value;
+      },
+      deleteCustomTabValue() {},
+    },
+    TreeTabsService: {
+      getChildren: () => [],
+      getParent: () => null,
+      detachTab() {},
+    },
+    TreeTabsUI: {
+      withFinalTreeRender: (_win, fn) => fn(),
+    },
+    WfTabAuthority: {
+      isTabPrivate: () => false,
+    },
+  });
+
+  const events = [];
+  const win = {
+    closed: false,
+    Event,
+    gBrowser: {
+      tabs: [],
+      tabGroups: [],
+      isSplitViewWrapper: () => false,
+      tabContainer: {
+        dispatchEvent(ev) {
+          events.push(ev.type);
+        },
+      },
+    },
+  };
+  const makeTab = (label, wsId) => ({
+    label,
+    pinned: false,
+    closing: false,
+    hidden: wsId !== "home",
+    documentGlobal: win,
+    _workspaceId: wsId,
+    hasAttribute: () => false,
+    removeAttribute() {},
+  });
+  const tHome = makeTab("home", "home");
+  const tFrom = makeTab("from", "from");
+  win.gBrowser.tabs = [tHome, tFrom];
+  win.gBrowser.selectedTab = tHome;
+
+  const group = {
+    documentGlobal: win,
+    isConnected: true,
+    workspaceId: "from",
+    tabs: [tFrom],
+  };
+  group.subtreeGroups = [group];
+  tFrom.group = group;
+  win.gBrowser.tabGroups = [group];
+
+  const controller = Object.assign(Object.create(WorkspaceController.prototype), {
+    window: win,
+    browser: win.gBrowser,
+    enabled: true,
+    lastSelected: new Map(),
+    _dismissedQueryTargets: new Map(),
+    state: {
+      active: "home",
+      workspaces: ["home", "from", "to"].map(id => ({ id, name: id })),
+    },
+    apply() {},
+    save() {},
+    switchTo(id) {
+      this.state.active = id;
+    },
+  });
+
+  assert.equal(controller.moveGroupToWorkspace(group, "to"), true);
+  assert.equal(tFrom._workspaceId, "to");
+  assert.equal(group.workspaceId, "to");
+  assert.deepEqual(events, ["WorkspaceMembershipChanged"]);
+
+  const emptyGroup = {
+    documentGlobal: win,
+    isConnected: true,
+    workspaceId: "to",
+    tabs: [],
+  };
+  emptyGroup.subtreeGroups = [emptyGroup];
+  assert.equal(controller.moveGroupToWorkspace(emptyGroup, "from"), true);
+  assert.deepEqual(events, [
+    "WorkspaceMembershipChanged",
+    "WorkspaceMembershipChanged",
+  ]);
+
+  assert.equal(controller.mergeWorkspace("to", "home"), true);
+  assert.equal(tFrom._workspaceId, "home");
+  assert.deepEqual(events, [
+    "WorkspaceMembershipChanged",
+    "WorkspaceMembershipChanged",
+    "WorkspaceMembershipChanged",
+  ]);
+});

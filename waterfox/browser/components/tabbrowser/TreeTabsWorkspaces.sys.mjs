@@ -3,17 +3,38 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 const lazy = {};
-ChromeUtils.defineESModuleGetters(lazy, {
-  ContextualIdentityService:
-    "resource://gre/modules/ContextualIdentityService.sys.mjs",
-  LinkedTabs: "resource:///modules/LinkedTabs.sys.mjs",
-  PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
-  PrivateTab: "resource:///modules/PrivateTab.sys.mjs",
-  SessionStore: "resource:///modules/sessionstore/SessionStore.sys.mjs",
-  TreeTabsService: "resource:///modules/TreeTabsService.sys.mjs",
-  TreeTabsUI: "resource:///modules/TreeTabsUI.sys.mjs",
-  WfTabAuthority: "resource:///modules/WfTabAuthority.sys.mjs",
-});
+if (
+  typeof ChromeUtils !== "undefined" &&
+  typeof ChromeUtils.defineESModuleGetters === "function"
+) {
+  ChromeUtils.defineESModuleGetters(lazy, {
+    ContextualIdentityService:
+      "resource://gre/modules/ContextualIdentityService.sys.mjs",
+    LinkedTabs: "resource:///modules/LinkedTabs.sys.mjs",
+    PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+    PrivateTab: "resource:///modules/PrivateTab.sys.mjs",
+    SessionStore: "resource:///modules/sessionstore/SessionStore.sys.mjs",
+    TreeTabsService: "resource:///modules/TreeTabsService.sys.mjs",
+    TreeTabsUI: "resource:///modules/TreeTabsUI.sys.mjs",
+    WfTabAuthority: "resource:///modules/WfTabAuthority.sys.mjs",
+  });
+}
+
+export function setWorkspaceTestLazy(overrides = {}) {
+  if (!overrides || typeof overrides !== "object") {
+    return;
+  }
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value !== undefined) {
+      Object.defineProperty(lazy, key, {
+        value,
+        writable: true,
+        configurable: true,
+        enumerable: true,
+      });
+    }
+  }
+}
 
 const PREF_ENABLED = "browser.tabs.verticalTabs.tree.enabled";
 const WINDOW_KEY = "waterfox:tree-workspaces";
@@ -1302,7 +1323,7 @@ function isTrivialBlankTab(window, tab) {
   return !spec || Boolean(window?.isBlankPageURL?.(spec));
 }
 
-class WorkspaceController {
+export class WorkspaceController {
   constructor(window) {
     this.window = window;
     this.browser = window.gBrowser;
@@ -3377,6 +3398,12 @@ class WorkspaceController {
       );
   }
 
+  notifyMembershipChanged() {
+    this.browser?.tabContainer?.dispatchEvent?.(
+      new this.window.Event("WorkspaceMembershipChanged")
+    );
+  }
+
   moveGroupToWorkspace(group, targetId, { switchToTarget = false } = {}) {
     if (
       !group ||
@@ -3403,6 +3430,7 @@ class WorkspaceController {
       } else {
         this.apply();
       }
+      this.notifyMembershipChanged();
       return true;
     }
     const moved = this.moveTabsToWorkspace(seedTabs, targetId, {
@@ -3606,6 +3634,7 @@ class WorkspaceController {
     } else {
       this.apply();
     }
+    this.notifyMembershipChanged();
     return true;
   }
 
@@ -3664,6 +3693,7 @@ class WorkspaceController {
     this.save();
     this.switchTo(this.state.active);
     views.queue(this);
+    this.notifyMembershipChanged();
     return true;
   }
 
