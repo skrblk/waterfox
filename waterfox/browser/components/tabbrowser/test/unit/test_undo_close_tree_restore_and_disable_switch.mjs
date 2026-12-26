@@ -226,6 +226,69 @@ function makeWindow(labels) {
   return { win, tabs };
 }
 
+for (const { strip, requested, veto, siblings, stale } of [
+  { strip: "PAXB", requested: "AB" },
+  { strip: "PABX", requested: "AB", stale: true },
+  { strip: "PXAB", requested: "AB", stale: true },
+  { strip: "PAXBY", requested: "AXB", veto: "X", stale: true },
+  { strip: "PABXCDY", requested: "ABCD", siblings: true, stale: true },
+]) {
+  test(`Multi-close undo restores ${strip} after closing ${requested} (veto: ${veto || "none"})`, async () => {
+    const { TreeTabsService: tree, TreeTabsStore: store } = await loadTreeTabsModules();
+    const { win, tabs } = makeWindow([...strip]);
+    const browser = win.gBrowser;
+    browser.moveTabsBefore = (moving, anchor, opts) => {
+      for (const tab of moving) {
+        browser.moveTabBefore(tab, anchor, opts);
+      }
+    };
+    browser.moveTabsAfter = (moving, anchor, opts) => {
+      for (const tab of moving) {
+        browser.moveTabAfter(tab, anchor, opts);
+        anchor = tab;
+      }
+    };
+    tree.init(win);
+    const parent = tabs[0];
+    if (siblings) {
+      for (const tab of tabs.slice(1)) {
+        tree.attachTab(tab, parent);
+      }
+    }
+    const members = tabs.filter(tab => requested.includes(tab.label));
+    const closed = members.filter(tab => tab.label !== veto);
+    store.beginClosedTreeSet(win, members);
+    for (const tab of closed) {
+      tab.closing = true;
+      tree.onTabClosed(tab);
+      tabs.splice(tabs.indexOf(tab), 1);
+    }
+    const snapshot = store.finishClosedTreeSet(win);
+    assert.equal(snapshot.entries.length, closed.length);
+
+    // SessionStore may have already restored each tab in place, or at a stale position.
+    const reopened = (stale ? closed.reverse() : closed).map(tab => {
+      const index = stale ? tabs.length : strip.indexOf(tab.label);
+      const restored = browser._addTabAt(tab.label, index);
+      store._writeTabJSON(restored, "data-persistent-id", store.getTabGuid(tab));
+      tree.onTabOpened(restored);
+      return restored;
+    });
+    const first = reopened[0];
+    store._trackClosedTreeSetRestore(win, first, store.getTabGuid(first), snapshot.id);
+    store._restoreClosedTreeSet(win, store._pendingClosedTreeRestores.get(win));
+
+    assert.equal(tabs.map(tab => tab.label).join(""), strip);
+    const model = siblings ? tree.getChildren(parent) : tree.getRootTabs(win);
+    assert.equal(Array.from(model, tab => tab.label).join(""), siblings ? strip.slice(1) : strip);
+    assert.equal(browser.selectedTab, first);
+    for (const move of win.moveLog) {
+      assert.equal(move.opts.preserveTreeParents, true);
+      assert.equal(move.opts.preserveGroupMembership, true);
+    }
+  });
+}
+
 test("Ctrl+Shift+T child restore repositions tab physically between surviving siblings with preserveTreeParents", async () => {
   const { TreeTabsService, TreeTabsStore } = await loadTreeTabsModules();
   const { win, tabs } = makeWindow(["R1", "C1", "C2", "C3", "R2", "X1", "X2"]);
