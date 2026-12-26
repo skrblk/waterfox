@@ -233,3 +233,5 @@ waterfox-tab-context-unload-host-tabs =
             [1] Unload 1 Tab from { $host }
            *[other] Unload All { $tabCount } Tabs from { $host }
         }
+waterfox-tab-context-clear-closed-tabs =
+    .label = Clear Recently Closed Tabs

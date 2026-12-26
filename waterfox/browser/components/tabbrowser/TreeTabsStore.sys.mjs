@@ -289,6 +289,10 @@ export const TreeTabsStore = {
         this.onTreeEvent(topic, target);
         break;
       case "sessionstore-closed-objects-changed":
+        clearTimeout(this._closedTreeSetPruneTimer);
+        this._closedTreeSetPruneTimer = null;
+        this._pruneClosedTreeSets();
+        break;
       case "nsPref:changed":
         this._scheduleClosedTreeSetPrune();
         break;
@@ -774,6 +778,32 @@ export const TreeTabsStore = {
   },
 
   _pruneClosedTreeSets() {
+    for (const [window, activeSnapshot] of Array.from(
+      this._activeClosedTreeSets.entries()
+    )) {
+      if (!window || window.closed) {
+        this.cancelClosedTreeSet(window);
+        continue;
+      }
+      const anyClosing = activeSnapshot.entries.some(
+        entry =>
+          entry.tab?.closing ||
+          lazy.SessionStore.isClosingTab?.(
+            entry.tab?.linkedBrowser?.permanentKey
+          )
+      );
+      const hasWindowClosing =
+        typeof lazy.SessionStore.hasClosingTabsForWindow === "function"
+          ? lazy.SessionStore.hasClosingTabsForWindow(window)
+          : false;
+      const hasWindowClosed =
+        typeof lazy.SessionStore.getClosedTabCountForWindow === "function"
+          ? lazy.SessionStore.getClosedTabCountForWindow(window) > 0
+          : true;
+      if (!anyClosing && !hasWindowClosing && !hasWindowClosed) {
+        this.cancelClosedTreeSet(window);
+      }
+    }
     if (!this._closedTreeSets.size) {
       return;
     }
@@ -814,10 +844,16 @@ export const TreeTabsStore = {
         continue;
       }
       const sourceWindow = snapshot.sourceWindow?.deref();
+      const hasInFlightClosing =
+        sourceWindow &&
+        typeof lazy.SessionStore.hasClosingTabsForWindow === "function"
+          ? lazy.SessionStore.hasClosingTabsForWindow(sourceWindow)
+          : true;
       if (
         snapshot.entries.some(entry => entry.closedId != null) ||
         !sourceWindow ||
-        sourceWindow.closed
+        sourceWindow.closed ||
+        !hasInFlightClosing
       ) {
         this._closedTreeSets.delete(id);
       } else {

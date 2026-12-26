@@ -1341,6 +1341,20 @@ export const SessionTabRecords = {
     return tabData;
   },
 
+  clearClosedTabInternPool(retainedTabDatas = null) {
+
+    closedTabInternPool.clear();
+    if (Array.isArray(retainedTabDatas)) {
+      for (const tabData of retainedTabDatas) {
+        this.compactClosedTabData(tabData);
+      }
+    }
+  },
+
+  getClosedTabInternPoolSize() {
+    return closedTabInternPool.size;
+  },
+
   markLoadedRevision(tabState, revision) {
     loadedRevisions.set(tabState, revision);
   },

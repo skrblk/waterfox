@@ -8,6 +8,8 @@
 
 recently-closed-menu-reopen-all-tabs = Reopen All Tabs
 recently-closed-menu-reopen-all-windows = Reopen All Windows
+recently-closed-menu-clear-all-tabs = Clear Recently Closed Tabs
+recently-closed-menu-clear-all-windows = Clear Recently Closed Windows
 
 ## These strings are used in the app menu,
 ## and should follow the same capitalization (sentence case for English).
@@ -15,6 +17,8 @@ recently-closed-menu-reopen-all-windows = Reopen All Windows
 
 recently-closed-panel-reopen-all-tabs = Reopen all tabs
 recently-closed-panel-reopen-all-windows = Reopen all windows
+recently-closed-panel-clear-all-tabs = Clear recently closed tabs
+recently-closed-panel-clear-all-windows = Clear recently closed windows
 
 ##
 

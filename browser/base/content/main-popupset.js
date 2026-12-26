@@ -152,6 +152,15 @@ document.addEventListener(
         case "context_unloadHostTabs":
           TabContextMenu.explicitUnloadHostTabs();
           break;
+        case "context_clearClosedTabs":
+        case "toolbar-context-clearClosedTabs":
+          SessionStore.flushClosedTabs({
+            window,
+            includeClosedTabs: true,
+            includeClosedGroups: true,
+            includeClosedWindows: false,
+          });
+          break;
         case "context_fullscreenAutohide":
           FullScreen.setAutohide();
           break;
@@ -553,11 +562,20 @@ document.addEventListener(
         case "new-tab-button-popup":
           CreateContainerTabMenu(event);
           break;
-        case "toolbar-context-menu":
+        case "toolbar-context-menu": {
           ToolbarContextMenu.onViewToolbarsPopupShowing(
             event,
             document.getElementById("viewToolbarsMenuSeparator")
           );
+          let toolbarClearClosed = document.getElementById(
+            "toolbar-context-clearClosedTabs"
+          );
+          if (toolbarClearClosed && !toolbarClearClosed.hidden) {
+            let hasClosed =
+              SessionStore.hasClosedTabsOrGroupsForWindow?.(window) ??
+              SessionStore.getClosedTabCountForWindow(window) > 0;
+            toolbarClearClosed.toggleAttribute("disabled", !hasClosed);
+          }
           ToolbarContextMenu.updateDownloadsAutoHide(event.target);
           ToolbarContextMenu.updateDownloadsAlwaysOpenPanel(event.target);
           ToolbarContextMenu.updateExtensionsButtonContextMenu(event.target);
@@ -568,6 +586,7 @@ document.addEventListener(
           ToolbarContextMenu.updateCustomizationItemsVisibility(event.target);
           ToolbarContextMenu.hideLeadingSeparatorIfNeeded(event.target);
           break;
+        }
         case "pageActionContextMenu":
           BrowserPageActions.onContextMenuShowing(event, event.target);
           break;

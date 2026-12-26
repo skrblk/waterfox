@@ -681,6 +681,18 @@ export var SessionStore = {
     return SessionStoreInternal.forgetClosedWindow(aIndex);
   },
 
+  flushClosedTabs(aOptions = {}) {
+    return SessionStoreInternal.flushClosedTabs(aOptions);
+  },
+
+  hasClosingTabsForWindow(aWindow) {
+    return SessionStoreInternal.hasClosingTabsForWindow(aWindow);
+  },
+
+  hasClosedTabsOrGroupsForWindow(aWindow) {
+    return SessionStoreInternal.hasClosedTabsOrGroupsForWindow(aWindow);
+  },
+
   getCustomWindowValue(aWindow, aKey) {
     return SessionStoreInternal.getCustomWindowValue(aWindow, aKey);
   },
@@ -1130,6 +1142,8 @@ var SessionStoreInternal = {
   // recently closed tab to all its necessary state information we need to
   // properly handle final update message.
   _closingTabMap: new WeakMap(),
+  _closingTabRefs: new Set(),
+  _closingTabRefByKey: new WeakMap(),
 
   // A map (xul:browser -> object) that maps a browser associated with a
   // recently closed tab due to a window closure to the tab state information
@@ -1916,6 +1930,7 @@ var SessionStoreInternal = {
 
       // We expect no further updates.
       this._closingTabMap.delete(permanentKey);
+      this._untrackClosingTabKey(permanentKey);
 
       // The tab state no longer needs this reference.
       delete tabData.permanentKey;
@@ -1923,6 +1938,14 @@ var SessionStoreInternal = {
         for (let extra of extraTabDatas) {
           delete extra.permanentKey;
         }
+      }
+
+      if (closedTabs?._flushed) {
+        lazy.TabStateFlusher.resolveAll(browser);
+        this._browserSHistoryListener.get(permanentKey)?.unregister();
+        this._restoreListeners.get(permanentKey)?.unregister();
+        Services.obs.notifyObservers(browser, NOTIFY_BROWSER_SHUTDOWN_FLUSH);
+        return;
       }
 
       // Determine whether the tab state is worth saving.
@@ -3837,6 +3860,67 @@ var SessionStoreInternal = {
       closing.extraTabDatas.push(existingClosing.tabData);
     }
     this._closingTabMap.set(permanentKey, closing);
+    this._trackClosingTabKey(permanentKey);
+  },
+
+  _trackClosingTabKey(permanentKey) {
+    if (!permanentKey || typeof permanentKey != "object") {
+      return;
+    }
+    if (!this._closingTabRefByKey.has(permanentKey)) {
+      const ref = new WeakRef(permanentKey);
+      this._closingTabRefByKey.set(permanentKey, ref);
+      this._closingTabRefs.add(ref);
+    }
+  },
+
+  _untrackClosingTabKey(permanentKey) {
+    if (!permanentKey || typeof permanentKey != "object") {
+      return;
+    }
+    const ref = this._closingTabRefByKey.get(permanentKey);
+    if (ref) {
+      this._closingTabRefs.delete(ref);
+      this._closingTabRefByKey.delete(permanentKey);
+    }
+  },
+
+  hasClosingTabsForWindow(aWindow) {
+    if (!aWindow || !("__SSi" in aWindow)) {
+      return false;
+    }
+    const winData = this._windows[aWindow.__SSi];
+    if (!winData) {
+      return false;
+    }
+    for (const ref of Array.from(this._closingTabRefs)) {
+      const key = ref.deref();
+      if (!key || !this._closingTabMap.has(key)) {
+        this._closingTabRefs.delete(ref);
+        continue;
+      }
+      const entry = this._closingTabMap.get(key);
+      if (entry?.winData === winData && !entry.saveOptions?.isSavedGroup) {
+        return true;
+      }
+    }
+    return false;
+  },
+
+  hasClosedTabsOrGroupsForWindow(aWindow) {
+    if (!aWindow) {
+      return false;
+    }
+    let winData = "__SSi" in aWindow ? this._windows[aWindow.__SSi] : null;
+    if (!winData && DyingWindowCache.has(aWindow)) {
+      winData = DyingWindowCache.get(aWindow);
+    }
+    if (!winData) {
+      return false;
+    }
+    return Boolean(
+      winData._closedTabs?.length || winData.closedGroups?.length
+    );
   },
 
   /**
@@ -4194,6 +4278,7 @@ var SessionStoreInternal = {
     // not add it back to the list of closed tabs again.
     if (closedTab.permanentKey) {
       this._closingTabMap.delete(closedTab.permanentKey);
+      this._untrackClosingTabKey(closedTab.permanentKey);
       this._tabClosingByWindowMap.delete(closedTab.permanentKey);
       delete closedTab.permanentKey;
     }
@@ -5844,6 +5929,255 @@ var SessionStoreInternal = {
 
     // Notify of changes to closed objects.
     this._notifyOfClosedObjectsChange();
+  },
+
+  _forEachGroupTabList(groups, callback) {
+    if (!Array.isArray(groups)) {
+      return;
+    }
+    const visit = group => {
+      if (!group || typeof group != "object") {
+        return;
+      }
+      if (Array.isArray(group.tabs)) {
+        callback(group.tabs, group);
+      }
+      if (Array.isArray(group.childGroups)) {
+        for (const child of group.childGroups) {
+          visit(child);
+        }
+      }
+    };
+    for (const group of groups) {
+      visit(group);
+    }
+  },
+
+  flushClosedTabs({
+    window = null,
+    includePrivate,
+    includeClosedTabs = true,
+    includeClosedGroups = true,
+    includeClosedWindows = false,
+    includeClosedTabsFromClosedWindows,
+  } = {}) {
+    const targetWinDatas = new Set();
+    if (window != null) {
+      let winData =
+        typeof window == "object" && "__SSi" in window
+          ? this._windows[window.__SSi]
+          : null;
+      if (!winData && typeof window == "object" && DyingWindowCache.has(window)) {
+        winData = DyingWindowCache.get(window);
+      }
+      if (!winData) {
+        winData = this._resolveClosedDataSource(window);
+      }
+      targetWinDatas.add(winData);
+    } else {
+      for (const winData of Object.values(this._windows)) {
+        if (
+          typeof includePrivate == "boolean" &&
+          Boolean(winData.isPrivate) !== includePrivate
+        ) {
+          continue;
+        }
+        targetWinDatas.add(winData);
+      }
+    }
+
+    const drainClosedWinTabLists =
+      !includeClosedWindows &&
+      (includeClosedTabsFromClosedWindows ??
+        (window == null && includePrivate !== true));
+    if (drainClosedWinTabLists) {
+      for (const closedWin of this._closedWindows) {
+        targetWinDatas.add(closedWin);
+      }
+    }
+
+    let flushedTabs = 0;
+    let flushedGroups = 0;
+    let flushedWindows = 0;
+    const targetedClosedArrays = new WeakSet();
+
+    const drainTabList = list => {
+      if (!Array.isArray(list)) {
+        return 0;
+      }
+      targetedClosedArrays.add(list);
+      const count = list.length;
+      for (const closedTab of list) {
+        if (!closedTab || typeof closedTab != "object") {
+          continue;
+        }
+        if (closedTab.permanentKey) {
+          this._closingTabMap.delete(closedTab.permanentKey);
+          this._untrackClosingTabKey(closedTab.permanentKey);
+          this._tabClosingByWindowMap.delete(closedTab.permanentKey);
+          delete closedTab.permanentKey;
+        }
+        if (closedTab.closedId !== undefined) {
+          this._removeClosedAction(
+            this._LAST_ACTION_CLOSED_TAB,
+            closedTab.closedId
+          );
+        }
+      }
+      list._flushed = true;
+      list.length = 0;
+      return count;
+    };
+
+    for (const winData of targetWinDatas) {
+      if (!winData || typeof winData != "object") {
+        continue;
+      }
+      if (includeClosedTabs) {
+        if (Array.isArray(winData._closedTabs)) {
+          flushedTabs += drainTabList(winData._closedTabs);
+        }
+        winData._closedTabs = [];
+        winData._lastClosedTabGroupCount = -1;
+        delete winData._closedTabName;
+      }
+      if (includeClosedGroups) {
+        if (Array.isArray(winData.closedGroups)) {
+          flushedGroups += winData.closedGroups.length;
+          this._forEachGroupTabList(winData.closedGroups, tabs => {
+            flushedTabs += drainTabList(tabs);
+          });
+        }
+        winData.closedGroups = [];
+        winData.lastClosedTabGroupId = null;
+      } else if (
+        includeClosedTabs &&
+        winData.lastClosedTabGroupId &&
+        !(winData.closedGroups || []).some(
+          grp => grp.id == winData.lastClosedTabGroupId
+        )
+      ) {
+        winData.lastClosedTabGroupId = null;
+      }
+    }
+
+    // Purge matching in-flight _closingTabMap entries so late
+    // onFinalTabStateUpdateComplete updates cannot resurrect flushed tabs.
+    for (const ref of Array.from(this._closingTabRefs)) {
+      const permanentKey = ref.deref();
+      if (!permanentKey || !this._closingTabMap.has(permanentKey)) {
+        this._closingTabRefs.delete(ref);
+        continue;
+      }
+      const entry = this._closingTabMap.get(permanentKey);
+      if (entry?.saveOptions?.isSavedGroup) {
+        continue;
+      }
+      const inTargetWin =
+        targetWinDatas.has(entry?.winData) ||
+        (includeClosedWindows && this._closedWindows.includes(entry?.winData));
+      if (!inTargetWin) {
+        continue;
+      }
+      const isGroupEntry =
+        Boolean(entry?.tabData?.closedInTabGroupId) ||
+        (entry?.closedTabs && entry.closedTabs !== entry?.winData?._closedTabs);
+      const matchesKind =
+        (entry?.closedTabs && targetedClosedArrays.has(entry.closedTabs)) ||
+        (!isGroupEntry && includeClosedTabs) ||
+        (isGroupEntry && includeClosedGroups) ||
+        includeClosedWindows;
+      if (!matchesKind) {
+        continue;
+      }
+      this._closingTabMap.delete(permanentKey);
+      this._untrackClosingTabKey(permanentKey);
+      if (entry?.closedTabs && typeof entry.closedTabs == "object") {
+        entry.closedTabs._flushed = true;
+      }
+      if (entry?.tabData) {
+        if (entry.tabData.closedId !== undefined) {
+          this._removeClosedAction(
+            this._LAST_ACTION_CLOSED_TAB,
+            entry.tabData.closedId
+          );
+        }
+        delete entry.tabData.permanentKey;
+      }
+      if (Array.isArray(entry?.extraTabDatas)) {
+        for (const extra of entry.extraTabDatas) {
+          if (extra && typeof extra == "object") {
+            delete extra.permanentKey;
+          }
+        }
+      }
+    }
+
+    if (includeClosedWindows) {
+      flushedWindows = this._closedWindows.length;
+      while (this._closedWindows.length) {
+        const closedWin = this._closedWindows[0];
+        this._forEachGroupTabList(closedWin.closedGroups, tabs => {
+          drainTabList(tabs);
+        });
+        if (Array.isArray(closedWin._closedTabs)) {
+          for (const closedTab of closedWin._closedTabs) {
+            if (closedTab?.permanentKey) {
+              this._closingTabMap.delete(closedTab.permanentKey);
+              this._untrackClosingTabKey(closedTab.permanentKey);
+              this._tabClosingByWindowMap.delete(closedTab.permanentKey);
+              delete closedTab.permanentKey;
+            }
+          }
+        }
+        this._saveableClosedWindowData.delete(closedWin);
+        this._removeClosedWindow(0);
+      }
+      this._saveableClosedWindowData = new WeakSet();
+      this._tabClosingByWindowMap = new WeakMap();
+    }
+
+    if (lazy.SessionTabRecords?.clearClosedTabInternPool) {
+      const retainedClosedTabDatas = [];
+      for (const winData of [
+        ...Object.values(this._windows),
+        ...this._closedWindows,
+      ]) {
+        if (!winData || typeof winData != "object") {
+          continue;
+        }
+        if (Array.isArray(winData._closedTabs)) {
+          retainedClosedTabDatas.push(...winData._closedTabs);
+        }
+        this._forEachGroupTabList(winData.closedGroups, tabs => {
+          retainedClosedTabDatas.push(...tabs);
+        });
+      }
+      this._forEachGroupTabList(this._savedGroups, tabs => {
+        retainedClosedTabDatas.push(...tabs);
+      });
+      lazy.SessionTabRecords.clearClosedTabInternPool(retainedClosedTabDatas);
+    }
+
+    this._closedObjectsChanged = false;
+    Services.obs.notifyObservers(null, NOTIFY_CLOSED_OBJECTS_CHANGED);
+
+    let savePromise = Promise.resolve();
+    if (
+      (this._sessionInitialized || lazy.RunState.isRunning) &&
+      !lazy.RunState.isClosed
+    ) {
+      savePromise = Promise.resolve(lazy.SessionSaver.run()).then(() =>
+        lazy.RunState.isClosed ? undefined : lazy.SessionSaver.run()
+      );
+    }
+
+    return {
+      flushedTabs,
+      flushedGroups,
+      flushedWindows,
+      savePromise,
+    };
   },
 
   getCustomWindowValue(aWindow, aKey) {

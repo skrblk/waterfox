@@ -12384,6 +12384,15 @@ var TabContextMenu = {
     document.l10n.setArgs(document.getElementById("context_undoCloseTab"), {
       tabCount: closedCount,
     });
+    let clearClosedTabsItem = document.getElementById(
+      "context_clearClosedTabs"
+    );
+    if (clearClosedTabsItem) {
+      let hasClosed =
+        SessionStore.hasClosedTabsOrGroupsForWindow?.(window) ??
+        SessionStore.getClosedTabCountForWindow(window) > 0;
+      clearClosedTabsItem.toggleAttribute("disabled", !hasClosed);
+    }
 
     // Show/hide fullscreen context menu items and set the
     // autohide item's checked state to mirror the autohide pref.

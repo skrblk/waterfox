@@ -136,6 +136,15 @@ export var RecentlyClosedTabsAndWindowsMenuUtils = {
           : "recently-closed-panel-reopen-all-tabs",
         aTagName
       );
+      createClearAllEntry(
+        doc,
+        fragment,
+        false,
+        aTagName == "menuitem"
+          ? "recently-closed-menu-clear-all-tabs"
+          : "recently-closed-panel-clear-all-tabs",
+        aTagName
+      );
     }
     return fragment;
   },
@@ -193,6 +202,15 @@ export var RecentlyClosedTabsAndWindowsMenuUtils = {
         aTagName == "menuitem"
           ? "recently-closed-menu-reopen-all-windows"
           : "recently-closed-panel-reopen-all-windows",
+        aTagName
+      );
+      createClearAllEntry(
+        doc,
+        fragment,
+        true,
+        aTagName == "menuitem"
+          ? "recently-closed-menu-clear-all-windows"
+          : "recently-closed-panel-clear-all-windows",
         aTagName
       );
     }
@@ -278,6 +296,52 @@ export var RecentlyClosedTabsAndWindowsMenuUtils = {
     for (const { closedId } of closedData) {
       lazy.SessionStore.undoCloseById(closedId);
     }
+  },
+
+  /**
+   * Handle a command event to clear all recently closed tabs and closed groups
+   * matching getTabsFragment's window scope.
+   *
+   * @param {Event} aEvent
+   */
+  onClearTabsCommand(aEvent) {
+    const currentWindow =
+      aEvent?.target?.documentGlobal ||
+      aEvent?.target?.ownerGlobal ||
+      aEvent?.view ||
+      null;
+    const isPrivate = currentWindow
+      ? lazy.PrivateBrowsingUtils.isWindowPrivate(currentWindow)
+      : false;
+    const includeClosedTabsFromClosedWindows =
+      !isPrivate && Boolean(lazy.closedTabsFromClosedWindowsEnabled);
+    if (lazy.closedTabsFromAllWindowsEnabled || !currentWindow) {
+      return lazy.SessionStore.flushClosedTabs({
+        includePrivate: isPrivate,
+        includeClosedTabs: true,
+        includeClosedGroups: true,
+        includeClosedWindows: false,
+        includeClosedTabsFromClosedWindows,
+      });
+    }
+    return lazy.SessionStore.flushClosedTabs({
+      window: currentWindow,
+      includeClosedTabs: true,
+      includeClosedGroups: true,
+      includeClosedWindows: false,
+      includeClosedTabsFromClosedWindows,
+    });
+  },
+
+  /**
+   * Handle a command event to clear all recently closed windows.
+   */
+  onClearWindowsCommand() {
+    return lazy.SessionStore.flushClosedTabs({
+      includeClosedTabs: false,
+      includeClosedGroups: false,
+      includeClosedWindows: true,
+    });
   },
 
   /**
@@ -663,4 +727,46 @@ function createRestoreAllEntry(
   }
 
   aFragment.appendChild(restoreAllElements);
+}
+
+/**
+ * Create an entry to clear all recently closed tabs or windows right under the
+ * Reopen All footer entry.
+ *
+ * @param {Document} aDocument
+ * @param {DocumentFragment} aFragment
+ * @param {boolean} aIsWindowsFragment
+ * @param {string} aClearAllLabel
+ * @param {"menuitem"|"toolbarbutton"} aTagName
+ */
+function createClearAllEntry(
+  aDocument,
+  aFragment,
+  aIsWindowsFragment,
+  aClearAllLabel,
+  aTagName
+) {
+  let clearAllElement = aDocument.createXULElement(aTagName);
+  clearAllElement.classList.add("clearcloseditem");
+
+  if (aTagName == "toolbarbutton") {
+    clearAllElement.classList.add(
+      "subviewbutton",
+      "panel-subview-footer-button"
+    );
+  }
+
+  clearAllElement.setAttribute(
+    "label",
+    lazy.l10n.formatValueSync(aClearAllLabel)
+  );
+
+  clearAllElement.addEventListener(
+    "command",
+    aIsWindowsFragment
+      ? RecentlyClosedTabsAndWindowsMenuUtils.onClearWindowsCommand
+      : RecentlyClosedTabsAndWindowsMenuUtils.onClearTabsCommand
+  );
+
+  aFragment.appendChild(clearAllElement);
 }

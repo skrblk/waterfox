@@ -236,20 +236,25 @@ export const CustomizableWidgets = [
       body.className = "panel-subview-body";
       body.appendChild(fragment);
       let separator = document.createXULElement("toolbarseparator");
-      let footer;
+      let footers = [];
       while (--elementCount >= 0) {
         let element = body.children[elementCount];
         if (element.tagName != "toolbarbutton") {
           continue;
         }
         lazy.CustomizableUI.addShortcut(element);
-        if (element.classList.contains("restoreallitem")) {
-          footer = element;
+        if (
+          element.classList.contains("restoreallitem") ||
+          element.classList.contains("clearcloseditem")
+        ) {
+          footers.unshift(element);
         }
       }
       panelview.appendChild(body);
       panelview.appendChild(separator);
-      panelview.appendChild(footer);
+      for (let footer of footers) {
+        panelview.appendChild(footer);
+      }
     },
   },
   {
