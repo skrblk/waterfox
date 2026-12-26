@@ -14,7 +14,7 @@ Personal fork of [Waterfox](https://github.com/BrowserWorks/waterfox) (based on 
 
 ### Vertical tree tabs and workspaces
 
-- Vertical tree tabs on the right by default, with depth colors, ancestor rails, sticky parent headers when scrolling deep branches, and middle-click on collapse chevrons to toggle a branch.
+- Vertical tree tabs on the right by default, with depth colors, ancestor rails, sticky parent headers when scrolling deep branches, automatic deep-branch viewport outdent (`browser.tabs.verticalTabs.tree.dynamicViewportOutdent`), configurable row height (`browser.tabs.verticalTabs.rowHeightPx`), and middle-click on collapse chevrons to toggle a branch.
 - Horizontal workspace strip with per-workspace tab counts, drag reordering, keyboard switching (`Alt+Shift+1..9`, `Alt+Shift+PageUp`/`PageDown`), moving or mirroring a workspace across windows, dynamic query workspaces, and per-workspace mute / offline toggles.
 - Tree and tab controls: sticky tabs, per-tab colors, custom tab titles, branch focus mode, visual strip separators, structural actions (promote, indent, flatten, reunite descendants), and configurable child/sibling placement. See [tab controls](waterfox/docs/tab-controls.md).
 - Drag-and-drop improvements for nested trees, vertical tab groups, cross-window multiselected moves, and external Wayland/GTK drops.
@@ -30,7 +30,8 @@ Personal fork of [Waterfox](https://github.com/BrowserWorks/waterfox) (based on 
 - **Hard-linked tabs:** show one live page in multiple strip, group, split-view, or tree positions, consolidate duplicates onto one document, or unlink into separate tabs.
 - **Branch isolation:** isolate a tab and its descendants into separate storage contexts automatically. See [tab controls](waterfox/docs/tab-controls.md#isolate-a-branch).
 - **Background-tab deferral:** optionally defer loading background tabs until selected, globally or per site (by destination or opener host, for same-site, cross-site, or all links), while keeping link titles, referrers, and containers intact.
-- **Middle-click and popup handling:** opt-in middle-click handling for custom JS/Shadow-DOM links, protection for user-initiated opens against extension popup blockers, and cleanup of temporary opened documents on exit.
+- **Middle-click and popup handling:** opt-in middle-click handling for custom JS/Shadow-DOM links, configurable middle-click tab-close cooldown (`browser.tabs.middleClickCloseDebounceMs`), protection for user-initiated opens against extension popup blockers, and cleanup of temporary opened documents on exit.
+- **Shortcuts and `about:config`:** optional `Ctrl+S` Save Page shortcut disablement (`waterfox.shortcuts.disableSavePage`) while keeping `File -> Save Page As` active, plus value-preserving `about:config` row copy and 1-click JSON/Markdown filtered preference export.
 - **Tab closing:** closing a tab moves focus to an already-loaded tab instead of waking unloaded neighbours or jumping to pinned tabs. See [tab close policy](waterfox/docs/tab-close-policy.md).
 
 ### Navigation history
@@ -41,7 +42,7 @@ Personal fork of [Waterfox](https://github.com/BrowserWorks/waterfox) (based on 
 ### Session recovery and storage
 
 - Stores unloaded and closed tab state in out-of-line compressed, hash-verified recovery files with deduplicated icons and metadata, falling back to a recovery checkpoint if a shutdown save exceeds the single-string serialization limit.
-- Larger default undo limits (`256` closed tabs, `16` closed windows), `beforeunload` checks across tree and workspace actions, private-tab preservation when moving between windows (without leaking form history or page data), and cookie database retries on disk-full errors.
+- Larger default undo limits (`256` closed tabs, `16` closed windows), `beforeunload` checks across tree and workspace actions, target-URL preservation when newly opened tabs crash before first commit, private-tab preservation when moving between windows (without leaking form history or page data), and cookie database retries on disk-full errors.
 
 ### Linux and Wayland
 

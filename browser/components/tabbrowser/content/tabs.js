@@ -479,10 +479,37 @@
       }
 
       if (!this._blockDblClick) {
-        BrowserCommands.openTab();
+        BrowserCommands.openTab({ event });
       }
 
       event.preventDefault();
+    }
+
+    _getMiddleClickCloseDebounceMs() {
+      const raw = Services.prefs.getIntPref(
+        "browser.tabs.middleClickCloseDebounceMs",
+        220
+      );
+      return Math.min(2000, Math.max(0, Number(raw) || 0));
+    }
+
+    _isMiddleClickTabCloseDebounced(now = globalThis.performance?.now?.() ?? Date.now()) {
+      const debounceMs = this._getMiddleClickCloseDebounceMs();
+      if (debounceMs <= 0 || typeof this._lastMiddleClickTabCloseAt !== "number") {
+        return false;
+      }
+      const elapsed = now - this._lastMiddleClickTabCloseAt;
+      return elapsed >= 0 && elapsed < debounceMs;
+    }
+
+    _consumeMiddleClickTabCloseAllowance(
+      now = globalThis.performance?.now?.() ?? Date.now()
+    ) {
+      if (this._isMiddleClickTabCloseDebounced(now)) {
+        return false;
+      }
+      this._lastMiddleClickTabCloseAt = now;
+      return true;
     }
 
     on_click(event) {
@@ -544,6 +571,11 @@
       ) {
         let tab = event.target?.closest("tab");
         if (tab) {
+          if (!this._consumeMiddleClickTabCloseAllowance()) {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+          }
           if (tab.multiselected) {
             gBrowser.removeMultiSelectedTabs();
           } else {
@@ -577,7 +609,7 @@
                 ? event.clientX < endOfTab
                 : event.clientX > endOfTab))
           ) {
-            BrowserCommands.openTab();
+            BrowserCommands.openTab({ event });
           }
         } else {
           return;

@@ -3900,6 +3900,9 @@
       inBackground = false,
     } = {}) {
       let createdTab = null;
+      if (!inBackground) {
+        window.focus?.();
+      }
       Services.obs.notifyObservers(
         {
           wrappedJSObject: new Promise(resolve => {

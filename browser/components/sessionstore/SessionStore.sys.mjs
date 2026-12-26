@@ -4306,12 +4306,123 @@ var SessionStoreInternal = {
     return Boolean(tab.hasAttribute?.("crashed"));
   },
 
+  _preserveUncommittedPendingStateOnCrash(browser, tab = null) {
+    if (!browser?.permanentKey) {
+      return;
+    }
+    const win = browser.documentGlobal;
+    tab ??= win?.gBrowser?.getTabForBrowser?.(browser) || null;
+    const cacheState = lazy.TabStateCache.get(browser.permanentKey);
+    const hasRealCachedEntry =
+      (Array.isArray(cacheState?.history?.entries) &&
+        cacheState.history.entries.some(
+          entry =>
+            entry?.url &&
+            entry.url != "about:blank" &&
+            !String(entry.url).startsWith("about:tabcrashed")
+        )) ||
+      (Array.isArray(cacheState?.entries) &&
+        cacheState.entries.some(
+          entry =>
+            entry?.url &&
+            entry.url != "about:blank" &&
+            !String(entry.url).startsWith("about:tabcrashed")
+        ));
+    if (hasRealCachedEntry) {
+      return;
+    }
+    const shCount = browser.browsingContext?.sessionHistory?.count ?? 0;
+    const loadingEntry =
+      shCount <= 1
+        ? browser.browsingContext?.mostRecentLoadingSessionHistoryEntry
+        : null;
+    const loadingSpec = loadingEntry?.URI?.spec || null;
+    const currentSpec = browser.currentURI?.spec || "";
+    const typedSpec =
+      typeof browser.userTypedValue === "string"
+        ? browser.userTypedValue.trim()
+        : "";
+    const policySpec =
+      typeof tab?._policyInitialURL === "string"
+        ? tab._policyInitialURL.trim()
+        : "";
+    const isUsablePendingUrl = candidate =>
+      Boolean(
+        candidate &&
+          candidate !== "about:blank" &&
+          !candidate.startsWith("about:tabcrashed")
+      );
+    const pendingURL =
+      (isUsablePendingUrl(loadingSpec) ? loadingSpec : null) ||
+      (isUsablePendingUrl(typedSpec) ? typedSpec : null) ||
+      (isUsablePendingUrl(currentSpec) ? currentSpec : null) ||
+      (isUsablePendingUrl(policySpec) ? policySpec : null) ||
+      (isUsablePendingUrl(cacheState?.userTypedValue)
+        ? cacheState.userTypedValue
+        : null) ||
+      (isUsablePendingUrl(TAB_LAZY_STATES.get(tab)?.initialPendingURL)
+        ? TAB_LAZY_STATES.get(tab).initialPendingURL
+        : null);
+    if (!pendingURL) {
+      return;
+    }
+
+    const userContextId = tab?.userContextId || 0;
+    const fallbackNullPrincipal =
+      Services.scriptSecurityManager?.createNullPrincipal?.({
+        userContextId,
+      }) || {
+        isNullPrincipal: true,
+        isSystemPrincipal: false,
+        originAttributes: { userContextId },
+      };
+    const pendingEntry = {
+      url: pendingURL,
+      title: tab?.label || pendingURL,
+      triggeringPrincipal_base64: lazy.E10SUtils.serializePrincipal(
+        loadingEntry?.triggeringPrincipal || fallbackNullPrincipal
+      ),
+    };
+    if (loadingEntry?.referrerInfo) {
+      const serializedReferrer = lazy.E10SUtils.serializeReferrerInfo(
+        loadingEntry.referrerInfo
+      );
+      if (serializedReferrer) {
+        pendingEntry.referrerInfo = serializedReferrer;
+      }
+    }
+    if (loadingEntry?.policyContainer) {
+      const serializedPolicy = lazy.E10SUtils.serializePolicyContainer(
+        loadingEntry.policyContainer
+      );
+      if (serializedPolicy) {
+        pendingEntry.policyContainer = serializedPolicy;
+      }
+    }
+    lazy.TabStateCache.update(browser.permanentKey, {
+      entries: [pendingEntry],
+      history: {
+        entries: [pendingEntry],
+        index: 1,
+      },
+      index: 1,
+      userContextId,
+      ...(isUsablePendingUrl(typedSpec)
+        ? {
+            userTypedValue: typedSpec,
+            userTypedClear: Math.max(1, Number(browser.userTypedClear) || 1),
+          }
+        : {}),
+    });
+  },
+
   _markTabCrashed(browser, { crashedAt = Date.now() } = {}) {
     let win = browser?.documentGlobal;
     let tab = win?.gBrowser?.getTabForBrowser?.(browser);
     if (!tab || lazy.LinkedTabs.isAlias(tab)) {
       return;
     }
+    this._preserveUncommittedPendingStateOnCrash(browser, tab);
     let existing = browser.permanentKey
       ? lazy.TabStateCache.get(browser.permanentKey)?.crashedState
       : null;
@@ -4378,7 +4489,17 @@ var SessionStoreInternal = {
     activeIndex = Math.min(activeIndex, entries.length - 1);
     activeIndex = Math.max(activeIndex, 0);
     let activeEntry = entries[activeIndex] || null;
-    let url = activeEntry?.url || null;
+    let url =
+      activeEntry?.url && activeEntry.url !== "about:blank"
+        ? activeEntry.url
+        : data?.userTypedValue ||
+          data?.initialPendingURL ||
+          tab?.linkedBrowser?.userTypedValue ||
+          (tab?._policyInitialURL && tab._policyInitialURL !== "about:blank"
+            ? tab._policyInitialURL
+            : null) ||
+          activeEntry?.url ||
+          null;
     let title = activeEntry?.title || tab?.label || url || "";
     return { url, title };
   },
@@ -4435,6 +4556,7 @@ var SessionStoreInternal = {
    *        The <xul:browser> that is about to show the crashed page.
    */
   enterCrashedState(browser) {
+    this._preserveUncommittedPendingStateOnCrash(browser);
     this._crashedBrowsers.add(browser.permanentKey);
 
     let win = browser.documentGlobal;

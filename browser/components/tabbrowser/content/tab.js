@@ -590,7 +590,7 @@
         eventMaySelectTab = false;
       }
 
-      if (event.button == 1) {
+      if (event.button == 1 && !tabContainer?._isMiddleClickTabCloseDebounced?.()) {
         gBrowser.warmupTab(gBrowser._findTabToBlurTo(this));
       }
 

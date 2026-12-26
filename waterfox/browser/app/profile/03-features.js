@@ -213,3 +213,7 @@ pref("browser.download.alwaysAskOpenInternallyInTmp", true);
 pref("browser.tabs.loadHistoryInTabs", true);
 pref("browser.tabs.loadHistoryInBackground", false);
 pref("browser.tabs.separators.sync", true);
+
+// Disable the Ctrl+S / Cmd+S Save Page As keyboard shortcut while keeping
+// File -> Save Page As (Browser:SavePage) active.
+pref("waterfox.shortcuts.disableSavePage", false);

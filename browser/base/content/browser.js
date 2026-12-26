@@ -5018,3 +5018,62 @@ var FirefoxViewHandler = {
     }
   },
 };
+
+var gSavePageShortcutPref = {
+  PREF: "waterfox.shortcuts.disableSavePage",
+  _observing: false,
+
+  sync() {
+    const keyEl = document.getElementById("key_savePage");
+    if (!keyEl) {
+      return;
+    }
+    const disabled = Services.prefs.getBoolPref(this.PREF, false);
+    if (disabled) {
+      if (typeof keyEl.setAttribute === "function") {
+        keyEl.setAttribute("disabled", "true");
+      } else {
+        keyEl.toggleAttribute?.("disabled", true);
+      }
+    } else if (typeof keyEl.removeAttribute === "function") {
+      keyEl.removeAttribute("disabled");
+    } else {
+      keyEl.toggleAttribute?.("disabled", false);
+    }
+  },
+
+  init() {
+    if (this._observing) {
+      this.sync();
+      return;
+    }
+    this._observing = true;
+    Services.prefs.addObserver(this.PREF, this);
+    window.addEventListener("unload", () => this.uninit(), { once: true });
+    this.sync();
+  },
+
+  uninit() {
+    if (!this._observing) {
+      return;
+    }
+    this._observing = false;
+    Services.prefs.removeObserver(this.PREF, this);
+  },
+
+  observe(_subject, topic, data) {
+    if (topic === "nsPref:changed" && data === this.PREF) {
+      this.sync();
+    }
+  },
+};
+
+if (document.readyState === "loading") {
+  document.addEventListener(
+    "DOMContentLoaded",
+    () => gSavePageShortcutPref.init(),
+    { once: true }
+  );
+} else {
+  gSavePageShortcutPref.init();
+}

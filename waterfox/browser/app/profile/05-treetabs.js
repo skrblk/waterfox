@@ -98,3 +98,15 @@ pref("browser.tabs.deferPendingSelectUntilMouseUp", true);
 // Sync vertical tab separators across Firefox Sync using a non-routable
 // sentinel URL (https://separator.waterfox.invalid/#<id>).
 pref("browser.tabs.separators.sync", true);
+
+// Millisecond cooldown ignoring accidental rapid second middle-click tab closes
+// when an adjacent tab slides under the cursor (0 disables, clamped 0..2000).
+pref("browser.tabs.middleClickCloseDebounceMs", 220);
+
+// Custom vertical tab row height in CSS pixels (0 keeps theme default;
+// non-zero values clamp to 18..48, e.g. 22-24 for ultra-compact strips).
+pref("browser.tabs.verticalTabs.rowHeightPx", 0);
+
+// Dynamically reclaim leading gutter space when scrolled exclusively into deep
+// tree branches (depth >= 2), preserving one indent step and an ancestor jump pill.
+pref("browser.tabs.verticalTabs.tree.dynamicViewportOutdent", true);

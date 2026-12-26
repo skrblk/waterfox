@@ -87,6 +87,31 @@
           <input type="checkbox" id="about-config-show-only-modified" />
           <span data-l10n-id="about-config-show-only-modified"></span>
         </label>
+        <div class="export-actions">
+          <button
+            type="button"
+            id="about-config-export-json"
+            class="ghost-button export-button"
+            title="Copy visible preferences as JSON (Shift+click to download)"
+          >
+            Export JSON
+          </button>
+          <button
+            type="button"
+            id="about-config-export-md"
+            class="ghost-button export-button"
+            title="Copy visible preferences as Markdown table (Shift+click to download)"
+          >
+            Export Markdown
+          </button>
+          <span
+            id="about-config-export-status"
+            class="export-status"
+            role="status"
+            aria-live="polite"
+            hidden
+          ></span>
+        </div>
       </div>
 
       <table id="prefs"></table>

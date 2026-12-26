@@ -52,6 +52,27 @@
   margin-inline-start: 1ch;
 }
 
+.export-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: 10px;
+  flex-shrink: 0;
+}
+
+.export-button {
+  min-width: auto;
+  padding-inline: 10px;
+  margin: 0;
+  white-space: nowrap;
+}
+
+.export-status {
+  font-size: 0.85em;
+  color: var(--text-color-deemphasized);
+  white-space: nowrap;
+}
+
 #about-config-search {
   -moz-context-properties: fill, fill-opacity;
   fill: currentColor;

@@ -49,6 +49,292 @@ let gSortedExistingPrefs = null;
 let gSearchInput = null;
 let gShowOnlyModifiedCheckbox = null;
 let gPrefsTable = null;
+let gExportStatusTimer = null;
+
+function escapeHtmlForClipboard(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function escapeMarkdownCell(value) {
+  return String(value ?? "")
+    .replaceAll("\\", "\\\\")
+    .replaceAll("|", "\\|")
+    .replaceAll("\r\n", "\n")
+    .replaceAll("\r", "\n")
+    .replaceAll("\n", "<br>");
+}
+
+function selectionRangeTouchesRow(range, row) {
+  if (!range || !row || typeof range.intersectsNode !== "function") {
+    return false;
+  }
+  if (!range.intersectsNode(row)) {
+    return false;
+  }
+  if (range.endContainer === row && range.endOffset === 0) {
+    return false;
+  }
+  if (
+    range.startContainer === row &&
+    range.startOffset >= row.childNodes.length
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function collectSelectedPrefRows(selection, prefsTable) {
+  if (
+    !selection ||
+    selection.isCollapsed ||
+    !selection.rangeCount ||
+    !prefsTable
+  ) {
+    return [];
+  }
+  const matched = [];
+  for (
+    let row = prefsTable.firstElementChild;
+    row;
+    row = row.nextElementSibling
+  ) {
+    const pref = row._pref;
+    if (!pref || pref.hidden || pref.isAddRow) {
+      continue;
+    }
+    for (let i = 0; i < selection.rangeCount; i++) {
+      if (selectionRangeTouchesRow(selection.getRangeAt(i), row)) {
+        matched.push(pref);
+        break;
+      }
+    }
+  }
+  return matched;
+}
+
+function handlePrefsCopyEvent(event) {
+  if (!gPrefsTable || !event?.clipboardData) {
+    return false;
+  }
+  const active = document.activeElement;
+  if (
+    active &&
+    (active.localName === "input" ||
+      active.localName === "textarea" ||
+      active.isContentEditable)
+  ) {
+    return false;
+  }
+  const targetEl =
+    event.target?.nodeType === 1 ? event.target : event.target?.parentElement;
+  if (targetEl?.closest?.("input, textarea")) {
+    return false;
+  }
+  const selection = window.getSelection?.();
+  const rows = collectSelectedPrefRows(selection, gPrefsTable);
+  if (!rows.length) {
+    return false;
+  }
+
+  const plainLines = [];
+  const htmlRows = [];
+  for (const pref of rows) {
+    const name = String(pref.name);
+    const val = pref.exists ? String(pref.value) : "";
+    plainLines.push(`${name} = ${val}`);
+    htmlRows.push(
+      `<tr><td>${escapeHtmlForClipboard(name)}</td><td>${escapeHtmlForClipboard(val)}</td></tr>`
+    );
+  }
+  event.clipboardData.setData("text/plain", plainLines.join("\n"));
+  event.clipboardData.setData(
+    "text/html",
+    `<table><tbody>${htmlRows.join("")}</tbody></table>`
+  );
+  event.preventDefault();
+  return true;
+}
+
+function ensureSortedExistingPrefs() {
+  if (!gSortedExistingPrefs) {
+    gSortedExistingPrefs = [...gExistingPrefs.values()];
+    gSortedExistingPrefs.sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+    );
+  }
+  return gSortedExistingPrefs;
+}
+
+function getFilteredPrefsForExport() {
+  const sorted = ensureSortedExistingPrefs();
+  const onlyModified = Boolean(gShowOnlyModifiedCheckbox?.checked);
+  if (document.body.classList.contains("table-shown")) {
+    return sorted.filter(
+      pref => pref.exists && !pref.isAddRow && pref.matchesFilter
+    );
+  }
+  const rawSearch = (gSearchInput?.value || "").trim();
+  let pattern = null;
+  let needle = "";
+  if (rawSearch) {
+    if (rawSearch.includes("*")) {
+      pattern = new RegExp(rawSearch.replace(/\*+/g, ".*"), "i");
+    } else {
+      needle = rawSearch.toLowerCase();
+    }
+  }
+  return sorted.filter(pref => {
+    if (!pref.exists || pref.isAddRow) {
+      return false;
+    }
+    if (onlyModified && !pref.hasUserValue) {
+      return false;
+    }
+    if (pattern) {
+      return pattern.test(pref.name);
+    }
+    if (needle) {
+      return pref.name.toLowerCase().includes(needle);
+    }
+    return true;
+  });
+}
+
+function buildPrefsExportPayload(format) {
+  const prefs = getFilteredPrefsForExport();
+  const filter = (gSearchInput?.value || "").trim();
+  const onlyModified = Boolean(gShowOnlyModifiedCheckbox?.checked);
+  if (format === "markdown") {
+    const headerLines = [
+      "# Waterfox Preferences Export",
+      "",
+      `- Count: ${prefs.length}`,
+      `- Filter: ${filter ? `\`${filter}\`` : "*(all)*"}`,
+      `- Modified only: ${onlyModified ? "yes" : "no"}`,
+      "",
+      "| Preference | Value | Type | Status |",
+      "| --- | --- | --- | --- |",
+    ];
+    for (const pref of prefs) {
+      const status = pref.isLocked
+        ? "locked"
+        : pref.hasUserValue
+          ? "modified"
+          : "default";
+      headerLines.push(
+        `| \`${escapeMarkdownCell(pref.name)}\` | \`${escapeMarkdownCell(pref.value)}\` | ${pref.type} | ${status} |`
+      );
+    }
+    return {
+      format: "markdown",
+      filename: "about-config-preferences.md",
+      mimeType: "text/markdown;charset=utf-8",
+      count: prefs.length,
+      filter,
+      onlyModified,
+      text: headerLines.join("\n") + "\n",
+    };
+  }
+  const items = prefs.map(pref => ({
+    name: pref.name,
+    value: pref.value,
+    type: pref.type,
+    modified: Boolean(pref.hasUserValue),
+    locked: Boolean(pref.isLocked),
+  }));
+  return {
+    format: "json",
+    filename: "about-config-preferences.json",
+    mimeType: "application/json;charset=utf-8",
+    count: items.length,
+    filter,
+    onlyModified,
+    text: JSON.stringify(
+      {
+        filter,
+        onlyModified,
+        count: items.length,
+        preferences: items,
+      },
+      null,
+      2
+    ),
+  };
+}
+
+function setExportStatusText(message) {
+  const statusEl = document.getElementById("about-config-export-status");
+  if (!statusEl) {
+    return;
+  }
+  statusEl.textContent = message;
+  statusEl.hidden = !message;
+  if (gExportStatusTimer) {
+    clearTimeout(gExportStatusTimer);
+    gExportStatusTimer = null;
+  }
+  if (message) {
+    gExportStatusTimer = setTimeout(() => {
+      gExportStatusTimer = null;
+      statusEl.hidden = true;
+    }, 4000);
+  }
+}
+
+function exportFilteredPrefs(format, { download = false } = {}) {
+  const payload = buildPrefsExportPayload(format);
+  window.__lastAboutConfigExport = payload;
+  document.body.dataset.lastExportFormat = payload.format;
+  document.body.dataset.lastExportCount = String(payload.count);
+
+  let copied = false;
+  if (!window.__skipAboutConfigClipboardCopy) {
+    try {
+      const clipboardHelper = Cc[
+        "@mozilla.org/widget/clipboardhelper;1"
+      ]?.getService?.(Ci.nsIClipboardHelper);
+      if (clipboardHelper) {
+        clipboardHelper.copyString(payload.text);
+        copied = true;
+      }
+    } catch {}
+  }
+
+  let downloaded = false;
+  if (download && typeof Blob === "function" && globalThis.URL?.createObjectURL) {
+    try {
+      const blob = new Blob([payload.text], { type: payload.mimeType });
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = payload.filename;
+      link.style.display = "none";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+      downloaded = true;
+    } catch {}
+  }
+
+  const label = payload.format === "markdown" ? "Markdown" : "JSON";
+  const noun = payload.count === 1 ? "preference" : "preferences";
+  setExportStatusText(
+    downloaded
+      ? `Exported ${payload.count} ${noun} (${label})`
+      : copied
+        ? `Copied ${payload.count} ${noun} (${label})`
+        : `Prepared ${payload.count} ${noun} (${label})`
+  );
+  window.dispatchEvent?.(
+    new CustomEvent("about-config-exported", { detail: payload })
+  );
+  return payload;
+}
 
 /**
  * Reference to the PrefRow currently being edited, if any.
@@ -536,6 +822,16 @@ function loadPrefs() {
     filterPrefs({ showAll: true });
   });
 
+  let exportJsonBtn = document.getElementById("about-config-export-json");
+  let exportMdBtn = document.getElementById("about-config-export-md");
+  exportJsonBtn?.addEventListener("click", event => {
+    exportFilteredPrefs("json", { download: Boolean(event.shiftKey) });
+  });
+  exportMdBtn?.addEventListener("click", event => {
+    exportFilteredPrefs("markdown", { download: Boolean(event.shiftKey) });
+  });
+  document.addEventListener("copy", handlePrefsCopyEvent);
+
   function shouldBeginEdit(event) {
     if (
       event.target.localName != "button" &&
@@ -622,11 +918,7 @@ function filterPrefs(options = {}) {
 
   let prefArray = [];
   if (showResults) {
-    if (!gSortedExistingPrefs) {
-      gSortedExistingPrefs = [...gExistingPrefs.values()];
-      gSortedExistingPrefs.sort((a, b) => a.name > b.name);
-    }
-    prefArray = gSortedExistingPrefs;
+    prefArray = ensureSortedExistingPrefs();
   }
 
   // The slowest operations tend to be the addition and removal of DOM nodes, so

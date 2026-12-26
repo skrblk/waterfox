@@ -339,13 +339,13 @@ function updatePrincipals(window, params) {
 /* Creates a null principal using the userContextId
 from the current selected tab or a passed in tab argument */
 function _createNullPrincipalFromTabUserContextId(tab = null) {
-  const window = lazy.BrowserWindowTracker.getTopWindow();
   if (!tab) {
-    tab = window.gBrowser.selectedTab;
+    const window = lazy.BrowserWindowTracker.getTopWindow();
+    tab = window?.gBrowser?.selectedTab || null;
   }
 
   let userContextId;
-  if (tab.hasAttribute("usercontextid")) {
+  if (tab?.hasAttribute?.("usercontextid")) {
     userContextId = tab.getAttribute("usercontextid");
   }
   return Services.scriptSecurityManager.createNullPrincipal({
@@ -763,13 +763,23 @@ export const URILoadingHelper = {
       return params.targetBrowser.documentGlobal;
     }
 
+    const explicitWin = params?.targetWindow?.top || params?.targetWindow || null;
+    if (
+      explicitWin &&
+      !explicitWin.closed &&
+      explicitWin.gBrowser &&
+      (!forceNonPrivate || !PrivateBrowsingUtils.isWindowPrivate(explicitWin))
+    ) {
+      return explicitWin;
+    }
+
     if (where === "tab" || where === "tabshifted") {
       const target = this.getTargetWindow(win, {
         skipPopups: true,
         skipTaskbarTabs: true,
         forceNonPrivate,
       });
-      if (win.top !== target) {
+      if (win?.top !== target) {
         params.relatedToCurrent = false;
       }
       return target;
@@ -793,16 +803,22 @@ export const URILoadingHelper = {
     window,
     { skipPopups, skipTaskbarTabs, forceNonPrivate } = {}
   ) {
-    let { top } = window;
+    let top = window?.top || window;
     // If this is called in a browser window, use that window regardless of
     // whether it's the frontmost window, since commands can be executed in
     // background windows (bug 626148).
+    const docEl = top?.document?.documentElement;
+    const isPopupChrome = Boolean(
+      top?.toolbar?.visible === false ||
+        docEl?.getAttribute?.("chromehidden")?.includes("toolbar")
+    );
     if (
-      top.document.documentElement.getAttribute("windowtype") ==
-        "navigator:browser" &&
-      (!skipPopups || top.toolbar.visible) &&
-      (!skipTaskbarTabs ||
-        !top.document.documentElement.hasAttribute("taskbartab")) &&
+      top &&
+      !top.closed &&
+      (docEl?.getAttribute?.("windowtype") == "navigator:browser" ||
+        Boolean(top.gBrowser)) &&
+      (!skipPopups || !isPopupChrome) &&
+      (!skipTaskbarTabs || !docEl?.hasAttribute?.("taskbartab")) &&
       (!forceNonPrivate || !PrivateBrowsingUtils.isWindowPrivate(top))
     ) {
       return top;

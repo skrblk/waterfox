@@ -246,6 +246,23 @@ var BrowserCommands = {
   },
 
   openTab({ event, url } = {}) {
+    const eventWin =
+      event?.sourceEvent?.target?.ownerGlobal ||
+      event?.sourceEvent?.view ||
+      event?.target?.ownerGlobal ||
+      event?.view ||
+      null;
+    const targetWin =
+      eventWin && !eventWin.closed && eventWin.gBrowser ? eventWin : window;
+    if (
+      targetWin !== window &&
+      targetWin.BrowserCommands?.openTab &&
+      targetWin.BrowserCommands !== this
+    ) {
+      targetWin.BrowserCommands.openTab({ event, url });
+      return;
+    }
+
     let werePassedURL = !!url;
     url ??= BROWSER_NEW_TAB_URL;
     let searchClipboard =
@@ -288,6 +305,7 @@ var BrowserCommands = {
           let options = {
             relatedToCurrent,
             resolveOnNewTabCreated: resolve,
+            targetWindow: targetWin,
           };
           if (!werePassedURL && searchClipboard) {
             let clipboard = readFromClipboard();
