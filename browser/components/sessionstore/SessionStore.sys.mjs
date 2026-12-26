@@ -923,6 +923,7 @@ export var SessionStore = {
    * Add a tab group to the session's saved group list.
    *
    * @param {MozTabbrowserTabGroup} tabGroup - The group to save
+   * @returns {boolean} Whether a new saved group was recorded.
    */
   addSavedTabGroup(tabGroup) {
     return SessionStoreInternal.addSavedTabGroup(tabGroup);
@@ -1910,7 +1911,7 @@ var SessionStoreInternal = {
       this._closingTabMap.has(permanentKey) &&
       !this._crashedBrowsers.has(permanentKey)
     ) {
-      let { winData, closedTabs, tabData, extraTabDatas } =
+      let { winData, closedTabs, tabData, extraTabDatas, saveOptions } =
         this._closingTabMap.get(permanentKey);
 
       // We expect no further updates.
@@ -1933,7 +1934,7 @@ var SessionStoreInternal = {
         // the list of closed tabs when it was closed (because we deemed
         // the state not worth saving) then add it to the window's list
         // of closed tabs now.
-        this.saveClosedTabData(winData, closedTabs, tabData);
+        this.saveClosedTabData(winData, closedTabs, tabData, true, saveOptions);
       } else if (!shouldSave && index > -1) {
         // Remove from the list of closed tabs. The update messages sent
         // after the tab was closed changed enough state so that we no
@@ -3627,7 +3628,9 @@ var SessionStoreInternal = {
           continue;
         }
         const cgState = lazy.TabGroupState.closed(cg, win.__SSi);
-        cgState.tabs = this._collectClosedTabsForTabGroup(cg.tabs, win);
+        cgState.tabs = this._collectClosedTabsForTabGroup(cg.tabs, win, {
+          undoGroupId: tabGroup.id,
+        });
         cgState.splitViews = this._collectSplitViewDataForTabGroup(cg.tabs);
         totalClosedTabs += cgState.tabs.length;
         persistentChildren.push(cgState);
@@ -3668,15 +3671,19 @@ var SessionStoreInternal = {
    * @param {Window} win
    * @param {object} [options]
    * @param {string} [options.updateTabGroupId]
-   *         Manually set a tab group id on the the tab state for each tab.
+   *         Manually set a tab group id on the tab state for each tab.
    *         This is mainly used to add closing tabs to pre-existing
    *         saved groups.
+   * @param {string} [options.undoGroupId]
+   *         The root record to reopen when collecting a descendant's tabs.
+   * @param {boolean} [options.isSavedGroup]
+   *         Explicit saves are exempt from the grouped undo limit.
    * @returns {ClosedTabStateData[]}
    */
   _collectClosedTabsForTabGroup(
     tabs,
     win,
-    { updateTabGroupId, isSavedGroup = false } = {}
+    { updateTabGroupId, undoGroupId, isSavedGroup = false } = {}
   ) {
     let closedTabs = [];
     tabs.forEach(tab => {
@@ -3687,6 +3694,7 @@ var SessionStoreInternal = {
       this.maybeSaveClosedTab(win, tab, tabState, {
         closedTabsArray: closedTabs,
         closedInTabGroup: true,
+        undoGroupId,
         isSavedGroup,
       });
     });
@@ -3745,12 +3753,19 @@ var SessionStoreInternal = {
    *        closed tab group.
    * @param {boolean} [options.closedInTabGroup=false]
    *        If this tab was closed due to the closing of a tab group.
+   * @param {string} [options.undoGroupId] Root record for nested group undo.
+   * @param {boolean} [options.isSavedGroup] Whether this is an explicit save.
    */
   maybeSaveClosedTab(
     aWindow,
     aTab,
     tabState,
-    { closedTabsArray, closedInTabGroup = false, isSavedGroup = false } = {}
+    {
+      closedTabsArray,
+      closedInTabGroup = false,
+      undoGroupId,
+      isSavedGroup = false,
+    } = {}
   ) {
     // Don't save private tabs
     let isPrivateWindow = PrivateBrowsingUtils.isWindowPrivate(aWindow);
@@ -3785,6 +3800,7 @@ var SessionStoreInternal = {
 
     let winData = this._windows[aWindow.__SSi];
     let closedTabs = closedTabsArray || winData._closedTabs;
+    const saveOptions = { isSavedGroup, undoGroupId };
 
     // Determine whether the tab contains any information worth saving. Note
     // that there might be pending state changes queued in the child that
@@ -3795,9 +3811,7 @@ var SessionStoreInternal = {
       // of the list but those cases should be extremely rare and
       // do probably never occur when using the browser normally.
       // (Tests or add-ons might do weird things though.)
-      this.saveClosedTabData(winData, closedTabs, tabData, true, {
-        isSavedGroup,
-      });
+      this.saveClosedTabData(winData, closedTabs, tabData, true, saveOptions);
     }
 
     // Remember the closed tab to properly handle any last updates included in
@@ -3813,26 +3827,16 @@ var SessionStoreInternal = {
       delete tabData.permanentKey;
       return;
     }
+    const closing = { winData, closedTabs, tabData, saveOptions };
     const existingClosing = this._closingTabMap.get(permanentKey);
     if (existingClosing) {
       // Saving and closing a tab group records the tab into savedGroups first
       // and then closes the tab; retain the earlier tabData so both clear
       // permanentKey when the final update completes.
-      const extraTabDatas = existingClosing.extraTabDatas || [];
-      extraTabDatas.push(existingClosing.tabData);
-      this._closingTabMap.set(permanentKey, {
-        winData,
-        closedTabs,
-        tabData,
-        extraTabDatas,
-      });
-      return;
+      closing.extraTabDatas = existingClosing.extraTabDatas || [];
+      closing.extraTabDatas.push(existingClosing.tabData);
     }
-    this._closingTabMap.set(permanentKey, {
-      winData,
-      closedTabs,
-      tabData,
-    });
+    this._closingTabMap.set(permanentKey, closing);
   },
 
   /**
@@ -4092,7 +4096,7 @@ var SessionStoreInternal = {
     closedTabs,
     tabData,
     saveAction = true,
-    { isSavedGroup = false } = {}
+    { isSavedGroup = false, undoGroupId } = {}
   ) {
     if (lazy.SessionTabRecords?.compactClosedTabData) {
       lazy.SessionTabRecords.compactClosedTabData(tabData);
@@ -4140,7 +4144,8 @@ var SessionStoreInternal = {
       winData._lastClosedTabGroupCount = -1;
     }
 
-    winData.lastClosedTabGroupId = tabData.closedInTabGroupId || null;
+    winData.lastClosedTabGroupId =
+      undoGroupId || tabData.closedInTabGroupId || null;
 
     if (saveAction) {
       this._addClosedAction(this._LAST_ACTION_CLOSED_TAB, tabData.closedId);
@@ -9660,6 +9665,7 @@ var SessionStoreInternal = {
 
   /**
    * @param {MozTabbrowserTabGroup} tabGroup
+   * @returns {boolean} Whether a new saved group was recorded.
    */
   addSavedTabGroup(tabGroup) {
     if (PrivateBrowsingUtils.isWindowPrivate(tabGroup.documentGlobal)) {
@@ -9667,9 +9673,10 @@ var SessionStoreInternal = {
     }
     if (
       tabGroup.effectivePersistent === false ||
-      tabGroup.persistent === false
+      tabGroup.persistent === false ||
+      this.getSavedTabGroup(tabGroup.id)
     ) {
-      return;
+      return false;
     }
 
     let tabGroupState = lazy.TabGroupState.savedInOpenWindow(
@@ -9695,7 +9702,7 @@ var SessionStoreInternal = {
           cgState.tabs = this._collectClosedTabsForTabGroup(
             cg.tabs,
             tabGroup.documentGlobal,
-            { isSavedGroup: true }
+            { isSavedGroup: true, undoGroupId: tabGroup.id }
           );
           cgState.splitViews = this._collectSplitViewDataForTabGroup(cg.tabs);
           return cgState;
@@ -9704,7 +9711,7 @@ var SessionStoreInternal = {
         tabGroupState.childGroups = persistentChildren;
       }
     }
-    this._recordSavedTabGroupState(tabGroupState);
+    return this._recordSavedTabGroupState(tabGroupState);
   },
 
   /**
@@ -9757,7 +9764,7 @@ var SessionStoreInternal = {
 
   /**
    * @param {SavedTabGroupStateData} savedTabGroupState
-   * @returns {void}
+   * @returns {boolean} Whether a new saved group was recorded.
    */
   _recordSavedTabGroupState(savedTabGroupState) {
     const hasNestedTabs = Boolean(
@@ -9767,10 +9774,11 @@ var SessionStoreInternal = {
       (!savedTabGroupState.tabs.length && !hasNestedTabs) ||
       this.getSavedTabGroup(savedTabGroupState.id)
     ) {
-      return;
+      return false;
     }
     this._savedGroups.push(savedTabGroupState);
     this._notifyOfSavedTabGroupsChange();
+    return true;
   },
 
   /**

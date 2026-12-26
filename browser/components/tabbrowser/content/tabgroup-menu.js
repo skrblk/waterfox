@@ -1197,6 +1197,7 @@
       );
       if (
         PrivateBrowsingUtils.isWindowPrivate(this.documentGlobal) ||
+        this.activeGroup?.effectivePersistent === false ||
         this.activeGroup?.persistent === false
       ) {
         saveAndCloseGroup.hidden = true;

@@ -502,9 +502,10 @@ function buildSessionStoreTestHarness({ restoreOnDemand = true } = {}) {
         },
         "moz-src:///browser/components/tabbrowser/TabMetrics.sys.mjs": {
           TabMetrics: {
-            METRIC_SOURCE: { UNKNOWN: "unknown" },
+            METRIC_SOURCE: { UNKNOWN: "unknown", RECENT_TABS: "recent" },
             METRIC_TABS_LAYOUT: { VERTICAL: "vertical", HORIZONTAL: "horizontal" },
             METRIC_GROUP_TYPE: { SAVED: "saved" },
+            METRIC_REOPEN_TYPE: { SAVED: "saved", DELETED: "deleted" },
           },
         },
         "resource://gre/modules/XPCOMUtils.sys.mjs": { XPCOMUtils },
@@ -522,7 +523,11 @@ function buildSessionStoreTestHarness({ restoreOnDemand = true } = {}) {
         Cr,
         Cu,
         Glean: {
-          tabgroup: { addTab: { record() {} } },
+          tabgroup: {
+            addTab: { record() {} },
+            reopen: { record() {} },
+            groupInteractions: { open_recent: { add() {} } },
+          },
           sessionRestore: {
             newTabOnRestoreEnabled: { set() {} },
             startupInitSession: { stopAndAccumulate() {} },
@@ -1830,6 +1835,10 @@ test("Non-persistent tab groups (Sync-hidden, non-restorable on group/window clo
   }
   const groupDefined = new Map();
   const savedGroupCalls = [];
+  const saveEvents = [];
+  const saveButton = {};
+  const parent = { id: "parent", persistent: false };
+  let acceptSave = false;
   const groupWin = {};
   const groupCtx = vm.createContext({
     window: groupWin,
@@ -1839,10 +1848,23 @@ test("Non-persistent tab groups (Sync-hidden, non-restorable on group/window clo
     MozXULElement: BaseGroupEl,
     Node: { DOCUMENT_POSITION_FOLLOWING: 4 },
     XPCOMUtils: { defineLazyPreferenceGetter() {} },
-    ChromeUtils: { importESModule: () => ({ TabMetrics: {} }) },
+    ChromeUtils: {
+      importESModule: () => ({ TabMetrics: {}, TabStateFlusher: { async flush() {} } }),
+    },
     Services: { prefs: { getBoolPref: () => false }, obs: { addObserver() {}, removeObserver() {}, notifyObservers() {} } },
-    SessionStore: { addSavedTabGroup: g => savedGroupCalls.push(g) },
-    gBrowser: { removeTabGroup() {} },
+    document: { getElementById: () => saveButton },
+    PrivateBrowsingUtils: { isWindowPrivate: () => false },
+    SessionStore: {
+      addSavedTabGroup(g) {
+        savedGroupCalls.push(g);
+        return acceptSave;
+      },
+      shouldSaveTabsToGroup: () => true,
+    },
+    gBrowser: {
+      removeTabGroup: () => saveEvents.push("close"),
+      getTabGroupById: id => id === parent.id ? parent : null,
+    },
     customElements: { define: (n, c) => groupDefined.set(n, c) },
   });
   vm.runInContext(tabgroupSrc, groupCtx, { filename: "tabgroup.js" });
@@ -1860,6 +1882,34 @@ test("Non-persistent tab groups (Sync-hidden, non-restorable on group/window clo
 
   grp.save();
   assert.equal(savedGroupCalls.length, 0, "Non-persistent group.save() must not save to SessionStore");
+
+  const menuSource = readRepoFile("browser/components/tabbrowser/content/tabgroup-menu.js");
+  vm.runInContext(menuSource.replaceAll("#maybeDisableOrHideSaveButton", "checkSave"), groupCtx);
+  const menu = groupDefined.get("tabgroup-menu").prototype;
+  grp.persistent = true;
+  grp.setAttribute("parentgroupid", parent.id);
+  grp.dispatchEvent = event => saveEvents.push(event.type);
+  Object.defineProperties(grp, {
+    tabs: { value: [{ linkedBrowser: {} }] },
+    descendantGroups: { value: [] },
+  });
+  menu.checkSave.call({ activeGroup: grp });
+  assert.equal(saveButton.hidden, true, "A non-persistent ancestor blocks saving");
+  grp.saveAndClose();
+  assert.equal(savedGroupCalls.length, 0);
+  assert.deepEqual(saveEvents, []);
+
+  parent.persistent = true;
+  menu.checkSave.call({ activeGroup: grp });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(saveButton.hidden, false);
+  assert.equal(saveButton.disabled, false);
+  grp.saveAndClose();
+  assert.equal(savedGroupCalls.length, 1);
+  assert.deepEqual(saveEvents, [], "Rejected saves must leave the group open");
+  acceptSave = true;
+  grp.saveAndClose();
+  assert.deepEqual(saveEvents, ["TabGroupSaved", "close"]);
 
   // 2. SessionStore non-persistent group removal & window close + separator persistence
   const h = buildSessionStoreTestHarness();
@@ -3723,4 +3773,118 @@ test("save-and-close records non-persistent descendant tabs once, enables save f
     strip.splice(pos, 0, tab);
   }
   assert.deepEqual(strip, ["A", "B", "X", "C", "Y"]);
+});
+
+function makeSessionGroup(h, win, id, urls) {
+  const group = {
+    id,
+    persistent: true,
+    documentGlobal: win,
+    allowlist: [],
+    blocklist: [],
+    tabs: [],
+  };
+  for (const url of urls) {
+    const { tab, browser } = h.addMockTab(win, { url });
+    tab.group = group;
+    group.tabs.push(tab);
+    h.TabStateCache.update(browser.permanentKey, {
+      history: { entries: [{ url }], index: 1 },
+    });
+  }
+  return group;
+}
+
+test("Saving a group reports whether SessionStore accepted a new record", () => {
+  const h = buildSessionStoreTestHarness();
+  const win = h.makeWindow();
+  const group = makeSessionGroup(h, win, "root", ["https://a.example/"]);
+  group.effectivePersistent = false;
+  assert.equal(h.SessionStore.addSavedTabGroup(group), false);
+  assert.equal(h.SessionStore.getSavedTabGroup(group.id), undefined);
+  group.effectivePersistent = true;
+  assert.equal(h.SessionStore.addSavedTabGroup(group), true);
+  const saved = h.SessionStore.getSavedTabGroup(group.id);
+  assert.equal(h.SessionStore.addSavedTabGroup(group), false);
+  assert.equal(h.SessionStore.getSavedTabGroup(group.id), saved);
+  const empty = makeSessionGroup(h, win, "empty", ["about:blank"]);
+  assert.equal(h.SessionStore.addSavedTabGroup(empty), false);
+  assert.equal(h.SessionStore.getSavedTabGroup(empty.id), undefined);
+});
+
+test("Final history changes keep explicit saves complete and ordinary group undo bounded", () => {
+  for (const save of [true, false]) {
+    const h = buildSessionStoreTestHarness();
+    const win = h.makeWindow();
+    const urls = Array.from({ length: 600 }, (_, i) => `https://group.example/${i}`);
+    const group = makeSessionGroup(h, win, "root", [...urls.slice(0, -1), "about:blank"]);
+    if (save) {
+      h.SessionStore.addSavedTabGroup(group);
+    }
+    h.SSI.onTabGroupRemoveRequested(win, group);
+    const record = save
+      ? h.SessionStore.getSavedTabGroup(group.id)
+      : h.SSI._windows[win.__SSi].closedGroups[0];
+    assert.equal(record.tabs.length, save ? 599 : 512);
+    const browser = group.tabs.at(-1).linkedBrowser;
+    h.SSI.onTabStateUpdate(browser.permanentKey, win, {
+      data: { historychange: { fromIdx: -1, entries: [{ url: urls.at(-1) }], index: 1 } },
+    });
+    h.SSI.onFinalTabStateUpdateComplete(browser);
+    assert.deepEqual(
+      Array.from(record.tabs, tab => tab.state.entries[0].url),
+      save ? urls : urls.slice(0, 512)
+    );
+  }
+});
+
+test("Ctrl+Shift+T reopens the root while preserving child membership", () => {
+  for (const save of [true, false]) {
+    for (const wrapper of [true, false]) {
+      const h = buildSessionStoreTestHarness();
+      const win = h.makeWindow();
+      h.SSI._browserWindows = [win];
+      h.addMockTab(win, { selected: true });
+      win.gBrowser.visibleTabs = win.gBrowser.tabs;
+      const root = makeSessionGroup(h, win, "P", wrapper ? [] : ["https://a.example/"]);
+      const child = makeSessionGroup(h, win, "C", ["https://b.example/", "about:blank"]);
+      child.parentGroupId = root.id;
+      root.descendantGroups = [child];
+      const { SessionWindowUI } = loadESMAsCJS(
+        "browser/components/sessionstore/SessionWindowUI.sys.mjs",
+        {
+          globals: {
+            ChromeUtils: {
+              defineESModuleGetters(lazy) {
+                lazy.SessionStore = h.SessionStore;
+                lazy.TabMetrics = { METRIC_SOURCE: { RECENT_TABS: "recent" } };
+              },
+            },
+          },
+        }
+      ).exports;
+
+      if (save) {
+        h.SessionStore.addSavedTabGroup(root);
+      }
+      h.SSI.onTabGroupRemoveRequested(win, root);
+      assert.equal(h.SessionStore.getLastClosedTabGroupId(win), root.id);
+      const late = child.tabs.at(-1).linkedBrowser;
+      h.SSI.onTabStateUpdate(late.permanentKey, win, {
+        data: { historychange: { fromIdx: -1, entries: [{ url: "https://c.example/" }], index: 1 } },
+      });
+      h.SSI.onFinalTabStateUpdateComplete(late);
+      assert.equal(h.SessionStore.getLastClosedTabGroupId(win), root.id);
+
+      const restored = [];
+      win.gBrowser.createTabsForSessionRestore = (_lazy, _selected, tabs) => {
+        restored.push(...tabs.map(tab => tab.groupId));
+        return [];
+      };
+      win.gBrowser.getTabGroupById = id => id === root.id ? root : null;
+      h.SSI.restoreTabs = () => {};
+      SessionWindowUI.restoreLastClosedTabOrWindowOrSession(win);
+      assert.deepEqual(restored, wrapper ? ["C", "C"] : ["P", "C", "C"]);
+    }
+  }
 });

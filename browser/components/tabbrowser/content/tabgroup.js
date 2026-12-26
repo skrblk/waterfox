@@ -1362,23 +1362,25 @@
      * @param {boolean} [options.isUserTriggered]
      *   Whether or not the save operation was explicitly called by the user.
      *   Used for telemetry. Default is false.
+     * @returns {boolean} Whether the group was saved.
      */
     save({ isUserTriggered = false } = {}) {
-      if (!this.persistent) {
-        return;
+      if (!this.effectivePersistent || !SessionStore.addSavedTabGroup(this)) {
+        return false;
       }
-      SessionStore.addSavedTabGroup(this);
       this.dispatchEvent(
         new CustomEvent("TabGroupSaved", {
           bubbles: true,
           detail: { isUserTriggered },
         })
       );
+      return true;
     }
 
     saveAndClose({ isUserTriggered } = {}) {
-      this.save({ isUserTriggered });
-      gBrowser.removeTabGroup(this);
+      if (this.save({ isUserTriggered })) {
+        gBrowser.removeTabGroup(this);
+      }
     }
 
     /**
