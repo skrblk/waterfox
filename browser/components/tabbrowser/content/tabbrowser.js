@@ -4176,24 +4176,28 @@
         if (resolvedDeferralOpenerURI) {
           t._deferralOpenerURI = resolvedDeferralOpenerURI;
         }
+        const deferralURIString = lazyBrowserURI?.spec || uriString;
         if (
           createLazyBrowser &&
-          uriString &&
-          uriString !== "about:blank" &&
+          deferralURIString &&
+          deferralURIString !== "about:blank" &&
           (deferredBackgroundLoad ||
-            this.BackgroundTabDeferral?.shouldDeferBackgroundLoad?.(uriString, {
-              inBackground: Boolean(inBackground),
-              postData,
-              privateBrowsingId:
-                typeof PrivateBrowsingUtils !== "undefined" &&
-                PrivateBrowsingUtils.isWindowPrivate(window)
-                  ? 1
-                  : 0,
-              openerURI: resolvedDeferralOpenerURI,
-              openerBrowser,
-              triggeringPrincipal,
-              referrerInfo,
-            }))
+            this.BackgroundTabDeferral?.shouldDeferBackgroundLoad?.(
+              deferralURIString,
+              {
+                inBackground: Boolean(inBackground),
+                postData,
+                privateBrowsingId:
+                  typeof PrivateBrowsingUtils !== "undefined" &&
+                  PrivateBrowsingUtils.isWindowPrivate(window)
+                    ? 1
+                    : 0,
+                openerURI: resolvedDeferralOpenerURI,
+                openerBrowser,
+                triggeringPrincipal,
+                referrerInfo,
+              }
+            ))
         ) {
           t.setAttribute("data-deferred-bg", "true");
         }

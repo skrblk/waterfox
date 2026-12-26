@@ -686,6 +686,67 @@ test("Hole #2: Tabbrowser.loadTabs defers deferred-site background tabs for both
 // Hole #6: tab.js _mouseenter
 // ============================================================================
 
+test("Lazy tabs record source-based deferral in their initial session state", () => {
+  const { Services, E10SUtils, btd } = createDeferralMockEnv({
+    "browser.tabs.deferBackgroundLoad.default": false,
+  });
+  btd.setMatrixRule({
+    target: "source.example.org",
+    direction: "from",
+    relation: "cross-site",
+    action: "defer",
+  });
+
+  const { Tabbrowser, sandbox } = loadTabbrowserClass({
+    Services,
+    btd,
+    SessionStore: {
+      setTabState(tab, state) {
+        tab.initialState = state;
+      },
+    },
+  });
+  Object.assign(sandbox, {
+    E10SUtils,
+    UserInteraction: { running: () => true },
+    gSharedTabWarning: { tabAdded() {} },
+    TabBarVisibility: { update() {} },
+  });
+  const tb = Object.assign(new Tabbrowser(), {
+    _selectedTab: createFakeElement(),
+    BackgroundTabDeferral: btd,
+    TabIsolation: { resolveContext: () => 0 },
+    TreeTabsService: { enabled: false },
+    UrlbarProviderOpenTabs: { registerOpenTab() {} },
+    tabContainer: {
+      verticalMode: true,
+      allTabs: [],
+      dragAndDropElements: [],
+      _invalidateCachedTabs() {},
+      insertBefore() {},
+    },
+    _createTab: () => Object.assign(createFakeElement(), { initialize() {} }),
+    _createBrowserForTab: () => ({ browser: {} }),
+    _createLazyBrowser() {},
+    _updateTabsAfterInsert() {},
+    _kickOffBrowserLoad() {},
+  });
+  const url = "https://target.example.com/page";
+  const open = options => tb.addTab(url, {
+    createLazyBrowser: true,
+    inBackground: true,
+    triggeringPrincipal: { isSystemPrincipal: true },
+    ...options,
+  });
+  const marker = "data-deferred-bg";
+  const tab = open({ openerURI: "https://source.example.org/" });
+  assert.equal(tab.initialState.entries[0].url, url);
+  assert.equal(tab.initialState.attributes?.[marker], "true");
+  assert.equal(open({}).initialState.attributes?.[marker], undefined);
+  const explicit = open({ deferredBackgroundLoad: true });
+  assert.equal(explicit.initialState.attributes?.[marker], "true");
+});
+
 test("Hole #6: tab._mouseenter skips speculativeConnectOnTabHover for deferred unloaded and crashed tabs, allows non-deferred & loaded tabs, and survives missing BackgroundTabDeferral", () => {
   const { Services, btd } = createDeferralMockEnv({
     "browser.tabs.deferBackgroundLoad.default": false,
