@@ -149,6 +149,9 @@ document.addEventListener(
         case "context_unloadTab":
           TabContextMenu.explicitUnloadTabs();
           break;
+        case "context_unloadHostTabs":
+          TabContextMenu.explicitUnloadHostTabs();
+          break;
         case "context_fullscreenAutohide":
           FullScreen.setAutohide();
           break;

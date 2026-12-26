@@ -12634,6 +12634,7 @@ var TabContextMenu = {
       reloadTabMore.hidden = !hideReloadOnActive;
     }
     let unloadTabItem = document.getElementById("context_unloadTab");
+    let unloadHostTabsItem = document.getElementById("context_unloadHostTabs");
     if (gBrowser._unloadTabInContextMenu) {
       // linkedPanel is false if the tab is already unloaded
       // Cannot unload about: pages, etc., so skip browsers that are not remote
@@ -12645,8 +12646,35 @@ var TabContextMenu = {
         "data-l10n-args",
         JSON.stringify({ tabCount: unloadableTabs.length })
       );
+      if (unloadHostTabsItem) {
+        if (!this.multiselected) {
+          let authority = this._getWfTabAuthority();
+          let { hostInfo, tabs: hostUnloadableTabs } =
+            authority.getUnloadableHostTabs(window, this.contextTab, {
+              getLazyTabUrl: t => SessionStore.getLazyTabValue(t, "url"),
+            });
+          if (hostInfo && hostUnloadableTabs.length) {
+            unloadHostTabsItem.hidden = false;
+            unloadHostTabsItem.disabled = false;
+            unloadHostTabsItem.setAttribute(
+              "data-l10n-args",
+              JSON.stringify({
+                tabCount: hostUnloadableTabs.length,
+                host: authority.formatUnloadHostDisplay(hostInfo.displayHost),
+              })
+            );
+          } else {
+            unloadHostTabsItem.hidden = true;
+          }
+        } else {
+          unloadHostTabsItem.hidden = true;
+        }
+      }
     } else {
       unloadTabItem.hidden = true;
+      if (unloadHostTabsItem) {
+        unloadHostTabsItem.hidden = true;
+      }
     }
 
     // Show Play Tab menu item if the tab has attribute activemedia-blocked
@@ -13104,8 +13132,25 @@ var TabContextMenu = {
     }
   },
 
+  _getWfTabAuthority() {
+    this._wfTabAuthority ??= ChromeUtils.importESModule(
+      "resource:///modules/WfTabAuthority.sys.mjs"
+    );
+    return this._wfTabAuthority;
+  },
+
   explicitUnloadTabs() {
     gBrowser.explicitUnloadTabs(this.contextTabs);
+  },
+
+  explicitUnloadHostTabs() {
+    let authority = this._getWfTabAuthority();
+    let { tabs } = authority.getUnloadableHostTabs(window, this.contextTab, {
+      getLazyTabUrl: t => SessionStore.getLazyTabValue(t, "url"),
+    });
+    if (tabs.length) {
+      gBrowser.explicitUnloadTabs(tabs);
+    }
   },
 
   moveTabsToNewGroup() {

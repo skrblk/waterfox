@@ -229,6 +229,208 @@ export function assertNotPrivate(target, operation = "operation") {
   }
 }
 
+function parseFallbackHttpURI(rawSpec) {
+  if (typeof rawSpec !== "string" || !rawSpec.trim()) {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawSpec);
+  } catch {
+    return null;
+  }
+  const scheme = parsed.protocol.replace(/:$/, "").toLowerCase();
+  if (scheme !== "http" && scheme !== "https") {
+    return null;
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, "");
+  if (!host) {
+    return null;
+  }
+  return {
+    spec: parsed.href,
+    scheme,
+    asciiHost: host,
+    displayHost: host,
+    schemeIs(s) {
+      return scheme === String(s || "").toLowerCase();
+    },
+  };
+}
+
+export function formatUnloadHostDisplay(displayHost, maxLen = 36) {
+  const host = String(displayHost || "").trim();
+  if (!host) {
+    return "";
+  }
+  const limit = Number.isInteger(maxLen) && maxLen > 1 ? maxLen : 36;
+  return host.length > limit ? host.slice(0, limit - 1) + "\u2026" : host;
+}
+
+export function getTabHostInfo(tab, { getLazyTabUrl, parseURI } = {}) {
+  if (!tab || typeof tab !== "object") {
+    return null;
+  }
+  let uri = null;
+  try {
+    if (tab.linkedPanel && tab.linkedBrowser?.currentURI) {
+      const cur = tab.linkedBrowser.currentURI;
+      if (cur?.spec && cur.spec !== "about:blank") {
+        uri = cur;
+      }
+    }
+  } catch {}
+
+  if (!uri) {
+    let lazyUrl = "";
+    if (typeof getLazyTabUrl === "function") {
+      try {
+        lazyUrl = getLazyTabUrl(tab) || "";
+      } catch {
+        lazyUrl = "";
+      }
+    }
+    if (!lazyUrl) {
+      try {
+        lazyUrl = tab.__SS_lazyData?.url || "";
+      } catch {
+        lazyUrl = "";
+      }
+    }
+    if (lazyUrl) {
+      try {
+        if (typeof parseURI === "function") {
+          uri = parseURI(lazyUrl);
+        } else if (
+          typeof Services !== "undefined" &&
+          typeof Services.io?.newURI === "function"
+        ) {
+          uri = Services.io.newURI(lazyUrl);
+        } else {
+          uri = parseFallbackHttpURI(lazyUrl);
+        }
+      } catch {
+        uri = null;
+      }
+    }
+  }
+
+  if (!uri) {
+    return null;
+  }
+  let isHttp = false;
+  try {
+    if (typeof uri.schemeIs === "function") {
+      isHttp = Boolean(uri.schemeIs("http") || uri.schemeIs("https"));
+    } else if (typeof uri.scheme === "string") {
+      const s = uri.scheme.toLowerCase();
+      isHttp = s === "http" || s === "https";
+    }
+  } catch {
+    return null;
+  }
+  if (!isHttp) {
+    return null;
+  }
+
+  let asciiHost = "";
+  let displayHost = "";
+  try {
+    asciiHost = String(uri.asciiHost ?? uri.host ?? "")
+      .trim()
+      .replace(/^\[|\]$/g, "")
+      .toLowerCase();
+    displayHost = String(uri.displayHost ?? asciiHost)
+      .trim()
+      .replace(/^\[|\]$/g, "")
+      .toLowerCase();
+  } catch {
+    return null;
+  }
+  if (!asciiHost) {
+    return null;
+  }
+  return {
+    asciiHost,
+    displayHost: displayHost || asciiHost,
+  };
+}
+
+function isSeparatorTabCandidate(tab, gBrowser = null) {
+  if (!tab) {
+    return false;
+  }
+  try {
+    if (gBrowser?.isTabSeparator?.(tab)) {
+      return true;
+    }
+  } catch {}
+  try {
+    return Boolean(
+      tab.hasAttribute?.("data-tab-separator") ||
+        tab.hasAttribute?.("waterfox-tab-separator")
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function getUnloadableHostTabs(win, contextTab, options = {}) {
+  const gBrowser = win?.gBrowser;
+  if (!win || win.closed || !gBrowser || !contextTab) {
+    return { hostInfo: null, tabs: [] };
+  }
+  const hostInfo = getTabHostInfo(contextTab, options);
+  if (!hostInfo) {
+    return { hostInfo: null, tabs: [] };
+  }
+  const contextPrivate = isTabPrivate(contextTab, win);
+  const seen = new Set();
+  const tabs = [];
+  for (const rawTab of gBrowser.tabs || []) {
+    const candidate = gBrowser.LinkedTabs?.getOwner?.(rawTab) || rawTab;
+    if (!candidate || seen.has(candidate)) {
+      continue;
+    }
+    const ownerWin = candidate.documentGlobal || candidate.ownerGlobal || win;
+    if (ownerWin !== win) {
+      continue;
+    }
+    if (
+      candidate.closing ||
+      candidate.pinned ||
+      isSeparatorTabCandidate(candidate, gBrowser)
+    ) {
+      continue;
+    }
+    if (
+      candidate === gBrowser.selectedTab ||
+      candidate.selected ||
+      candidate.multiselected ||
+      candidate.splitview?.hasActiveTab
+    ) {
+      continue;
+    }
+    if (
+      !candidate.linkedPanel ||
+      candidate.discarded ||
+      candidate.hasAttribute?.("pending") ||
+      !candidate.linkedBrowser?.isRemoteBrowser
+    ) {
+      continue;
+    }
+    if (isTabPrivate(candidate, win) !== contextPrivate) {
+      continue;
+    }
+    const info = getTabHostInfo(candidate, options);
+    if (info?.asciiHost === hostInfo.asciiHost) {
+      seen.add(candidate);
+      tabs.push(candidate);
+    }
+  }
+  return { hostInfo, tabs };
+}
+
 export const WfTabAuthority = {
   isWindowPrivate,
   isPrivateContainerId,
@@ -236,4 +438,7 @@ export const WfTabAuthority = {
   isTabPrivate,
   isBrowserPrivate,
   assertNotPrivate,
+  formatUnloadHostDisplay,
+  getTabHostInfo,
+  getUnloadableHostTabs,
 };

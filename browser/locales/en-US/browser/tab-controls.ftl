@@ -227,3 +227,9 @@ waterfox-tab-context-remove-separator =
 waterfox-group-properties-persistent =
     .label = Persist Group
 waterfox-group-properties-persistent-help = Save this group across window closes and show it in Sync. When off, tabs still sync individually. Closing the group or window discards the group.
+waterfox-tab-context-unload-host-tabs =
+    .label =
+        { $tabCount ->
+            [1] Unload 1 Tab from { $host }
+           *[other] Unload All { $tabCount } Tabs from { $host }
+        }
